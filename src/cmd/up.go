@@ -758,6 +758,10 @@ func printTunnelStatus(out io.Writer, helperStatus *control.Status, pid int, sta
 	if others := status.Counts["unread_other_user"]; others > 0 {
 		fmt.Fprintf(out, "   %d were opened by another user's programs, so they went on unread and got no credential.\n", others)
 	}
+	// Those proxies already put their own credentials on the flow.
+	if proxies := status.Counts["unread_phase_proxy"]; proxies > 0 {
+		fmt.Fprintf(out, "   %d were opened by Phase's own proxies, such as the one your Agent's hooks use, which had already added their credentials, so they went on unread.\n", proxies)
+	}
 	if unknown := status.Counts["connection_owner_unknown"]; unknown > 0 {
 		fmt.Fprintf(out, "   %d to Connection hosts went on without their credential because no program of yours was found behind them, as with a virtual machine on macOS's shared network.\n", unknown)
 	}

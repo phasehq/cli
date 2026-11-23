@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -146,6 +148,56 @@ func (r *Router) handOver(flow Flow, host string, connection bool) (toProxy bool
 // user.
 var errOtherUser = errors.New("the program runs as another user")
 
+// errPhaseProxy means the program that opened a flow is one of Phase's own proxies,
+// such as the one Agent hooks start or one phase ai run starts. That proxy already
+// put its own Connections' credentials on the flow and enforced their rules, so the
+// flow goes on unread: here it would carry a credential that is not this engine's
+// decoy and be refused. Nothing is given to such a flow, so a program that only
+// looks like one of these gets nothing it could not reach on its own.
+var errPhaseProxy = errors.New("the program is one of Phase's own proxies")
+
+// RelayPhaseProxies names the executables of Phase's own proxies, whose flows go on
+// unread (see errPhaseProxy). A path that can't be read is compared as written.
+func (r *Router) RelayPhaseProxies(executables ...string) {
+	kept := make([]string, 0, len(executables))
+	for _, executable := range executables {
+		if executable != "" {
+			kept = append(kept, filepath.Clean(executable))
+		}
+	}
+	r.mu.Lock()
+	r.phaseProxies = kept
+	r.mu.Unlock()
+}
+
+// phaseProxy reports whether a program is one of the executables RelayPhaseProxies
+// named: the same file, whatever path or link it was started by.
+func (r *Router) phaseProxy(process owner.Process) bool {
+	if process.Executable == "" {
+		return false
+	}
+	r.mu.RLock()
+	proxies := r.phaseProxies
+	r.mu.RUnlock()
+	if len(proxies) == 0 {
+		return false
+	}
+	started := filepath.Clean(process.Executable)
+	startedInfo, startedErr := os.Stat(started)
+	for _, proxy := range proxies {
+		if started == proxy {
+			return true
+		}
+		if startedErr != nil {
+			continue
+		}
+		if info, err := os.Stat(proxy); err == nil && os.SameFile(startedInfo, info) {
+			return true
+		}
+	}
+	return false
+}
+
 // ownFlow reports whether a flow may be given what only the proxy has, such as a
 // Connection's credential. Every user's traffic on this machine reaches the tunnel,
 // so a flow from here qualifies only when its program is found and runs as this
@@ -155,9 +207,12 @@ func (r *Router) ownFlow(flow Flow) bool {
 		return true
 	}
 	if _, err := r.localOwner(flow); err != nil {
-		if errors.Is(err, errOtherUser) {
+		switch {
+		case errors.Is(err, errOtherUser):
 			r.count("unread_other_user")
-		} else {
+		case errors.Is(err, errPhaseProxy):
+			r.count("unread_phase_proxy")
+		default:
 			r.count("connection_owner_unknown")
 		}
 		return false
@@ -167,8 +222,11 @@ func (r *Router) ownFlow(flow Flow) bool {
 
 // ownerFailure names the count for a flow whose program couldn't be vouched for.
 func ownerFailure(err error) string {
-	if errors.Is(err, errOtherUser) {
+	switch {
+	case errors.Is(err, errOtherUser):
 		return "unread_other_user"
+	case errors.Is(err, errPhaseProxy):
+		return "unread_phase_proxy"
 	}
 	return "owner_lookup_failed"
 }
@@ -265,7 +323,8 @@ func (r *Router) localTool(flow Flow) (string, error) {
 }
 
 // localOwner finds the program that opened a flow on this machine, and fails with
-// errOtherUser when it runs as another user than the engine.
+// errOtherUser when it runs as another user than the engine, and errPhaseProxy when
+// it is one of Phase's own proxies.
 func (r *Router) localOwner(flow Flow) (owner.Process, error) {
 	process, err := r.ownerOf(flow)
 	if err != nil {
@@ -273,6 +332,9 @@ func (r *Router) localOwner(flow Flow) (owner.Process, error) {
 	}
 	if process.UID != r.uid {
 		return owner.Process{}, errOtherUser
+	}
+	if r.phaseProxy(process) {
+		return owner.Process{}, errPhaseProxy
 	}
 	return process, nil
 }

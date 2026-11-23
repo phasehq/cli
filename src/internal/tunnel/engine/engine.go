@@ -21,6 +21,7 @@ import (
 	"github.com/phasehq/cli/internal/airuntime"
 	"github.com/phasehq/cli/internal/tunnel"
 	"github.com/phasehq/cli/internal/tunnel/control"
+	"github.com/phasehq/cli/pkg/ai"
 )
 
 // The engine's loopback ports. They differ from `phase ai run`'s, so both can run.
@@ -101,7 +102,9 @@ type Status struct {
 	// as "read" for the host's own tool, "unread_not_tool" for any other program,
 	// "owner_lookup_failed" when the program couldn't be found in time,
 	// "unread_other_user" when it runs as another user (also counted for a
-	// Connection's flow, which then gets no credential), "connection_owner_unknown"
+	// Connection's flow, which then gets no credential), "unread_phase_proxy" when
+	// it is one of Phase's own proxies, which already put on their own credentials
+	// (for a Connection's flow too), "connection_owner_unknown"
 	// for a Connection's flow that got none because its program wasn't found,
 	// "unread_no_peer_rule" when the peer it came from has no way to name its tool,
 	// "unread_no_proxy" when the proxy couldn't take it, "unread_not_noted" when
@@ -176,6 +179,8 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.Owner != nil {
 		router.FindOwnersWith(cfg.Owner, 0)
 	}
+	// Phase's other proxies already put their own credentials on what they send.
+	router.RelayPhaseProxies(phaseProxyExecutables()...)
 	proxy := aiproxy.New()
 	routes := cfg.Routes
 	if len(routes) == 0 {
@@ -517,4 +522,18 @@ func (l *helperLink) attach(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// phaseProxyExecutables are the programs Phase runs its other proxies from: the
+// helper Agent hooks start their proxy with, and this executable, which phase ai run
+// and phase ai exec are run from as well.
+func phaseProxyExecutables() []string {
+	var executables []string
+	if self, err := os.Executable(); err == nil {
+		executables = append(executables, self)
+	}
+	if hook, err := ai.DefaultSharedHookExecutablePath(); err == nil {
+		executables = append(executables, hook)
+	}
+	return executables
 }

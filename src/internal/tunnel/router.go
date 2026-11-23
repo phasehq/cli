@@ -107,6 +107,8 @@ type Router struct {
 	lookups   chan struct{}
 	// uid is the user the engine runs as, whose programs alone get what the proxy has.
 	uid int
+	// phaseProxies are the executables of Phase's own proxies. See RelayPhaseProxies.
+	phaseProxies []string
 	// helloWait is how long a flow to port 443 is held for its TLS hello.
 	helloWait time.Duration
 

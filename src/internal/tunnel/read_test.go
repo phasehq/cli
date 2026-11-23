@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -939,6 +940,83 @@ func TestAnotherUsersFlowToAConnectionHostGetsNoCredential(t *testing.T) {
 				for setup.router.Counts()[test.counted] != 1 {
 					if time.Now().After(deadline) {
 						t.Fatalf("counts %v, want one %s", setup.router.Counts(), test.counted)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			})
+		}
+	}
+}
+
+// Phase's own proxies, such as the one Agent hooks start, already put their own
+// Connections' credentials on what they send. A flow one of them opens to a
+// Connection host goes to the real host unread, by name and by TLS name: at this
+// engine's proxy it would carry a credential that isn't this engine's decoy, and be
+// refused. The same file started through a link is the same proxy; any other
+// program of this user's still goes to the proxy.
+func TestAPhaseProxysFlowToAConnectionHostGoesOnUnread(t *testing.T) {
+	directory := t.TempDir()
+	hook := filepath.Join(directory, "phase-hook-v1")
+	other := filepath.Join(directory, "curl")
+	link := filepath.Join(directory, "phase-link")
+	for _, file := range []string{hook, other} {
+		if err := os.WriteFile(file, []byte(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(hook, link); err != nil {
+		t.Fatal(err)
+	}
+	plain := Rule{ConnectionID: "api", Protocol: "http", Host: agentapi.HostRule{Match: "exact", Value: plainHost}}
+	opens := map[string]func(*readSetup){
+		"by its TLS name":    func(s *readSetup) { s.open(plainHost) },
+		"by its name":        func(s *readSetup) { s.openByName(plainHost, 443) },
+		"on another port":    func(s *readSetup) { s.openByName(plainHost, 8443) },
+		"a model host too":   func(s *readSetup) { s.openByName(modelHost, 443) },
+		"model, by TLS name": func(s *readSetup) { s.open(modelHost) },
+	}
+	for name, open := range opens {
+		for _, test := range []struct {
+			name       string
+			executable string
+			proxied    bool
+		}{
+			{"the hook proxy", hook, false},
+			{"the hook proxy through a link", link, false},
+			{"another program", other, true},
+		} {
+			t.Run(name+"/"+test.name, func(t *testing.T) {
+				rules := []Rule{plain, {ConnectionID: "model", Protocol: "http", Host: agentapi.HostRule{Match: "exact", Value: modelHost}}}
+				setup := newReadSetup(t, rules...)
+				setup.router.Read(setup.reader, true)
+				setup.router.RelayPhaseProxies(hook)
+				setup.router.Upstream.Override[plainHost+":443"] = setup.ends.destination
+				setup.router.Upstream.Override[plainHost+":8443"] = setup.ends.destination
+				setup.router.Upstream.Override[modelHost+":8443"] = setup.ends.destination
+				setup.owners.process = owner.Process{PID: 4100, Executable: test.executable, UID: os.Getuid()}
+				open(setup)
+				if test.proxied {
+					if seen := setup.arrives(setup.ends.atProxy); seen.authority == "" {
+						t.Fatal("another program's flow did not reach the proxy")
+					}
+					if setup.router.Counts()["unread_phase_proxy"] != 0 {
+						t.Fatalf("another program was taken for a Phase proxy: %v", setup.router.Counts())
+					}
+					return
+				}
+				setup.arrives(setup.ends.atDestination)
+				select {
+				case seen := <-setup.ends.atProxy:
+					t.Fatalf("a Phase proxy's flow went to the proxy: CONNECT %s", seen.authority)
+				default:
+				}
+				if setup.reader.noteCount() != 0 {
+					t.Fatal("the proxy was told about a flow it never gets")
+				}
+				deadline := time.Now().Add(5 * time.Second)
+				for setup.router.Counts()["unread_phase_proxy"] != 1 {
+					if time.Now().After(deadline) {
+						t.Fatalf("counts %v, want one unread_phase_proxy", setup.router.Counts())
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
