@@ -329,7 +329,7 @@ func shorterThan(values []string, minimum int) bool {
 func descriptionContains(connection Connection, values []string) bool {
 	described, err := json.Marshal([]any{
 		connection.ConnectionName, connection.CredentialName, connection.Hosts,
-		connection.ConnectionConfig, connection.Policy, connection.OperationClasses,
+		connection.ConnectionConfig, connection.Policy,
 	})
 	if err != nil {
 		return true
@@ -374,6 +374,10 @@ type EnvironmentBinding struct {
 	SourceField   string                   `json:"sourceField,omitempty"`
 	Sensitive     bool                     `json:"sensitive"`
 	SystemManaged bool                     `json:"systemManaged"`
+
+	// unknownMembers marks a binding that held members this client does not
+	// know, which is never applied (see Unsupported).
+	unknownMembers bool
 }
 
 func (b *EnvironmentBinding) UnmarshalJSON(payload []byte) error {
@@ -382,7 +386,13 @@ func (b *EnvironmentBinding) UnmarshalJSON(payload []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&decoded); err != nil {
-		return err
+		// A member from a newer Console costs only this binding's Connection.
+		if json.Unmarshal(payload, &decoded) != nil {
+			return err
+		}
+		*b = EnvironmentBinding(decoded)
+		b.unknownMembers = true
+		return nil
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return errors.New("environment binding contains trailing JSON")
@@ -391,7 +401,51 @@ func (b *EnvironmentBinding) UnmarshalJSON(payload []byte) error {
 	return nil
 }
 
+// Unsupported reports whether the binding holds a member, an action or a
+// source this client does not know. Its Connection is then not used.
+func (b EnvironmentBinding) Unsupported() bool {
+	switch {
+	case b.unknownMembers:
+		return true
+	case b.Action != EnvironmentBindingSet && b.Action != EnvironmentBindingUnset:
+		return true
+	}
+	switch b.Source {
+	case EnvironmentSourceIdentifier, EnvironmentSourceDecoy, EnvironmentSourceConnectionConfig,
+		EnvironmentSourceRuntime, EnvironmentSourceProxy, EnvironmentSourceCA:
+		return false
+	}
+	return true
+}
+
+// WhenAbsentUnsupported reports whether one of the Connection's injections
+// names a whenAbsent this client does not know.
+func (c Connection) WhenAbsentUnsupported() bool {
+	for _, injection := range c.EffectiveInjections() {
+		switch injection.WhenAbsent {
+		case "", WhenAbsentBlock, WhenAbsentAttach:
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// EnvironmentBindingsUnsupported reports whether one of the Connection's
+// environment bindings is one this client cannot apply in full.
+func (c Connection) EnvironmentBindingsUnsupported() bool {
+	for _, binding := range c.EnvironmentBindings {
+		if binding.Unsupported() {
+			return true
+		}
+	}
+	return false
+}
+
 func (b EnvironmentBinding) Validate() error {
+	if b.unknownMembers {
+		return errors.New("environment binding holds members this client does not know")
+	}
 	if !validEnvironmentName(b.Name) || b.Name != strings.ToUpper(b.Name) {
 		return errors.New("environment binding name is invalid")
 	}
@@ -635,20 +689,18 @@ type Connection struct {
 	SealedMaterial      *SealedMaterial         `json:"sealedMaterial,omitempty"`
 	AllowPlainHTTP      bool                    `json:"allowPlainHttp,omitempty"`
 	Authorization       ConnectionAuthorization `json:"authorization"`
-	// Policy, OperationClasses and GrantExpiresAt limit how this grant may be
-	// used. The proxy enforces them before it swaps in or attaches the
-	// credential. None of them reaches the Agent's environment, so a change to
-	// any of them applies to a running session.
-	Policy           *AccessPolicy    `json:"policy,omitempty"`
-	OperationClasses OperationClasses `json:"operationClasses,omitzero"`
-	GrantExpiresAt   *time.Time       `json:"grantExpiresAt,omitempty"`
-	// CredentialEnvironment, SecretGuard and ActionClasses are the provider's
-	// rules from the Console's manifest (see provider_rules.go). The guard and
-	// the classes are applied in place on refresh, like the policy; the
-	// credential environment names are exported to the Agent's processes.
-	CredentialEnvironment []string       `json:"credentialEnvironment,omitempty"`
-	SecretGuard           *SecretGuard   `json:"secretGuard,omitempty"`
-	ActionClasses         *ActionClasses `json:"actionClasses,omitempty"`
+	// Policy and GrantExpiresAt limit how this grant may be used. The proxy
+	// enforces them before it swaps in or attaches the credential. Neither
+	// reaches the Agent's environment, so a change to either applies to a
+	// running session.
+	Policy         *AccessPolicy `json:"policy,omitempty"`
+	GrantExpiresAt *time.Time    `json:"grantExpiresAt,omitempty"`
+	// CredentialEnvironment and SecretGuard are the provider's rules from the
+	// Console's manifest (see provider_rules.go). The guard is applied in place
+	// on refresh, like the policy; the credential environment names are
+	// exported to the Agent's processes.
+	CredentialEnvironment []string     `json:"credentialEnvironment,omitempty"`
+	SecretGuard           *SecretGuard `json:"secretGuard,omitempty"`
 
 	// materialFailure is set when the client withheld this Connection's value.
 	materialFailure string
@@ -748,13 +800,11 @@ type DiscoverConnection struct {
 	EnvironmentBindings []EnvironmentBinding    `json:"environmentBindings,omitempty"`
 	AllowPlainHTTP      bool                    `json:"allowPlainHttp,omitempty"`
 	Authorization       ConnectionAuthorization `json:"authorization"`
-	// Policy, OperationClasses and GrantExpiresAt are forwarded as the Console
-	// sent them. The proxy enforces the copies in its own configuration and
-	// never compares these against it: none of them is part of the Agent's
-	// environment.
-	Policy           json.RawMessage `json:"policy,omitempty"`
-	OperationClasses json.RawMessage `json:"operationClasses,omitempty"`
-	GrantExpiresAt   *time.Time      `json:"grantExpiresAt,omitempty"`
+	// Policy and GrantExpiresAt are forwarded as the Console sent them. The
+	// proxy enforces the copies in its own configuration and never compares
+	// these against it: neither is part of the Agent's environment.
+	Policy         json.RawMessage `json:"policy,omitempty"`
+	GrantExpiresAt *time.Time      `json:"grantExpiresAt,omitempty"`
 }
 
 type DiscoverResponse struct {

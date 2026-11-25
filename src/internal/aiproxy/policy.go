@@ -22,6 +22,7 @@ const (
 	codeAccessPolicyUnsupported   = "agent_access_policy_unsupported"
 	codeAccessExpired             = "agent_access_expired"
 	codeProviderRulesMissing      = "agent_provider_rules_missing"
+	codeConnectionUnsupported     = "agent_connection_unsupported"
 
 	// An event's reason is the answer's code. A call the proxy could not
 	// inspect for credential minting keeps the reason it always had.
@@ -75,7 +76,7 @@ func (p *httpProxy) enforceAccessPolicy(req, upstream *http.Request, binding *bi
 	if err != nil {
 		failure := &requestFailure{
 			status: http.StatusForbidden, code: codeAccessPolicyUninspectable, decision: "block", reason: reasonAccessPolicyUninspectable, binding: binding,
-			message: "Phase could not read which operation this request performs, so it could not check it against the Connection's access policy (the body is too large or unreadable). Use a smaller body.",
+			message: "Phase could not read which method this request asks to be run as, so it could not check it against the Connection's access rules (the form body is too large or unreadable). Use a smaller body.",
 		}
 		failure.details = p.policyDetails(connection, req, "", "", "default")
 		event := makeEvent(binding, req, "block", "denied", failure.reason, failure.status, time.Since(started), action)
@@ -93,17 +94,18 @@ func (p *httpProxy) enforceAccessPolicy(req, upstream *http.Request, binding *bi
 	if decision.Rule != nil {
 		rule = *decision.Rule
 	}
-	what := describeCall(p.reportableMethod(req.Method), decision)
+	runAs := p.runAsText(req.Method, decision)
+	what := describeCall(p.reportableMethod(req.Method), runAs, decision.Class)
 	name := connection.ConnectionName
 	if name == "" {
 		name = connection.ConnectionID
 	}
 	failure := &requestFailure{status: http.StatusForbidden, decision: "block", binding: binding}
-	failure.details = p.policyDetails(connection, req, decision.Class, decision.Operation, rule)
+	failure.details = p.policyDetails(connection, req, decision.Class, "", rule)
 	if decision.Effect == agentapi.PolicyAsk {
 		request := p.askRequest(connection, req, host, decision)
 		failure.code, failure.reason, failure.decision = codeAccessPolicyAsk, codeAccessPolicyAsk, decisionAsk
-		failure.message = "Phase did not send this call: " + what + " on " + name + " needs a member's approval under this Workflow's access policy. " +
+		failure.message = "Phase did not send this call: " + what + " on " + name + " needs a member's approval under this Connection's access rules. " +
 			"To ask for it, send the JSON in details.request unchanged to POST " + requestsURL +
 			", show the human the approvalUrl, and retry the call once the request is approved."
 		failure.details["request"] = request
@@ -114,8 +116,9 @@ func (p *httpProxy) enforceAccessPolicy(req, upstream *http.Request, binding *bi
 		}, now)
 	} else {
 		failure.code, failure.reason = codeAccessPolicyBlocked, codeAccessPolicyBlocked
-		failure.message = "Phase blocked this call: " + what + " on " + name + " is blocked by this Workflow's access policy. " +
-			"A blocked call cannot be requested; tell the human if the task needs it."
+		failure.message = "Phase blocked " + blockedCallText(failure.details["method"].(string), failure.details["path"].(string), runAs) +
+			" on " + name + ": " + blockedBecause(decision) + " A blocked call cannot be requested yet. " +
+			"If the task needs it, tell the human: a member can change this Connection's access rules in the Phase Console."
 	}
 	event := makeEvent(binding, req, failure.decision, "denied", failure.reason, failure.status, time.Since(started), action)
 	event.Detail = policyEventDetail(failure.details, connection)
@@ -183,28 +186,69 @@ func policyEventDetail(details map[string]any, connection agentapi.Connection) m
 	return detail
 }
 
-func describeCall(method string, decision phaseproxy.PolicyDecision) string {
-	if decision.Operation != "" {
-		return decision.Operation + " (a " + decision.Class + " call)"
+// runAsText is the method an override asks the stopped call to be run as, as
+// an answer may repeat it, or empty when the call runs as its own method.
+func (p *httpProxy) runAsText(method string, decision phaseproxy.PolicyDecision) string {
+	if decision.Method == strings.ToUpper(method) {
+		return ""
 	}
+	if named := p.reportableMethod(decision.Method); named != "UNKNOWN" {
+		return named
+	}
+	return "another method"
+}
+
+func describeCall(method, runAs, class string) string {
 	method = strings.ToUpper(method)
 	// A method override asks the service to run the request as another
 	// method, and that is the call the policy stopped.
-	if policyMethod(decision.Method) && decision.Method != method {
-		return "this " + method + ", which asks to be run as " + decision.Method + " (a " + decision.Class + " call)"
+	if runAs != "" {
+		return "this " + method + ", which asks to be run as " + runAs + " (" + classCall(class) + ")"
 	}
-	return "this " + method + " (a " + decision.Class + " call)"
+	return "this " + method + " (" + classCall(class) + ")"
+}
+
+// classCall names a call by its class, with the article it takes.
+func classCall(class string) string {
+	if class == agentapi.ClassUpdate {
+		return "an update call"
+	}
+	return "a " + class + " call"
+}
+
+// blockedCallText is the stopped call as a block names it: its method and
+// path, and the method an override asks it to be run as.
+func blockedCallText(method, path, runAs string) string {
+	if runAs != "" {
+		return method + " " + path + ", which asks to be run as " + runAs + ","
+	}
+	return method + " " + path
+}
+
+// blockedBecause names, in the Phase Console's words, what blocked the call:
+// an HTTP rule, the row of the call's class, or the Default that row follows.
+func blockedBecause(decision phaseproxy.PolicyDecision) string {
+	if decision.Rule != nil && decision.Rule.Match != nil {
+		match := plainTitleText(strings.TrimSpace(strings.Join(decision.Rule.Match.Methods, ", ") + " " + decision.Rule.Match.Path))
+		return "it matches this Connection's HTTP rule \"" + match + "\", which is set to Block."
+	}
+	call := classCall(decision.Class)
+	row := decision.Class
+	if row != "" {
+		row = strings.ToUpper(row[:1]) + row[1:]
+	}
+	if decision.Rule == nil {
+		return "it is " + call + ", and this Connection's " + row + " row follows its Default, which is set to Block."
+	}
+	return "it is " + call + ", and this Connection's " + row + " row is set to Block."
 }
 
 // askRequest builds the body an Agent sends unchanged to POST /v1/requests to
 // ask a member to allow the call for a limited time. It names the narrowest
-// thing that covers the call. For an AWS call whose action the proxy named,
-// that is the one action ("ec2:TerminateInstances"): the action travels in a
-// header or a body and shares its method and path with every other action of
-// the service. Otherwise it is the call's method and exact path. Where the
-// path cannot be spelled as an exact glob or must not be repeated, or an
-// action name is not one an allow may carry, it names the class. No duration
-// is sent, so the organisation's default applies; the reviewer may change it.
+// thing that covers the call: its method and exact path, AWS calls included.
+// Where the path cannot be spelled as an exact glob or must not be repeated,
+// it names the class. No duration is sent, so the organisation's default
+// applies; the reviewer may change it.
 func (p *httpProxy) askRequest(connection agentapi.Connection, req *http.Request, host string, decision phaseproxy.PolicyDecision) json.RawMessage {
 	// The allow names the method the stopped candidate runs as: the request's
 	// own, or the one a method override asks for.
@@ -220,15 +264,7 @@ func (p *httpProxy) askRequest(connection agentapi.Connection, req *http.Request
 	allow := map[string]any{"class": decision.Class}
 	title := "Allow " + decision.Class + " calls on " + name
 	blockedCall := map[string]any{"method": method, "host": host, "path": reportedPath, "class": decision.Class}
-	if decision.Operation != "" {
-		blockedCall["operation"] = decision.Operation
-		if sdkagents.ValidAWSOperation(decision.Operation) {
-			allow = map[string]any{"operation": decision.Operation}
-			title = "Allow " + decision.Operation + " on " + name
-		} else {
-			title = "Allow " + decision.Class + " calls (" + decision.Operation + ") on " + name
-		}
-	} else if glob, exact := phaseproxy.ExactPathGlob(req); exact && policyMethod(method) && p.pathIsReportable(glob) {
+	if glob, exact := phaseproxy.ExactPathGlob(req); exact && policyMethod(method) && p.pathIsReportable(glob) {
 		allow = map[string]any{"match": map[string]any{"methods": []string{method}, "path": glob}}
 		title = "Allow " + method + " " + reportedPath + " on " + name
 	}

@@ -1,18 +1,19 @@
 package aiproxy
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/phasehq/cli/internal/agentapi"
 )
 
-// An S3 call dressed with a selector that names a read is still stopped by
-// the policy, and nothing is re-signed or sent.
+// An S3 call dressed with a selector that names a read is judged by its
+// method, so the policy still stops it, and nothing is re-signed or sent.
 func TestAWSDecoySelectorIsStoppedByThePolicy(t *testing.T) {
 	policy := policyDocument("block", []any{classRule("read", "allow")})
 	_, proxy, upstream := policyProxy(t, awsPolicyConnection(policy))
@@ -34,7 +35,7 @@ func TestAWSDecoySelectorIsStoppedByThePolicy(t *testing.T) {
 		if result.failure == nil || result.failure.code != codeAccessPolicyBlocked || result.event.ProxyDecision != "block" {
 			t.Errorf("%s was not blocked: %+v", name, result.failure)
 		}
-		if class := result.failure.details["class"]; class != "delete" && class != "admin" {
+		if class := result.failure.details["class"]; class == "read" {
 			t.Errorf("%s: stopped as %v", name, class)
 		}
 	}
@@ -97,6 +98,74 @@ func TestMethodOverrideIsAskedAboutAsTheMethodItNames(t *testing.T) {
 	}
 }
 
+// A block of a POST that asks to be run as another method names both, a
+// method outside the usual nine included; a name that cannot be repeated is
+// "another method".
+func TestBlockedMethodOverrideNamesTheMethodItAsksFor(t *testing.T) {
+	_, proxy, upstream := policyProxy(t, customPolicyConnection(policyDocument("allow", []any{classRule("delete", "block"), classRule("update", "block")})))
+	for override, want := range map[string]string{
+		"DELETE":                "Phase blocked POST /v1/items/42, which asks to be run as DELETE, on Example API: it is a delete call, and this Connection's Delete row is set to Block.",
+		"purge":                 "Phase blocked POST /v1/items/42, which asks to be run as PURGE, on Example API: it is an update call, and this Connection's Update row is set to Block.",
+		strings.Repeat("X", 40): "Phase blocked POST /v1/items/42, which asks to be run as another method, on Example API: it is an update call, and this Connection's Update row is set to Block.",
+	} {
+		overridden, _ := http.NewRequest(http.MethodPost, "https://api.example.test/v1/items/42", nil)
+		overridden.Header.Set("X-HTTP-Method-Override", override)
+		result := processThrough(proxy, overridden)
+		if result.failure == nil || result.failure.code != codeAccessPolicyBlocked || upstream.calls.Load() != 0 || !strings.HasPrefix(result.failure.message, want) {
+			t.Fatalf("%s: failure = %+v", override, result.failure)
+		}
+	}
+	// The ask names it the same way.
+	_, asking, _ := policyProxy(t, customPolicyConnection(policyDocument("allow", []any{classRule("update", "ask")})))
+	overridden, _ := http.NewRequest(http.MethodPost, "https://api.example.test/v1/items/42", nil)
+	overridden.Header.Set("X-HTTP-Method-Override", "PURGE")
+	if result := processThrough(asking, overridden); result.failure == nil ||
+		!strings.Contains(result.failure.message, "this POST, which asks to be run as PURGE (an update call) on Example API needs a member's approval") {
+		t.Fatalf("ask: failure = %+v", result.failure)
+	}
+}
+
+// A multipart _method=DELETE within the first 256 KiB is a delete and is
+// blocked; one after it is not read, and the upload is forwarded whole.
+func TestMultipartMethodOverrideThroughTheProxy(t *testing.T) {
+	_, proxy, _ := policyProxy(t, customPolicyConnection(policyDocument("allow", []any{classRule("delete", "block")})))
+	var forwarded [][]byte
+	proxy.transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			return nil, err
+		}
+		forwarded = append(forwarded, body)
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+	})
+	form := func(fileBytes int, methodFirst bool) (*http.Request, []byte) {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if methodFirst {
+			_ = writer.WriteField("_method", "DELETE")
+		}
+		file, _ := writer.CreateFormFile("upload", "report.bin")
+		_, _ = file.Write(bytes.Repeat([]byte("r"), fileBytes))
+		if !methodFirst {
+			_ = writer.WriteField("_method", "DELETE")
+		}
+		_ = writer.Close()
+		request, _ := http.NewRequest(http.MethodPost, "https://api.example.test/v1/items", bytes.NewReader(body.Bytes()))
+		request.Header.Set("Content-Type", writer.FormDataContentType())
+		return request, body.Bytes()
+	}
+
+	small, _ := form(1024, true)
+	if result := processThrough(proxy, small); result.failure == nil || result.failure.code != codeAccessPolicyBlocked ||
+		result.failure.details["class"] != "delete" || len(forwarded) != 0 {
+		t.Fatalf("a small multipart _method=DELETE: %+v", result.failure)
+	}
+	large, body := form(512<<10, false)
+	if result := processThrough(proxy, large); result.failure != nil || len(forwarded) != 1 || !bytes.Equal(forwarded[0], body) {
+		t.Fatalf("a large upload with _method after the bound: failure=%+v forwarded=%d", result.failure, len(forwarded))
+	}
+}
+
 // A WebSocket handshake inside a tunnel is a GET whose traffic the proxy does
 // not see afterwards, so a policy that stops updates stops it too.
 func TestWebSocketUpgradeIsJudgedAsAnUpdate(t *testing.T) {
@@ -113,7 +182,8 @@ func TestWebSocketUpgradeIsJudgedAsAnUpdate(t *testing.T) {
 	tunnel := &tunnelAuthentication{}
 
 	result := proxy.process(handshake("/v1/stream"), tunnel)
-	if result.failure == nil || result.failure.code != codeAccessPolicyAsk || result.failure.details["class"] != "update" || upstream.calls.Load() != 0 {
+	if result.failure == nil || result.failure.code != codeAccessPolicyAsk || result.failure.details["class"] != "update" || upstream.calls.Load() != 0 ||
+		!strings.Contains(result.failure.message, "this GET (an update call) on Example API needs a member's approval under this Connection's access rules.") {
 		t.Fatalf("an upgrade was not asked about: %+v", result.failure)
 	}
 	// An ordinary GET on the same path is a read.
@@ -124,74 +194,4 @@ func TestWebSocketUpgradeIsJudgedAsAnUpdate(t *testing.T) {
 		result.response.Body.Close()
 	}
 
-	// An override says what the stream is, and then that decides.
-	classified := customPolicyConnection(policy)
-	classified["operationClasses"] = []any{map[string]any{"match": map[string]any{"methods": []string{"GET"}, "path": "/v1/events"}, "class": "read"}}
-	_, withOverride, _ := policyProxy(t, classified)
-	if result := withOverride.process(handshake("/v1/events"), tunnel); result.failure != nil {
-		t.Fatalf("an upgrade an override classifies as a read was stopped: %+v", result.failure)
-	} else {
-		result.response.Body.Close()
-	}
-	if result := withOverride.process(handshake("/v1/stream"), tunnel); result.failure == nil || result.failure.code != codeAccessPolicyAsk {
-		t.Fatalf("an upgrade no override covers: %+v", result.failure)
-	}
-}
-
-// A call stopped by a rule on an AWS action keeps that rule in its event, in
-// memory and after a round trip through the spool.
-func TestEventKeepsTheOperationRuleThatDecided(t *testing.T) {
-	rule := agentapi.PolicyRule{Operation: "ec2:TerminateInstances", Effect: agentapi.PolicyBlock}
-	want := map[string]any{"effect": "block", "operation": "ec2:TerminateInstances"}
-	if kept, ok := safeEventRule(rule, nil); !ok || !reflect.DeepEqual(kept, want) {
-		t.Fatalf("the rule as the proxy holds it = %v %t", kept, ok)
-	}
-	var spooled any
-	if err := json.Unmarshal(mustJSON(t, rule), &spooled); err != nil {
-		t.Fatal(err)
-	}
-	if kept, ok := safeEventRule(spooled, nil); !ok || !reflect.DeepEqual(kept, want) {
-		t.Fatalf("the rule as the spool returns it = %v %t", kept, ok)
-	}
-	for name, unsafe := range map[string]any{
-		"two targets":              map[string]any{"effect": "block", "operation": "ec2:TerminateInstances", "class": "delete"},
-		"an operation and a match": map[string]any{"effect": "block", "operation": "ec2:TerminateInstances", "match": map[string]any{"path": "/x"}},
-		"not an AWS action":        map[string]any{"effect": "block", "operation": "terminate everything"},
-		"a wildcard":               map[string]any{"effect": "block", "operation": "ec2:*"},
-		"a secret":                 map[string]any{"effect": "block", "operation": "ec2:" + policyAWSLive},
-		"no target":                map[string]any{"effect": "block"},
-	} {
-		if kept, ok := safeEventRule(unsafe, []string{policyAWSLive}); ok {
-			t.Errorf("%s was kept: %v", name, kept)
-		}
-	}
-
-	policy := policyDocument("allow", []any{map[string]any{"operation": "ec2:TerminateInstances", "effect": "block"}})
-	client, shipped := eventConsole(t)
-	state := controlRuntimeState(t, client, customSessionPayload("backend-operation-rule", 1, awsPolicyConnection(policy)), "runtime-operation-rule")
-	defer state.destroy()
-	events, err := newEventBuffer(state, time.Hour, t.TempDir(), 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := &httpProxy{state: state, events: events, transport: &recordingUpstream{}}
-	terminate := signedAWSRequest(t, http.MethodPost, "https://ec2.aws.example.test/", "ec2", "Action=TerminateInstances&InstanceId.1=i-0abc&Version=2016-11-15",
-		map[string]string{"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"})
-	result := processThrough(proxy, terminate)
-	if result.failure == nil || result.failure.code != codeAccessPolicyBlocked {
-		t.Fatalf("the call was not blocked: %+v", result.failure)
-	}
-	events.Emit(result.event)
-	if err := events.Stop(); err != nil {
-		t.Fatal(err)
-	}
-	stopped := shipped()
-	if len(stopped) == 0 {
-		t.Fatal("no event was shipped")
-	}
-	for _, event := range stopped {
-		if !reflect.DeepEqual(event.Detail["rule"], want) || event.Detail["operation"] != "ec2:TerminateInstances" || event.Detail["class"] != "delete" {
-			t.Fatalf("event detail = %v", event.Detail)
-		}
-	}
 }

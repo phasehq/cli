@@ -311,9 +311,9 @@ func (p *httpProxy) process(req *http.Request, tunnelAuth *tunnelAuthentication)
 	if stopped := p.inspectForLeaks(req, upstream, binding, flow, host, port, started); stopped != nil {
 		return *stopped
 	}
-	// The secret guard, then the grant's access policy, both before anything
-	// is re-signed, swapped in or attached. Both may read the body, which must
-	// arrive within bodyInspectionTimeout.
+	// The secret guard, then the Connection's access policy, both before
+	// anything is re-signed, swapped in or attached. Both may read the body,
+	// which must arrive within bodyInspectionTimeout.
 	clearDeadline := setBodyReadDeadline(req, time.Now().Add(bodyInspectionTimeout))
 	if stopped := p.enforceSecretGuard(req, upstream, binding, started); stopped != nil {
 		clearDeadline()
@@ -1307,7 +1307,7 @@ func proxyFailurePayload(failure *requestFailure) (string, []byte) {
 	if failure != nil && failure.binding != nil && failure.binding.connection.Injection.Action == "aws_sigv4" {
 		code := "PhaseProxyError"
 		switch failure.code {
-		case "agent_connection_denied":
+		case "agent_connection_denied", codeConnectionUnsupported:
 			code = "PhaseAccessDenied"
 		case "credential_minting_uninspectable":
 			code = "PhaseCredentialMintingBlocked"

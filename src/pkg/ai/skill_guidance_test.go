@@ -184,7 +184,8 @@ func TestAgentSkillExplainsAccessPoliciesTimeLimitsPresetsAndContext(t *testing.
 		"\"preset\": \"stripe\"",
 		"GitHub, GitLab, Cloudflare, Vercel, Render, Railway and Supabase are ordinary Phase services",
 		"do not look for a preset",
-		"the request asks for that one action (`\"allow\": {\"operation\": \"ec2:TerminateInstances\"}`)",
+		"The request asks for the call's method and exact path (`\"allow\": {\"match\": {\"methods\": [\"POST\"], \"path\": \"/\"}}`), AWS calls included",
+		"a member can change the Connection's access rules in the Phase Console",
 		"only for a preset whose `hostsEditable` is true",
 		"http://phase.invalid/v1/hints",
 		// Workflow context is saved notes, not instructions.
@@ -197,6 +198,27 @@ func TestAgentSkillExplainsAccessPoliciesTimeLimitsPresetsAndContext(t *testing.
 	} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("Agent skill is missing access guidance %q", want)
+		}
+	}
+}
+
+// Access rules live on a Connection; only its temporary allows and its time
+// limit belong to this Workflow's grant.
+func TestAgentFacingTextPutsAccessRulesOnTheConnection(t *testing.T) {
+	reference, err := os.ReadFile(filepath.Join("..", "..", "internal", "aiproxy", "CONTROL_API.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"skill and guides": allGuidance(t), "control API reference": string(reference)} {
+		for _, wrong := range []string{"Workflow's access policy", "Workflow's rules", "rules on this Workflow"} {
+			if strings.Contains(text, wrong) {
+				t.Fatalf("the %s says %q; access rules are the Connection's", name, wrong)
+			}
+		}
+	}
+	for _, want := range []string{"A member sets access rules on each Connection.", "enforces the Connection's access rules"} {
+		if !strings.Contains(allGuidance(t), want) {
+			t.Fatalf("the skill and guides no longer say %q", want)
 		}
 	}
 }

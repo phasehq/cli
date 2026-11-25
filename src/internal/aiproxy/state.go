@@ -155,21 +155,19 @@ func parseBindings(connections []agentapi.Connection) ([]*binding, error) {
 			}
 			seen[connection.ConnectionID] = true
 		}
+		// A binding newer than this client makes only its Connection unavailable.
 		for _, environmentBinding := range connection.EnvironmentBindings {
-			if err := environmentBinding.Validate(); err != nil {
+			if err := environmentBinding.Validate(); err != nil && !connection.EnvironmentBindingsUnsupported() {
 				return nil, fmt.Errorf("Agent binding %s: %w", connection.ConnectionID, err)
 			}
 		}
+		// A whenAbsent newer than this client is not refused here: it makes only
+		// its Connection unavailable (see AccessPolicyFailure).
 		for _, injection := range connection.EffectiveInjections() {
 			for _, role := range []string{"username", "password", "accessKeyId", "secretAccessKey", "sessionToken"} {
 				if _, status := agentapi.ResolveMaterial(injection.ValueFrom.Fields, role); status == agentapi.MaterialAmbiguous {
 					return nil, fmt.Errorf("Agent binding %s has an ambiguous credential role mapping", connection.ConnectionID)
 				}
-			}
-			switch injection.WhenAbsent {
-			case "", agentapi.WhenAbsentBlock, agentapi.WhenAbsentAttach:
-			default:
-				return nil, fmt.Errorf("Agent binding %s uses unsupported whenAbsent %q", connection.ConnectionID, injection.WhenAbsent)
 			}
 		}
 		listed := len(connection.Injections) > 0
@@ -245,11 +243,26 @@ func (b *binding) authorizationDecision(now time.Time) connectionAuthorizationDe
 		}
 	}
 	// A policy this client cannot read is never enforced in part, and an AWS
-	// Connection is never used without its secret guard and call classes.
+	// Connection is never used without its secret guard.
 	if failure := b.connection.AccessPolicyFailure(); failure == agentapi.ProviderRulesMissing {
 		return connectionAuthorizationDecision{
 			code: codeProviderRulesMissing, reason: failure, status: http.StatusForbidden,
-			message: "The Phase Console did not send the AWS rules for this Connection (its secret guard and call classes), so Phase does not use it. Update the Phase Console.",
+			message: "The Phase Console did not send the secret guard for this AWS Connection, so Phase does not use it. Update the Phase Console.",
+		}
+	} else if failure == agentapi.SecretGuardUnsupported {
+		return connectionAuthorizationDecision{
+			code: codeConnectionUnsupported, reason: failure, status: http.StatusForbidden,
+			message: "This Phase CLI cannot apply this Connection's secret guard, so it does not use the Connection. Update the Phase CLI.",
+		}
+	} else if failure == agentapi.WhenAbsentUnsupported {
+		return connectionAuthorizationDecision{
+			code: codeConnectionUnsupported, reason: failure, status: http.StatusForbidden,
+			message: "This Phase CLI does not know how this Connection asks it to treat a request that carries no credential, so it does not use the Connection. Update the Phase CLI.",
+		}
+	} else if failure == agentapi.EnvironmentBindingsUnsupported {
+		return connectionAuthorizationDecision{
+			code: codeConnectionUnsupported, reason: failure, status: http.StatusForbidden,
+			message: "This Phase CLI cannot read how the Phase Console sets up this Connection's environment, so it does not use the Connection. Update the Phase CLI.",
 		}
 	} else if failure != "" {
 		return connectionAuthorizationDecision{
@@ -662,10 +675,10 @@ type configChange struct {
 // be added: the Agent's processes are given nothing new, the proxy only starts
 // serving it.
 //
-// A grant's access policy, its temporary allows, a definition's operation
-// classes, the provider's secret guard and call classes, the grant's time
-// limit and the list of expired Connections are deliberately not compared: none of them is visible to the Agent's
-// processes, the proxy alone enforces them, so they always apply in place.
+// A Connection's access policy, the grant's temporary allows, the provider's
+// secret guard, the grant's time limit and the list of expired Connections are
+// deliberately not compared: none of them is visible to the Agent's processes,
+// the proxy alone enforces them, so they always apply in place.
 func classifyConfigChange(oldBindings, newBindings []*binding, oldConfigEnv, newConfigEnv map[string]string) configChange {
 	if !equalStringMap(oldConfigEnv, newConfigEnv) {
 		return configChange{reprovision: true}
@@ -931,7 +944,7 @@ func (s *runtimeState) applyTrustedDiscoverAuthorization(discover *agentapi.Disc
 // discoverConnectionMatchesRuntime checks the Agent-visible shape of a
 // Connection. The credential expiry is left out: assumed-role credentials get
 // a fresh expiry on every refresh without the environment changing. The
-// policy, operation classes and grant expiry are left out too: they are not
+// policy and grant expiry are left out too: they are not
 // part of the environment, a temporary allow or a renewal changes them between
 // two reads, and the proxy enforces its own copy, never the discover one.
 func discoverConnectionMatchesRuntime(discover agentapi.DiscoverConnection, runtime agentapi.Connection) bool {
