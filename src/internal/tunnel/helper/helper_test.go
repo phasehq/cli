@@ -805,7 +805,10 @@ func TestTheHelperKeepsAcceptingAfterAnError(t *testing.T) {
 		(&Helper{}).accept(listener)
 		close(done)
 	}()
-	// The connection is served, and turned away: a pipe has no peer to vouch for.
+	// The connection is served, and turned away: on macOS a pipe has no peer to vouch for;
+	// elsewhere the peer check stands aside, so an empty line is sent and refused as a request.
+	// Either way the helper closes its end, and the program reads the close, not a deadline.
+	go func() { _, _ = program.Write([]byte("\n")) }()
 	_ = program.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := program.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the connection after the error was never served: %v", err)
