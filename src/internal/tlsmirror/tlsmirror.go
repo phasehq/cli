@@ -32,6 +32,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/phasehq/cli/internal/tlskeylog"
 	"net"
 
 	utls "github.com/refraction-networking/utls"
@@ -137,7 +138,7 @@ func prepare(conn net.Conn, record []byte, serverName string, roots *x509.CertPo
 	// The configuration holds what verifies the server and nothing else; the
 	// rest of the connection's behaviour comes from the hello. utls keeps this
 	// very value and writes to it, so each connection has its own.
-	config = &utls.Config{ServerName: serverName, RootCAs: roots}
+	config = &utls.Config{ServerName: serverName, RootCAs: roots, KeyLogWriter: tlskeylog.Writer()}
 	client = utls.UClient(conn, config, utls.HelloCustom)
 	if err := client.ApplyPreset(spec); err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrNotCopied, err)

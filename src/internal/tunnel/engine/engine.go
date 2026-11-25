@@ -19,6 +19,7 @@ import (
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/aiproxy"
 	"github.com/phasehq/cli/internal/airuntime"
+	"github.com/phasehq/cli/internal/tlskeylog"
 	"github.com/phasehq/cli/internal/tunnel"
 	"github.com/phasehq/cli/internal/tunnel/control"
 	"github.com/phasehq/cli/pkg/ai"
@@ -236,7 +237,7 @@ func Run(ctx context.Context, cfg Config) error {
 	transport := upstream.Transport()
 	if cfg.UpstreamRootCAs != nil {
 		transport.TLSClientConfig.RootCAs = cfg.UpstreamRootCAs
-		proxy.UpstreamTLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.UpstreamRootCAs}
+		proxy.UpstreamTLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.UpstreamRootCAs, KeyLogWriter: tlskeylog.Writer()}
 	}
 	proxy.Transport = transport
 	proxy.DialContext = upstream.DialContext

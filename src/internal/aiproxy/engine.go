@@ -23,6 +23,7 @@ import (
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/airuntime"
 	"github.com/phasehq/cli/internal/remoteapi"
+	"github.com/phasehq/cli/internal/tlskeylog"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 )
 
@@ -528,7 +529,7 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 func defaultUpstreamTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, KeyLogWriter: tlskeylog.Writer()}
 	return transport
 }
 
