@@ -730,7 +730,7 @@ func TestAgentRefusesWhatItCannotUse(t *testing.T) {
 		{[]string{"dynamic-secrets", "lease", "generate", "secret-id"}, "Dynamic secrets are not available to Agents yet."},
 		{[]string{"secrets", "list", "--app-id", "app-orders", "--lease-ttl", "60"}, "Dynamic secrets are not available to Agents yet."},
 		{[]string{"secrets", "list", "--app-id", "app-orders", "--generate-leases", "true"}, "Dynamic secrets are not available to Agents yet."},
-		{[]string{"secrets", "get", "API_KEY", "--app-id", "app-orders", "--generate-leases", "false"}, "Dynamic secrets are not available to Agents yet."},
+		{[]string{"secrets", "get", "API_KEY", "--app-id", "app-orders", "--generate-leases", "true"}, "Dynamic secrets are not available to Agents yet."},
 		{[]string{"secrets", "export", "--app-id", "app-orders", "--lease-ttl", "60"}, "Dynamic secrets are not available to Agents yet."},
 		{[]string{"run", "--app-id", "app-orders", "--generate-leases", "true", "--", "true"}, "Dynamic secrets are not available to Agents yet."},
 		{[]string{"run", "--app-id", "app-orders", "--lease-ttl", "60", "--", "true"}, "Dynamic secrets are not available to Agents yet."},
@@ -743,6 +743,18 @@ func TestAgentRefusesWhatItCannotUse(t *testing.T) {
 	}
 	if calls := secretsCalls(console.takeCalls()); len(calls) != 0 {
 		t.Fatalf("a refused command reached the secrets API: %+v", calls)
+	}
+	// Asking for no leases is what the Agent guide says to do, so it is not refused.
+	for _, args := range [][]string{
+		{"secrets", "list", "--app-id", "app-orders", "--generate-leases", "false"},
+		{"secrets", "get", "API_KEY", "--app-id", "app-orders", "--generate-leases=false"},
+	} {
+		if _, _, err := runPhaseCommand(t, "", args...); err != nil {
+			t.Fatalf("phase %s: %v", strings.Join(args, " "), err)
+		}
+	}
+	if calls := secretsCalls(console.takeCalls()); len(calls) == 0 {
+		t.Fatal("--generate-leases=false should reach the secrets API")
 	}
 
 	t.Setenv("PHASE_OFFLINE", "1")

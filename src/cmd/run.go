@@ -203,8 +203,13 @@ func refuseAgentDynamicSecretFlags(cmd *cobra.Command, backend phase.SecretsBack
 	if _, agent := backend.(*phase.AgentBackend); !agent {
 		return nil
 	}
-	for _, name := range []string{"generate-leases", "lease-ttl"} {
-		if cmd.Flags().Changed(name) {
+	if cmd.Flags().Changed("lease-ttl") {
+		return phase.ErrAgentDynamicSecrets
+	}
+	// Asking for no leases is what the Agent guide tells an Agent to do; only asking
+	// for leases is refused.
+	if cmd.Flags().Changed("generate-leases") {
+		if value, _ := cmd.Flags().GetString("generate-leases"); util.ParseBoolFlag(value) {
 			return phase.ErrAgentDynamicSecrets
 		}
 	}
