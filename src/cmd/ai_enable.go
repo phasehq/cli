@@ -458,6 +458,9 @@ func installConfiguredAIHarnessAdapters(ctx context.Context, cfg *config.AIConfi
 				return nil, nil, fmt.Errorf("install Claude Phase discovery adapter: %w", err)
 			}
 			installed[harness] = "Claude Phase discovery adapter installed to: " + path
+			if line := pointClaudeCodeAtCA(); line != "" {
+				installed[harness] += "\n   " + line
+			}
 		case ai.HarnessCursor:
 			path, err := ai.DefaultCursorBootstrapPluginPath()
 			if err != nil {

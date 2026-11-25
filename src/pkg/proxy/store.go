@@ -142,6 +142,17 @@ func (s CAStore) directory() (string, error) {
 	return DefaultCADirectory()
 }
 
+// BundlePath is where Ensure publishes the CA bundle (ca-bundle.pem), whether
+// or not it has been published yet. Its name never changes, so a program can be
+// pointed at it once and keep trusting the CA across renewals.
+func (s CAStore) BundlePath() (string, error) {
+	directory, err := s.directory()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(directory, "ca-bundle.pem"), nil
+}
+
 // KeystoreAvailable reports whether the system keystore answers at all. It
 // asks for an entry that is never written, so the CA key is not read and a
 // keystore that works answers "not found".

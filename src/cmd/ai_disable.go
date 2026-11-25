@@ -108,6 +108,16 @@ func runAIDisable(cmd *cobra.Command, args []string) error {
 			fmt.Printf("   Removed Claude bootstrap plugin: %s\n", pluginPath)
 		}
 	}
+	// Claude Code was pointed at the Phase AI CA on enable; only that value is taken out.
+	if bundle, err := aiCAStore.BundlePath(); err == nil {
+		if settingsPath, err := claudeSettingsPath(); err == nil {
+			if removed, err := clearClaudeCAEnvironment(settingsPath, bundle); err != nil {
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("remove %s from Claude Code's settings: %w", claudeCAEnvironmentVariable, err))
+			} else if removed {
+				fmt.Printf("   Removed %s from %s\n", claudeCAEnvironmentVariable, settingsPath)
+			}
+		}
+	}
 	// Keep the shared helper in place when an adapter could not be removed. That
 	// adapter may still be active and must not be left pointing at a missing file.
 	if len(cleanupErrors) == 0 {

@@ -92,6 +92,18 @@ func TestInstallConfiguredAIHarnessAdaptersRefreshesEveryHelper(t *testing.T) {
 	if installed[ai.HarnessClaudeCode] == "" || installed[ai.HarnessCursor] == "" {
 		t.Fatalf("missing adapter installation results: %v", installed)
 	}
+	// Claude Code's own process is pointed at the Phase AI CA bundle through its settings.
+	bundle, err := aiCAStore.BundlePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := readSettingsFile(t, filepath.Join(home, ".claude", "settings.json"))
+	if env, _ := settings["env"].(map[string]any); env[claudeCAEnvironmentVariable] != bundle {
+		t.Fatalf("Claude Code's settings env: %v, want %s=%s", settings["env"], claudeCAEnvironmentVariable, bundle)
+	}
+	if !strings.Contains(installed[ai.HarnessClaudeCode], claudeCAEnvironmentVariable) {
+		t.Fatalf("the Claude Code line does not say so: %q", installed[ai.HarnessClaudeCode])
+	}
 
 	name := "phase-hook-v1"
 	if runtime.GOOS == "windows" {
