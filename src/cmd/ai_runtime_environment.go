@@ -84,6 +84,10 @@ type hookRuntimeHealth struct {
 	// a command may have failed and that a retry is enough.
 	refreshedAt   time.Time
 	refreshReason string
+	// modelTrafficUnread says Phase does not read this session's model traffic:
+	// no tunnel is capturing and the session was not started with phase ai run.
+	// An Agent login is then refused secret values (protectValuesWith).
+	modelTrafficUnread bool
 }
 
 // renderRuntimeEnvironment produces the POSIX shell a harness sources before each
@@ -390,9 +394,23 @@ func kickHarnessRuntime(ctx context.Context, directory, harness, sessionID strin
 	health := inspectHookRuntime(directory)
 	if health.ready || health.starting {
 		_ = registerHarnessLease(harness, sessionID, time.Now().UTC().Add(harnessSessionLeaseTTL))
+		// The login works, so the tunnel's engine can too: bring it back where
+		// the human wants it.
+		reviveTunnel()
 	}
+	health.modelTrafficUnread = !modelTrafficRead()
 	reconcileRuntimeEnvironment(directory, health)
 	return health
+}
+
+// modelTrafficNotice is added to the status line when Phase does not read the
+// session's model traffic: the Agent learns why a secrets command was refused,
+// and that the human, not it, turns the reading on.
+func modelTrafficNotice(health hookRuntimeHealth) string {
+	if !health.modelTrafficUnread {
+		return ""
+	}
+	return " Phase is not reading this session's model traffic: commands that hand out secret values are refused for an Agent login until the human turns that on " + modelTrafficHow() + ". Tell the human; do not work around it."
 }
 
 // runtimeStatusLine is the printable, credential-free status handed
@@ -400,7 +418,7 @@ func kickHarnessRuntime(ctx context.Context, directory, harness, sessionID strin
 func runtimeStatusLine(health hookRuntimeHealth) string {
 	switch {
 	case health.ready && len(health.connections) == 0:
-		return "Phase AI: proxy ready, but this Workflow has no Connections yet. When the human asks for a Phase-managed service, load the phase-cli skill and create a setup request."
+		return "Phase AI: proxy ready, but this Workflow has no Connections yet. When the human asks for a Phase-managed service, load the phase-cli skill and create a setup request." + modelTrafficNotice(health)
 	case health.ready:
 		names := make([]string, 0, len(health.connections))
 		for _, connection := range health.connections {
@@ -410,7 +428,7 @@ func runtimeStatusLine(health hookRuntimeHealth) string {
 			}
 			names = append(names, label+" ("+connection.ServiceType+")")
 		}
-		return "Phase AI: proxy ready. Shell commands automatically use Phase-managed credentials for: " + strings.Join(names, ", ") + ". Run provider tools directly; no wrapper or phase ai exec is needed." + sessionRefreshNotice(health.refreshedAt, health.refreshReason)
+		return "Phase AI: proxy ready. Shell commands automatically use Phase-managed credentials for: " + strings.Join(names, ", ") + ". Run provider tools directly; no wrapper or phase ai exec is needed." + sessionRefreshNotice(health.refreshedAt, health.refreshReason) + modelTrafficNotice(health)
 	case health.starting:
 		return "Phase AI: proxy is starting. A Phase-managed provider command issued before it is ready fails with a credential error; retry it. Other work is unaffected."
 	case health.reason == "authentication":

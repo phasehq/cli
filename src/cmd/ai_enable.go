@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/manifoldco/promptui"
+	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/ai"
 	"github.com/phasehq/cli/pkg/config"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
@@ -33,6 +35,7 @@ func init() {
 	aiEnableCmd.Flags().String("harness", "", "Agent harness for automatic integration (claude-code, cursor, codex, opencode, or copilot)")
 	aiEnableCmd.Flags().String("workflow", "", "Default Agent Workflow ID (User auth)")
 	aiEnableCmd.Flags().Bool("trust-ca", false, "Trust the Phase AI CA for the current user without prompting (use --trust-ca=false to decline)")
+	aiEnableCmd.Flags().Bool("tunnel", false, "Read this Mac's model traffic through the Phase tunnel, as phase up does, without prompting (use --tunnel=false to decline)")
 	aiCmd.AddCommand(aiEnableCmd)
 }
 
@@ -210,6 +213,12 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	tunnelFlag, _ := cmd.Flags().GetBool("tunnel")
+	tunnelUp, err := offerTunnel(cmd.Context(), cmd.OutOrStdout(), cfg, cmd.Flags().Changed("tunnel"), tunnelFlag, term.IsTerminal(int(os.Stdin.Fd())))
+	if err != nil {
+		return err
+	}
+	cfg.Tunnel = tunnelUp
 	if err := config.SaveAIConfig(cfg); err != nil {
 		return fmt.Errorf("failed to save AI config: %w", err)
 	}
@@ -550,6 +559,73 @@ func resolveAIEnableCATrust(flagChanged, flagValue, interactive, toolAvailable b
 	}
 	trust, err = prompt()
 	return trust, true, err
+}
+
+// offerTunnel is the last step of phase ai enable on a Mac: the hooks alone
+// never see the harness's own model traffic, so without the tunnel a value
+// Phase hands out can reach a model unmasked. It brings the tunnel up when
+// the human wants it, and reports whether it is up: that is what the config
+// remembers, so the hooks bring the tunnel back only where it once worked.
+// Elsewhere there is no tunnel, and nothing is asked.
+func offerTunnel(ctx context.Context, out io.Writer, cfg *config.AIConfig, flagChanged, flagValue, interactive bool) (bool, error) {
+	want, prompted, err := resolveAIEnableTunnel(flagChanged, flagValue, interactive, helper.Supported(), cfg.Tunnel, promptForAIEnableTunnel)
+	if err != nil {
+		return false, err
+	}
+	if !want {
+		if prompted || flagChanged {
+			fmt.Fprintln(out, "   This Mac's model traffic is not read. Run phase up any time to turn that on.")
+		}
+		return false, nil
+	}
+	fmt.Fprintln(out, "\n🚇 Model traffic")
+	if err := bringTunnelUp(ctx, out, tunnelUpOptions{workflow: cfg.DefaultWorkflowID, interactive: interactive}); err != nil {
+		fmt.Fprintf(out, "   ⚠️  Couldn't start the tunnel: %v\n", err)
+		fmt.Fprintln(out, "   Run phase up when you're ready. Until then this Mac's model traffic is not read.")
+		return false, nil
+	}
+	return true, nil
+}
+
+// resolveAIEnableTunnel decides whether enable brings the tunnel up: the flag
+// when given, else a prompt when a person is at the keyboard, else what the
+// human chose last time. Where there is no tunnel the flag is refused and
+// nothing else is asked.
+func resolveAIEnableTunnel(flagChanged, flagValue, interactive, supported, remembered bool, prompt func() (bool, error)) (want, prompted bool, err error) {
+	if !supported {
+		if flagChanged && flagValue {
+			return false, false, errors.New("the Phase tunnel is only available on macOS for now")
+		}
+		return false, false, nil
+	}
+	if flagChanged {
+		return flagValue, false, nil
+	}
+	if !interactive {
+		return remembered, false, nil
+	}
+	want, err = prompt()
+	return want, true, err
+}
+
+func promptForAIEnableTunnel() (bool, error) {
+	fmt.Println()
+	fmt.Println("🚇 Phase can read this Mac's model traffic, so a secret it hands out is replaced before it reaches a model.")
+	fmt.Println("   Without it, an AI tool is refused secret values until you run phase up. The first time installs a")
+	fmt.Println("   small helper, which asks for your password once.")
+	prompt := promptui.Prompt{
+		Label:     "Read this Mac's model traffic (recommended)",
+		IsConfirm: true,
+		Default:   "y",
+	}
+	_, err := prompt.Run()
+	if errors.Is(err, promptui.ErrAbort) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("tunnel prompt cancelled")
+	}
+	return true, nil
 }
 
 func promptForAIEnableCATrust() (bool, error) {

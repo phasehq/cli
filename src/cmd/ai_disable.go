@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/ai"
 	"github.com/phasehq/cli/pkg/config"
 	"github.com/phasehq/cli/pkg/util"
@@ -58,6 +59,15 @@ func runAIDisable(cmd *cobra.Command, args []string) error {
 	var cleanupErrors []error
 	if err := stopHookRuntime(stopContext); err != nil {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("stop hook-managed Phase runtime: %w", err))
+	}
+	// The tunnel enable brought up goes with it. What the human chose stays
+	// in the config, so a later enable asks or restores it.
+	if cfg != nil && cfg.Tunnel && helper.Supported() {
+		if directory, err := tunnelStateDirectory(); err == nil {
+			if stopped := stopTunnel(directory); stopped.steppedAside || stopped.stoppedEngine {
+				fmt.Println("   Stopped the Phase tunnel: your network works as it did before phase up.")
+			}
+		}
 	}
 	// Harness shells source this file before each command; removing it makes
 	// the very next command run with ambient credentials, no restart needed.

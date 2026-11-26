@@ -278,7 +278,7 @@ failed registration means depends on how the proxy was found:
 | the runtime state, and nothing listens at its address (the connection is refused, or is not made within the dial's time) | No proxy runs there, and nothing is said of it; when no other proxy runs either, the last row applies. Nothing listens there, so the state is stale or its process id now belongs to another program, and a warning would repeat on every command in every shell. |
 | the runtime lock or state of a daemon that is starting or recycling, and it is not back in time | The next row applies: a proxy is there and could not be reached. It is never taken for no proxy. |
 | the runtime state, any other failure | One warning line on stderr, once per process, and the command carries on, whoever is logged in, inside a session or not. A timeout, an HTTP error, an answer that cannot be read and a full inventory are such failures: a proxy is there and did not take the values. When the command found more than one proxy the line names the hook-managed proxy and speaks of the model traffic that proxy reads: another proxy may have taken the values. |
-| nothing, or only state that nothing listens at | Nothing is registered. An Agent-token login is told once that leak protection is not active; any other login is told nothing. |
+| nothing, or only state that nothing listens at | Nothing is registered. An Agent-token login is refused: nothing reads its model traffic (`Phase is not reading this session's model traffic`). Any other login is told nothing. |
 
 #### The inventory across restarts
 

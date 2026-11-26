@@ -275,6 +275,17 @@ func isolateAgentCommand(t *testing.T, host string) string {
 	return work
 }
 
+// readModelTraffic gives the test a phase up engine whose proxy takes
+// registrations, so an Agent login is handed values: outside a session the
+// engine is what reads the model traffic, and without a reader an Agent is
+// refused (errLeakModelTrafficUnread).
+func readModelTraffic(t *testing.T) {
+	t.Helper()
+	directory := withTunnelStateDirectory(t)
+	_, proxyURL := newLeakControlProxy(t)
+	engineProxyState(t, directory, proxyURL, os.Getpid())
+}
+
 // runPhaseCommand runs the CLI in process with stdin from the given text and
 // returns what it wrote to stdout and stderr. Flags are reset afterwards so
 // one run never leaks into the next.
@@ -325,6 +336,7 @@ func resetFlag[F any](flag F) {
 func TestAgentSecretsListGetAndExport(t *testing.T) {
 	console := newFakeAgentConsole(t)
 	isolateAgentCommand(t, console.server.URL)
+	readModelTraffic(t)
 
 	stdout, stderr, err := runPhaseCommand(t, "", "secrets", "list", "--app-id", "app-orders", "--env", "development", "--show")
 	if err != nil {
@@ -436,6 +448,7 @@ func TestAgentSecretsListGetAndExport(t *testing.T) {
 func TestAgentExportWritesRealValuesAndGetListStayMasked(t *testing.T) {
 	console := newFakeAgentConsole(t)
 	isolateAgentCommand(t, console.server.URL)
+	readModelTraffic(t)
 	console.environments["app-orders/development"] = []consoleSecret{
 		{ID: "s-1", Key: "API_KEY", Value: agentSecretValue, Path: "/", Type: "secret"},
 		{ID: "s-2", Key: "SIGNING_KEY", Value: agentSealedValue, Path: "/", Type: "sealed"},
@@ -807,6 +820,7 @@ func TestAgentRunInjectsAndKeepsSessionVariables(t *testing.T) {
 	}
 	console := newFakeAgentConsole(t)
 	isolateAgentCommand(t, console.server.URL)
+	readModelTraffic(t)
 	console.environments["app-orders/development"] = append(console.environments["app-orders/development"],
 		consoleSecret{ID: "s-aws", Key: "AWS_SECRET_ACCESS_KEY", Value: "live-aws-from-app", Path: "/", Type: "secret"},
 		consoleSecret{ID: "s-proxy", Key: "HTTPS_PROXY", Value: "http://app-secret-proxy.invalid:1", Path: "/", Type: "config"},
@@ -875,6 +889,7 @@ func TestSkipReservedSessionVariablesOnlyInsideASession(t *testing.T) {
 func TestAgentLoginFromTheKeyringWritesNothingToDisk(t *testing.T) {
 	console := newFakeAgentConsole(t)
 	isolateAgentCommand(t, console.server.URL)
+	readModelTraffic(t)
 	t.Setenv("PHASE_SERVICE_TOKEN", "")
 	t.Setenv("PHASE_HOST", "")
 	gokeyring.MockInit()
@@ -1067,7 +1082,9 @@ func TestRunRefusesASessionWithoutReservedNames(t *testing.T) {
 	if calls := secretsCalls(console.takeCalls()); len(calls) != 0 {
 		t.Fatalf("run fetched secrets it could not filter: %+v", calls)
 	}
-	// Present but empty is a session with no provider credentials: it runs.
+	// Present but empty is a session with no provider credentials: it runs,
+	// with the engine of phase up reading the model traffic.
+	readModelTraffic(t)
 	t.Setenv(phaseproxy.ReservedEnvironmentKey, "")
 	if _, stderr, err := runPhaseCommand(t, "", "run", "--app-id", "app-orders", "--", "true"); err != nil {
 		t.Fatalf("run with an empty reserved list: %v %s", err, stderr)

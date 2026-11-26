@@ -247,6 +247,11 @@ type AIConfig struct {
 	// OpenCode's root follows its environment, so refresh and disable use the
 	// plugin paths enable wrote rather than the current environment's.
 	OpenCodePlugins []string `json:"openCodePlugins,omitempty"`
+	// Tunnel says the human wants this machine's model traffic read through
+	// the Phase tunnel: phase up and an accepted offer from phase ai enable
+	// set it, phase down clears it, and the harness hooks bring the tunnel
+	// back while it is set.
+	Tunnel bool `json:"tunnel,omitempty"`
 }
 
 func LoadAIConfig() *AIConfig {
@@ -261,6 +266,7 @@ func LoadAIConfig() *AIConfig {
 		SkillInstallPaths []string `json:"skillInstallPaths"`
 		HarnessIDs        []string `json:"harnessIds"`
 		OpenCodePlugins   []string `json:"openCodePlugins"`
+		Tunnel            bool     `json:"tunnel"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil
@@ -281,6 +287,7 @@ func LoadAIConfig() *AIConfig {
 		SkillInstallPaths: uniqueNonEmpty(raw.SkillInstallPaths),
 		HarnessIDs:        uniqueNonEmpty(raw.HarnessIDs),
 		OpenCodePlugins:   uniqueNonEmpty(raw.OpenCodePlugins),
+		Tunnel:            raw.Tunnel,
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/phasehq/cli/internal/leakguard"
 	"github.com/phasehq/cli/internal/remoteapi"
 	"github.com/phasehq/cli/internal/tunnel/engine"
+	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/censor"
 	"github.com/phasehq/cli/pkg/config"
 	"github.com/phasehq/cli/pkg/phase"
@@ -178,7 +179,9 @@ func TestNothingIsRegisteredOutsideASessionOrForConfig(t *testing.T) {
 	previousEnvironment := leakguard.Environment
 	leakguard.Environment = func(string) string { return "" }
 	t.Cleanup(func() { leakguard.Environment = previousEnvironment })
-	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil || calls != 0 {
+	// Outside a session with no proxy nothing is registered, and an Agent
+	// login is refused: nothing reads its model traffic.
+	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); !errors.Is(err, errLeakModelTrafficUnread) || calls != 0 {
 		t.Fatalf("outside a session: %v, %d calls", err, calls)
 	}
 	downSession(t)
@@ -323,26 +326,30 @@ func TestAFullInventoryHasItsOwnMessage(t *testing.T) {
 	}
 }
 
-// An Agent login handing out values outside a session is told once, on the
-// warning stream, that nothing is protected, and is not refused.
-func TestAgentLoginOutsideASessionIsToldOnce(t *testing.T) {
+// An Agent login handing out values with nothing reading its model traffic
+// is refused, every time, with one line that names what the human runs and
+// carries no value. Nothing is printed on the warning stream.
+func TestAgentLoginIsRefusedWhenNothingReadsItsModelTraffic(t *testing.T) {
 	previousEnvironment := leakguard.Environment
 	leakguard.Environment = func(string) string { return "" }
 	t.Cleanup(func() { leakguard.Environment = previousEnvironment })
-	inactiveNotice = sync.Once{}
-	t.Cleanup(func() { inactiveNotice = sync.Once{} })
 	warnings := captureLeakWarnings(t)
 	for i := 0; i < 3; i++ {
-		if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
-			t.Fatalf("an Agent login outside a session was refused: %v", err)
+		err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets)
+		if !errors.Is(err, errLeakModelTrafficUnread) {
+			t.Fatalf("an Agent login with nothing reading its model traffic was handed values: %v", err)
+		}
+		if strings.Contains(err.Error(), "sk_live") || !strings.Contains(err.Error(), "phase ai run") || strings.Count(err.Error(), "\n") != 0 {
+			t.Fatalf("the refusal is not one clear line: %q", err.Error())
+		}
+		if helper.Supported() != strings.Contains(err.Error(), "phase up") {
+			t.Fatalf("the refusal names phase up only where there is a tunnel: %q", err.Error())
 		}
 	}
-	if got := warnings.String(); got != leakProtectionInactiveMsg+"\n" || strings.Contains(got, "sk_live") {
-		t.Fatalf("notice: %q", got)
+	if warnings.Len() != 0 {
+		t.Fatalf("a refusal also warned: %q", warnings.String())
 	}
 	// Only config values: nothing is handed out that needs protecting.
-	inactiveNotice = sync.Once{}
-	warnings.Reset()
 	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets[1:]); err != nil || warnings.Len() != 0 {
 		t.Fatalf("config only: %v %q", err, warnings.String())
 	}
@@ -478,8 +485,22 @@ func noSession(t *testing.T) {
 	leakguard.Environment = func(string) string { return "" }
 	t.Cleanup(func() { leakguard.Environment = previous })
 	t.Setenv("PHASE_SERVICE_TOKEN", "pss_service:v2:not-an-agent")
-	inactiveNotice, proxyWarning = sync.Once{}, oncePerSource{}
-	t.Cleanup(func() { inactiveNotice, proxyWarning = sync.Once{}, oncePerSource{} })
+	proxyWarning = oncePerSource{}
+	t.Cleanup(func() { proxyWarning = oncePerSource{} })
+}
+
+// handOut runs a command that hands out values with nothing reading the
+// model traffic: a personal login goes ahead, an Agent login is refused.
+func handOut(t *testing.T, backend phase.SecretsBackend) {
+	t.Helper()
+	err := protectSecrets(context.Background(), backend, leakTestSecrets)
+	if _, agent := backend.(*phase.AgentBackend); agent {
+		if !errors.Is(err, errLeakModelTrafficUnread) {
+			t.Fatalf("an Agent login with nothing reading its model traffic: %v", err)
+		}
+	} else if err != nil {
+		t.Fatalf("a personal login was refused: %v", err)
+	}
 }
 
 // closedAddress is a loopback address nothing listens on.
@@ -512,9 +533,11 @@ func TestValuesAreRegisteredWithTheHookProxyWithoutProxyVariables(t *testing.T) 
 	if err := protectSecrets(context.Background(), nil, leakTestSecrets); err != nil {
 		t.Fatal(err)
 	}
-	// An Agent login registers there as well.
-	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
-		t.Fatal(err)
+	// An Agent login registers there as well, and is then refused: the hook
+	// proxy reads the traffic of commands in the Phase environment, not the
+	// harness's own, so nothing reads this Agent's model traffic.
+	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); !errors.Is(err, errLeakModelTrafficUnread) {
+		t.Fatalf("an Agent login with only the hook proxy: %v", err)
 	}
 	// So does a lease, under the lease's own id.
 	lease := []byte(`[{"id":"ds-1","lease":{"id":"lease-123","credentials":[{"key":"DB_PASSWORD","value":"Vq8Lm2Zr6Tx4Nb9Wc1Ke7Hy3"}]}}]`)
@@ -598,9 +621,7 @@ func TestWithNoProxyRunningACommandPaysTwoFileChecks(t *testing.T) {
 	const deadPID = 1 << 30
 	hookProxyState(t, directory, "http://phase:"+leakTestCapability+"@"+listener.Addr().String(), deadPID)
 	for _, backend := range []phase.SecretsBackend{nil, &phase.AgentBackend{}} {
-		if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-			t.Fatal(err)
-		}
+		handOut(t, backend)
 	}
 	// Nor is state used that this version does not read, or that is not a
 	// runtime's own file.
@@ -623,9 +644,9 @@ func TestWithNoProxyRunningACommandPaysTwoFileChecks(t *testing.T) {
 	if calls != 0 || connections.Load() != 0 {
 		t.Fatalf("%d registrations and %d connections to a proxy that is not running", calls, connections.Load())
 	}
-	// An Agent login with no proxy anywhere is told once, as before; nobody
-	// else is told anything.
-	if got := warnings.String(); got != leakProtectionInactiveMsg+"\n" {
+	// Nobody is warned: the Agent login is refused, and a personal login is
+	// told nothing.
+	if got := warnings.String(); got != "" {
 		t.Fatalf("warnings: %q", got)
 	}
 }
@@ -655,12 +676,10 @@ func TestStaleRuntimeStateIsNoProxyRunning(t *testing.T) {
 		t.Fatalf("a human login was warned about a proxy that is not running: %q", warnings.String())
 	}
 	for i := 0; i < 2; i++ {
-		if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
-			t.Fatalf("an Agent login was refused: %v", err)
-		}
+		handOut(t, &phase.AgentBackend{})
 	}
-	if err := protectValues(context.Background(), true, []leakguard.Value{{Type: "dynamic", ID: "lease-1", Value: leakTestSecrets[0].Value}}); err != nil {
-		t.Fatalf("an Agent's lease was refused: %v", err)
+	if err := protectValues(context.Background(), true, []leakguard.Value{{Type: "dynamic", ID: "lease-1", Value: leakTestSecrets[0].Value}}); !errors.Is(err, errLeakModelTrafficUnread) {
+		t.Fatalf("an Agent's lease with nothing reading its model traffic: %v", err)
 	}
 	// Each of the six pays one dial and no more: at once where the system
 	// refuses at once, the dial timeout where it is slow to, as Windows can
@@ -675,17 +694,14 @@ func TestStaleRuntimeStateIsNoProxyRunning(t *testing.T) {
 	if err := os.Remove(filepath.Join(directory, hookRuntimeStateFile)); err != nil {
 		t.Fatal(err)
 	}
-	inactiveNotice = sync.Once{}
 	warnings.Reset()
 	if err := protectSecrets(context.Background(), nil, leakTestSecrets); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
-			t.Fatal(err)
-		}
+		handOut(t, &phase.AgentBackend{})
 	}
-	if withStale != warnings.String() || withStale != leakProtectionInactiveMsg+"\n" {
+	if withStale != warnings.String() || withStale != "" {
 		t.Fatalf("with stale state: %q\nwith no state:    %q", withStale, warnings.String())
 	}
 
@@ -728,11 +744,12 @@ func TestAFailedRegistrationWithTheHookProxyWarnsOnceAndCarriesOn(t *testing.T) 
 			c.fail(fake)
 			hookProxyState(t, directory, proxyURL, os.Getpid())
 			warnings := captureLeakWarnings(t)
+			// An Agent login is refused here whatever the proxy says: the hook
+			// proxy does not read its model traffic. It is registered with all
+			// the same, and says nothing of this proxy's failure.
 			backends := []phase.SecretsBackend{nil, &phase.AgentBackend{}, nil, &phase.AgentBackend{}}
 			for _, backend := range backends[:c.commands] {
-				if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-					t.Fatalf("a command outside a session was refused: %v", err)
-				}
+				handOut(t, backend)
 			}
 			if got := warnings.String(); got != c.warning+"\n" || strings.Contains(got, "sk_live") {
 				t.Fatalf("%d failed registrations warned %q", c.commands, got)
@@ -953,16 +970,16 @@ func TestOutsideASessionEveryProxyFoundIsTried(t *testing.T) {
 	said := func() string {
 		got := warnings.String()
 		warnings.Reset()
-		inactiveNotice, proxyWarning = sync.Once{}, oncePerSource{}
+		proxyWarning = oncePerSource{}
 		return got
 	}
 	stale := func() string { return "http://phase:" + leakTestCapability + "@" + closedAddress(t) }
 	run := func() {
 		t.Helper()
+		// Neither proxy reads the Agent's model traffic: it is registered
+		// with both and refused, and the personal login goes ahead.
 		for _, backend := range []phase.SecretsBackend{nil, &phase.AgentBackend{}} {
-			if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-				t.Fatalf("a command outside a session was refused: %v", err)
-			}
+			handOut(t, backend)
 		}
 	}
 
@@ -1013,12 +1030,11 @@ func TestOutsideASessionEveryProxyFoundIsTried(t *testing.T) {
 	if got := said(); got != leakHookProxyFullWarning+"\n" {
 		t.Fatalf("with the first proxy's inventory full and the other gone: %q", got)
 	}
-	// None of them runs: no proxy, as with none found. An Agent login is told
-	// once, and nobody else anything.
+	// None of them runs: no proxy, as with none found, and nobody is warned.
 	hookProxyState(t, directory, stale(), os.Getpid())
 	run()
 	run()
-	if got := said(); got != leakProtectionInactiveMsg+"\n" {
+	if got := said(); got != "" {
 		t.Fatalf("with neither proxy running: %q", got)
 	}
 	// A proxy found on its own speaks as before, in the general words.
@@ -1101,8 +1117,16 @@ func TestValuesHandedOutWhileTheDaemonRecyclesAreRegistered(t *testing.T) {
 				}
 				publishHookProxyStateLater(t, directory, proxyURL, 150*time.Millisecond)
 
+				// An Agent login waits for the daemon and registers with it like
+				// anyone, and is then refused: the hook proxy does not read its
+				// model traffic.
 				started := time.Now()
-				if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
+				err := protectSecrets(context.Background(), backend, leakTestSecrets)
+				if _, agent := backend.(*phase.AgentBackend); agent {
+					if !errors.Is(err, errLeakModelTrafficUnread) {
+						t.Fatalf("an Agent login with only the hook proxy: %v", err)
+					}
+				} else if err != nil {
 					t.Fatalf("the command was refused: %v", err)
 				}
 				elapsed := time.Since(started)
@@ -1143,9 +1167,7 @@ func TestADaemonThatDoesNotComeBackInTimeIsUnreachable(t *testing.T) {
 			}
 			for _, backend := range []phase.SecretsBackend{&phase.AgentBackend{}, nil} {
 				started := time.Now()
-				if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-					t.Fatalf("a command outside a session was refused: %v", err)
-				}
+				handOut(t, backend)
 				if elapsed := time.Since(started); elapsed < leakguard.Timeout*8/10 || elapsed > 3*leakguard.Timeout {
 					t.Fatalf("the command waited %v for the daemon, not about %v", elapsed, leakguard.Timeout)
 				}
@@ -1218,9 +1240,7 @@ func TestALockThatSaysNothingIsOnItsWayCostsNoWait(t *testing.T) {
 			started := time.Now()
 			for i := 0; i < commands/2; i++ {
 				for _, backend := range []phase.SecretsBackend{nil, &phase.AgentBackend{}} {
-					if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-						t.Fatal(err)
-					}
+					handOut(t, backend)
 				}
 			}
 			allowed := leakguard.Timeout / 2
@@ -1230,8 +1250,8 @@ func TestALockThatSaysNothingIsOnItsWayCostsNoWait(t *testing.T) {
 			if elapsed := time.Since(started); elapsed > allowed {
 				t.Fatalf("%d commands took %v, over %v: they waited for a daemon that is not coming", commands, elapsed, allowed)
 			}
-			// No proxy runs: an Agent login is told once, nobody else anything.
-			if got := warnings.String(); got != leakProtectionInactiveMsg+"\n" {
+			// No proxy runs: the Agent login is refused, nobody is warned.
+			if got := warnings.String(); got != "" {
 				t.Fatalf("the commands said %q", got)
 			}
 		})
@@ -1349,8 +1369,10 @@ func TestAnAgentCommandStatesWhoTheConsoleSaysItsTokenIs(t *testing.T) {
 	directory := withHookRuntimeDirectory(t)
 	fake, proxyURL := newLeakControlProxy(t)
 	hookProxyState(t, directory, proxyURL, os.Getpid())
-	inactiveNotice, proxyWarning = sync.Once{}, oncePerSource{}
-	if _, stderr, err := runPhaseCommand(t, "", "secrets", "export", "--app-id", "app-orders", "--format", "json"); err != nil {
+	proxyWarning = oncePerSource{}
+	// The hook proxy is told who the command is before the command is
+	// refused: nothing reads this Agent's model traffic.
+	if _, stderr, err := runPhaseCommand(t, "", "secrets", "export", "--app-id", "app-orders", "--format", "json"); !errors.Is(err, errLeakModelTrafficUnread) {
 		t.Fatalf("%v %s", err, stderr)
 	}
 	want := phaseproxy.NewInventoryIdentity(console.server.URL, "org-orders", phaseproxy.InventoryLoginAgent, "agent-orders")
@@ -1496,9 +1518,7 @@ func TestWithNoEngineRunningACommandPaysOneFileCheckForPhaseUp(t *testing.T) {
 	const deadPID = 1 << 30
 	engineProxyState(t, directory, proxyURL, deadPID)
 	for _, backend := range []phase.SecretsBackend{nil, &phase.AgentBackend{}} {
-		if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-			t.Fatal(err)
-		}
+		handOut(t, backend)
 	}
 	// A version this build does not read, and a state that names no proxy.
 	for _, state := range []map[string]any{
@@ -1537,9 +1557,9 @@ func TestWithNoEngineRunningACommandPaysOneFileCheckForPhaseUp(t *testing.T) {
 	if calls != 0 || connections.Load() != 0 {
 		t.Fatalf("%d registrations and %d connections to a proxy that is not running", calls, connections.Load())
 	}
-	// An Agent login with no proxy anywhere is told once, as before; nobody
-	// else is told anything.
-	if got := warnings.String(); got != leakProtectionInactiveMsg+"\n" {
+	// Nobody is warned: the Agent login is refused, and a personal login is
+	// told nothing.
+	if got := warnings.String(); got != "" {
 		t.Fatalf("warnings: %q", got)
 	}
 }
@@ -1567,26 +1587,26 @@ func TestStalePhaseUpStateIsNoProxyRunning(t *testing.T) {
 		t.Fatalf("a human login was warned about a proxy that is not running: %q", warnings.String())
 	}
 	for i := 0; i < 2; i++ {
-		if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
-			t.Fatalf("an Agent login was refused: %v", err)
-		}
+		handOut(t, &phase.AgentBackend{})
 	}
-	if got := warnings.String(); got != leakProtectionInactiveMsg+"\n" {
+	if got := warnings.String(); got != "" {
 		t.Fatalf("warnings: %q", got)
 	}
 }
 
-// Any other failure of the engine's proxy warns once and never refuses the
-// command, whoever is logged in.
+// Any other failure of the engine's proxy warns a personal login once and
+// hands it its values. An Agent login is refused: the engine is what reads
+// its model traffic, and the refusal names it in place of the warning.
 func TestAFailedRegistrationWithThePhaseUpEngineWarnsOnceAndCarriesOn(t *testing.T) {
 	for name, c := range map[string]struct {
 		fail    func(*leakControlProxy)
 		warning string
+		refusal error
 	}{
-		"an HTTP error":              {func(f *leakControlProxy) { f.keyStatus = http.StatusInternalServerError }, leakTunnelWarning},
-		"a capability it refuses":    {func(f *leakControlProxy) { f.keyStatus = http.StatusProxyAuthRequired }, leakTunnelWarning},
-		"an answer that is not JSON": {func(f *leakControlProxy) { f.keyBody = "<html>not the proxy</html>" }, leakTunnelWarning},
-		"a full inventory":           {func(f *leakControlProxy) { f.full = true }, leakTunnelFullWarning},
+		"an HTTP error":              {func(f *leakControlProxy) { f.keyStatus = http.StatusInternalServerError }, leakTunnelWarning, errLeakTunnelUnreachable},
+		"a capability it refuses":    {func(f *leakControlProxy) { f.keyStatus = http.StatusProxyAuthRequired }, leakTunnelWarning, errLeakTunnelUnreachable},
+		"an answer that is not JSON": {func(f *leakControlProxy) { f.keyBody = "<html>not the proxy</html>" }, leakTunnelWarning, errLeakTunnelUnreachable},
+		"a full inventory":           {func(f *leakControlProxy) { f.full = true }, leakTunnelFullWarning, errLeakTunnelFull},
 	} {
 		t.Run(name, func(t *testing.T) {
 			withHookRuntimeDirectory(t)
@@ -1597,12 +1617,18 @@ func TestAFailedRegistrationWithThePhaseUpEngineWarnsOnceAndCarriesOn(t *testing
 			engineProxyState(t, directory, proxyURL, os.Getpid())
 			warnings := captureLeakWarnings(t)
 			for _, backend := range []phase.SecretsBackend{nil, &phase.AgentBackend{}, nil, &phase.AgentBackend{}} {
-				if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-					t.Fatalf("a command outside a session was refused: %v", err)
+				err := protectSecrets(context.Background(), backend, leakTestSecrets)
+				if _, agent := backend.(*phase.AgentBackend); agent {
+					if !errors.Is(err, c.refusal) || strings.Contains(err.Error(), "sk_live") || strings.Contains(err.Error(), "phase ai") {
+						t.Fatalf("an Agent login with the engine failing: %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("a personal login outside a session was refused: %v", err)
 				}
 			}
 			// The warning points at phase up's own commands: phase ai status
-			// shows nothing of this proxy.
+			// shows nothing of this proxy. It is said once, by the personal
+			// logins; a refusal says its own line instead.
 			if got := warnings.String(); got != c.warning+"\n" || strings.Contains(got, "sk_live") || strings.Contains(got, "phase ai") {
 				t.Fatalf("four failed registrations warned %q", got)
 			}
@@ -1637,7 +1663,7 @@ func TestThePhaseUpEngineIsRegisteredWithWhateverElseRuns(t *testing.T) {
 	said := func() string {
 		got := warnings.String()
 		warnings.Reset()
-		inactiveNotice, proxyWarning = sync.Once{}, oncePerSource{}
+		proxyWarning = oncePerSource{}
 		return got
 	}
 	fill := func(fake *leakControlProxy, full bool) {
@@ -1726,28 +1752,29 @@ func TestThePhaseUpEngineIsRegisteredWithWhateverElseRuns(t *testing.T) {
 	}
 
 	// Outside a session again, the engine's proxy cannot be reached while the
-	// hook proxy takes the values: it is named there too.
+	// hook proxy takes the values: a personal login is warned, naming it. An
+	// Agent login is refused, since the engine is what reads its model
+	// traffic, and the hook proxy was told all the same.
 	leakguard.Environment = func(string) string { return "" }
 	broken, brokenURL := newLeakControlProxy(t)
 	broken.keyStatus = http.StatusInternalServerError
 	engineProxyState(t, directory, brokenURL, os.Getpid())
-	for _, backend := range []phase.SecretsBackend{human, agent} {
-		if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-			t.Fatalf("a command outside a session was refused: %v", err)
-		}
+	if err := protectSecrets(context.Background(), human, leakTestSecrets); err != nil {
+		t.Fatalf("a personal login outside a session was refused: %v", err)
+	}
+	if err := protectSecrets(context.Background(), agent, leakTestSecrets); !errors.Is(err, errLeakTunnelUnreachable) {
+		t.Fatalf("an Agent login with the engine unreachable: %v", err)
 	}
 	if got := said(); got != leakTunnelProxyWarning+"\n" || registrations(hook) != toldHook+2 {
 		t.Fatalf("with the engine unreachable and the hook proxy running: %q, %d registrations with the hook proxy", got, registrations(hook)-toldHook)
 	}
-	// Neither runs: no proxy, as with none found.
+	// Neither runs: no proxy, as with none found, and nobody is warned.
 	hookProxyState(t, hookDirectory, "http://phase:"+leakTestCapability+"@"+closedAddress(t), os.Getpid())
 	engineProxyState(t, directory, "http://phase:"+leakTestCapability+"@"+closedAddress(t), os.Getpid())
 	for _, backend := range []phase.SecretsBackend{human, agent, agent} {
-		if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-			t.Fatal(err)
-		}
+		handOut(t, backend)
 	}
-	if got := said(); got != leakProtectionInactiveMsg+"\n" {
+	if got := said(); got != "" {
 		t.Fatalf("with neither proxy running: %q", got)
 	}
 }

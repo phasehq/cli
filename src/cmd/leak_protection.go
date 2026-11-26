@@ -14,6 +14,7 @@ import (
 
 	"github.com/phasehq/cli/internal/leakguard"
 	"github.com/phasehq/cli/internal/tunnel/engine"
+	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/phase"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 	sdk "github.com/phasehq/golang-sdk/v2/phase"
@@ -28,10 +29,34 @@ var errLeakProtectionUnreachable = errors.New("Phase could not reach leak protec
 // this login. A restart makes room and clears nothing that is stored.
 var errLeakInventoryFull = errors.New("Phase's leak protection inventory has no room for more values from this login, so no secret values were handed out. Restarting the Phase AI proxy makes room: it starts again with the values registered most recently.")
 
+// The same two for the engine of phase up, when it is the proxy that reads
+// the Agent's model traffic and could not take the values.
+var (
+	errLeakTunnelUnreachable = errors.New("Phase could not reach leak protection in the phase up engine, so no secret values were handed out. Run phase status to see why.")
+	errLeakTunnelFull        = errors.New("Phase's leak protection inventory in the phase up engine has no room for more values from this login, so no secret values were handed out. Running phase down and then phase up makes room: it starts again with the values registered most recently.")
+)
+
+// errLeakModelTrafficUnread is the Agent's message when no proxy that reads
+// its model traffic took the values: nothing would then keep them from a
+// model, so none are handed out. The hook-managed proxy alone does not count,
+// since it reads the traffic of commands in the Phase environment and never
+// the harness's own. Turning the reading on is the human's to do, so the
+// message names what they run: phase up where there is a tunnel, else the
+// tool started with phase ai run.
+var errLeakModelTrafficUnread = errors.New("Phase is not reading this session's model traffic, so no secret values were handed out. The human can turn that on " + modelTrafficHow() + ".")
+
+// modelTrafficHow is how the human has Phase read a tool's model traffic, in
+// the words of the refusal and of the hook's status line.
+func modelTrafficHow() string {
+	if helper.Supported() {
+		return "with phase up, or by starting the AI tool with phase ai run -- <tool>"
+	}
+	return "by starting the AI tool with phase ai run -- <tool>"
+}
+
 const (
-	leakProtectionWarning     = "Phase: leak protection could not be reached, so values from this command are not removed from model traffic. Run phase ai status to see why."
-	leakInventoryFullWarning  = "Phase: the leak protection inventory has no room for more values from this login, so values from this command are not removed from model traffic. Restarting the Phase AI proxy makes room: it starts again with the values registered most recently."
-	leakProtectionInactiveMsg = "Phase: leak protection is not active in this shell, so values from this command are not removed from model traffic."
+	leakProtectionWarning    = "Phase: leak protection could not be reached, so values from this command are not removed from model traffic. Run phase ai status to see why."
+	leakInventoryFullWarning = "Phase: the leak protection inventory has no room for more values from this login, so values from this command are not removed from model traffic. Restarting the Phase AI proxy makes room: it starts again with the values registered most recently."
 	// The first two for the hook-managed proxy when it is one of several
 	// proxies the command found. Another proxy may have taken the values, so
 	// the line names this one and speaks of the model traffic it reads only.
@@ -255,12 +280,10 @@ func (o *oncePerSource) Do(source string, run func()) {
 	run()
 }
 
-// inactiveNotice is printed at most once per process, and so is the warning
-// about each proxy that is not the session's own.
-var (
-	inactiveNotice sync.Once
-	proxyWarning   oncePerSource
-)
+// proxyWarning: the warning about a proxy that failed a registration is
+// printed at most once per source per process, since a command may hand out
+// values many times.
+var proxyWarning oncePerSource
 
 // protectValues registers values with leak protection before the command
 // hands them to anything outside the CLI.
@@ -269,16 +292,6 @@ func protectValues(ctx context.Context, agent bool, values []leakguard.Value) er
 		return nil
 	}
 	return protectValuesWith(ctx, leakLocate(), agent, values)
-}
-
-// noProxyRunning is what a command does when there is no proxy to register
-// with: an Agent login is told once that nothing is protected, and nobody
-// else is told anything. An Agent login is not refused, since Agent tokens
-// are used from shells that do not load the Phase environment.
-func noProxyRunning(agent bool) {
-	if agent {
-		inactiveNotice.Do(func() { fmt.Fprintln(leakWarnings, leakProtectionInactiveMsg) })
-	}
 }
 
 // inSession reports proxies found by a command that runs inside a session:
@@ -308,7 +321,16 @@ func inSession(proxies []leakguard.Proxy) bool {
 //     registration has then waited for it (hookRuntimeRestarting), and a
 //     daemon that did not come back in time is a proxy that could not be
 //     reached, not one that is not running;
-//   - with no proxy at all, or none that runs, see noProxyRunning.
+//   - an Agent login is refused unless a proxy that reads its model traffic
+//     took the values: the session's own, or the engine of phase up. The
+//     hook-managed proxy reads only the traffic of commands in the Phase
+//     environment, never the harness's own, so values it alone took would be
+//     in front of a model unread. An Agent is given real values only because
+//     they are kept from the model; a personal login is warned as above and
+//     handed its values. When the engine is that reader and failed, the
+//     refusal says so in place of the warning;
+//   - with no proxy at all, or none that runs, a personal login is told
+//     nothing: the command may have nothing to do with an AI tool.
 //
 // Values a proxy took the registration of and could not protect, or protected
 // only in part, are counted in a warning and handed out all the same. Every
@@ -334,14 +356,22 @@ func protectValuesWith(ctx context.Context, proxies []leakguard.Proxy, agent boo
 	// running says some proxy runs: it took the values, or was there and
 	// did not. unprotected and partial are the most values any of them could
 	// not protect, or protected only in part.
-	running, unprotected, partial := false, 0, 0
+	// read says a proxy that reads the model traffic took the values; the
+	// session's own comes first, so it is settled by the engine's turn.
+	// tunnelErr is the engine's failure when it was that reader for an Agent.
+	// The warnings wait until the command is known to go ahead: a refused
+	// command says one thing.
+	unprotected, partial := 0, 0
+	read := false
+	var tunnelErr error
+	var warnings []func()
 	for _, proxy := range proxies {
 		proxy.Identity = identity
 		result, err := leakRegister(ctx, proxy, values)
 		full := errors.Is(err, leakguard.ErrInventoryFull)
 		switch {
 		case err == nil:
-			running = true
+			read = read || readsModelTraffic(proxy)
 			unprotected = max(unprotected, result.Unprotected)
 			partial = max(partial, result.Partial)
 		case proxy.InSession() && agent && full:
@@ -349,27 +379,43 @@ func protectValuesWith(ctx context.Context, proxies []leakguard.Proxy, agent boo
 		case proxy.InSession() && agent:
 			return errLeakProtectionUnreachable
 		case proxy.InSession():
-			running = true
+			warning := leakProtectionWarning
 			if full {
-				fmt.Fprintln(leakWarnings, leakInventoryFullWarning)
-			} else {
-				fmt.Fprintln(leakWarnings, leakProtectionWarning)
+				warning = leakInventoryFullWarning
 			}
+			warnings = append(warnings, func() { fmt.Fprintln(leakWarnings, warning) })
 		case errors.Is(err, leakguard.ErrNotListening):
 			// Nothing listens where its state points: no proxy runs there.
+		case agent && !read && proxy.Source == leakTunnelSource:
+			tunnelErr = err
 		default:
-			running = true
-			warning := failedProxyWarning(proxy.Source, len(proxies) > 1, full)
-			proxyWarning.Do(proxy.Source, func() { fmt.Fprintln(leakWarnings, warning) })
+			source, warning := proxy.Source, failedProxyWarning(proxy.Source, len(proxies) > 1, full)
+			warnings = append(warnings, func() { proxyWarning.Do(source, func() { fmt.Fprintln(leakWarnings, warning) }) })
 		}
+	}
+	if agent && !read {
+		switch {
+		case errors.Is(tunnelErr, leakguard.ErrInventoryFull):
+			return errLeakTunnelFull
+		case tunnelErr != nil:
+			return errLeakTunnelUnreachable
+		}
+		return errLeakModelTrafficUnread
+	}
+	for _, warn := range warnings {
+		warn()
 	}
 	if unprotected > 0 || partial > 0 {
 		fmt.Fprintln(leakWarnings, unprotectedWarning(unprotected, partial))
 	}
-	if !running {
-		noProxyRunning(agent)
-	}
 	return nil
+}
+
+// readsModelTraffic reports a proxy that reads the model traffic of the tool
+// the command runs under: the session's own proxy, or the engine of phase up,
+// which reads the model traffic of the tools on this machine.
+func readsModelTraffic(proxy leakguard.Proxy) bool {
+	return proxy.InSession() || proxy.Source == leakTunnelSource
 }
 
 // failedProxyWarning is the line for a failed registration with the proxy a

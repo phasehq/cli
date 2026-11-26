@@ -63,6 +63,81 @@ func TestResolveAIEnableCATrust(t *testing.T) {
 	}
 }
 
+// The tunnel offer: the flag decides when given; a person at the keyboard is
+// asked; a script keeps what the human chose last time; and where there is no
+// tunnel nothing is asked and only an explicit --tunnel is refused.
+func TestResolveAIEnableTunnel(t *testing.T) {
+	tests := []struct {
+		name        string
+		flagChanged bool
+		flagValue   bool
+		interactive bool
+		unsupported bool
+		remembered  bool
+		promptValue bool
+		wantTunnel  bool
+		wantPrompt  bool
+		wantErr     bool
+	}{
+		{name: "interactive asks", interactive: true, promptValue: true, wantTunnel: true, wantPrompt: true},
+		{name: "interactive decline", interactive: true, promptValue: false, wantPrompt: true},
+		{name: "noninteractive keeps what was chosen", remembered: true, wantTunnel: true},
+		{name: "noninteractive with nothing chosen", remembered: false},
+		{name: "explicit opt in", flagChanged: true, flagValue: true, wantTunnel: true},
+		{name: "explicit decline suppresses the prompt", flagChanged: true, interactive: true, remembered: true},
+		{name: "no tunnel here: nothing asked", interactive: true, unsupported: true, remembered: true, promptValue: true},
+		{name: "no tunnel here: --tunnel refused", flagChanged: true, flagValue: true, unsupported: true, wantErr: true},
+		{name: "no tunnel here: --tunnel=false accepted", flagChanged: true, unsupported: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			promptCalls := 0
+			tunnel, prompted, err := resolveAIEnableTunnel(test.flagChanged, test.flagValue, test.interactive, !test.unsupported, test.remembered, func() (bool, error) {
+				promptCalls++
+				return test.promptValue, nil
+			})
+			if (err != nil) != test.wantErr {
+				t.Fatalf("err = %v", err)
+			}
+			if tunnel != test.wantTunnel || prompted != test.wantPrompt {
+				t.Fatalf("tunnel=%v prompted=%v, want tunnel=%v prompted=%v", tunnel, prompted, test.wantTunnel, test.wantPrompt)
+			}
+			wantCalls := 0
+			if test.wantPrompt {
+				wantCalls = 1
+			}
+			if promptCalls != wantCalls {
+				t.Fatalf("prompt calls=%d, want %d", promptCalls, wantCalls)
+			}
+		})
+	}
+}
+
+// phase up records that the human wants the tunnel and phase down that they
+// don't, in the AI config, so the hooks know whether to bring it back. With no
+// AI config there are no hooks and nothing is written.
+func TestUpRemembersTheTunnelAndDownForgetsIt(t *testing.T) {
+	originalAIConfig := config.AIConfigPath
+	config.AIConfigPath = filepath.Join(t.TempDir(), "ai.json")
+	t.Cleanup(func() { config.AIConfigPath = originalAIConfig })
+
+	rememberTunnelWanted(true)
+	if _, err := os.Stat(config.AIConfigPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an AI config was written where there was none: %v", err)
+	}
+	if err := config.SaveAIConfig(&config.AIConfig{Enabled: true, DefaultWorkflowID: "wf-1"}); err != nil {
+		t.Fatal(err)
+	}
+	rememberTunnelWanted(true)
+	if cfg := config.LoadAIConfig(); cfg == nil || !cfg.Tunnel || !cfg.Enabled || cfg.DefaultWorkflowID != "wf-1" {
+		t.Fatalf("after phase up: %+v", cfg)
+	}
+	rememberTunnelWanted(false)
+	if cfg := config.LoadAIConfig(); cfg == nil || cfg.Tunnel || !cfg.Enabled {
+		t.Fatalf("after phase down: %+v", cfg)
+	}
+}
+
 func TestResolveAIEnableCATrustPropagatesPromptFailure(t *testing.T) {
 	want := errors.New("prompt failed")
 	_, prompted, err := resolveAIEnableCATrust(false, false, true, true, func() (bool, error) {

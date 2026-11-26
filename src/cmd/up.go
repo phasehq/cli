@@ -24,6 +24,7 @@ import (
 	"github.com/phasehq/cli/internal/tunnel/control"
 	"github.com/phasehq/cli/internal/tunnel/engine"
 	"github.com/phasehq/cli/internal/tunnel/helper"
+	"github.com/phasehq/cli/pkg/config"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -95,20 +96,45 @@ func init() {
 }
 
 func runUp(cmd *cobra.Command, _ []string) error {
-	out := cmd.OutOrStdout()
-	if !helper.Supported() {
-		return errors.New("phase up is only available on macOS for now")
-	}
-	if os.Geteuid() == 0 {
-		return errors.New("run phase up as yourself, not with sudo; it asks for your password when it needs it")
-	}
 	workflow, _ := cmd.Flags().GetString("workflow")
 	routesFlag, _ := cmd.Flags().GetString("routes")
 	routes, err := parseTunnelRoutes(routesFlag)
 	if err != nil {
 		return err
 	}
-	runtimeInstance, err := airuntime.NewForUp(workflow)
+	reinstall, _ := cmd.Flags().GetBool("reinstall-helper")
+	return bringTunnelUp(cmd.Context(), cmd.OutOrStdout(), tunnelUpOptions{
+		workflow:    workflow,
+		routes:      routes,
+		interactive: term.IsTerminal(int(os.Stdin.Fd())),
+		reinstall:   reinstall,
+	})
+}
+
+// tunnelUpOptions is what phase up is started with, by the command itself or
+// by phase ai enable when the human accepts its offer.
+type tunnelUpOptions struct {
+	workflow string
+	routes   []string
+	// interactive says a person is at the keyboard: the helper may be installed,
+	// which asks for their password.
+	interactive bool
+	reinstall   bool
+}
+
+// bringTunnelUp is phase up: it trusts Phase's certificate authority, installs
+// or updates the helper, starts the engine and waits until Phase is capturing.
+// It ends in one of two ways: Phase is capturing, and says so, or nothing is
+// left running. On success it remembers, in the AI config, that the human wants
+// the tunnel, so the harness hooks bring it back after a reboot.
+func bringTunnelUp(ctx context.Context, out io.Writer, opts tunnelUpOptions) error {
+	if !helper.Supported() {
+		return errors.New("phase up is only available on macOS for now")
+	}
+	if os.Geteuid() == 0 {
+		return errors.New("run phase up as yourself, not with sudo; it asks for your password when it needs it")
+	}
+	runtimeInstance, err := airuntime.NewForUp(opts.workflow)
 	if err != nil {
 		return err
 	}
@@ -119,7 +145,6 @@ func runUp(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	interactive := term.IsTerminal(int(os.Stdin.Fd()))
 
 	fmt.Fprintln(out, "🔐 Certificate")
 	if err := ensureTunnelCATrust(out); err != nil {
@@ -127,19 +152,21 @@ func runUp(cmd *cobra.Command, _ []string) error {
 	}
 
 	fmt.Fprintln(out, "\n🛡️  Helper")
-	reinstall, _ := cmd.Flags().GetBool("reinstall-helper")
-	if err := ensureTunnelHelper(out, interactive, reinstall); err != nil {
+	if err := ensureTunnelHelper(out, opts.interactive, opts.reinstall); err != nil {
 		return err
 	}
 
 	fmt.Fprintln(out, "\n🚇 Tunnel")
-	if err := ensureTunnelEngine(out, directory, workflow, routes); err != nil {
+	if err := ensureTunnelEngine(out, directory, opts.workflow, opts.routes); err != nil {
 		return err
 	}
 	// From here phase up ends in one of two ways: Phase is capturing, and says so, or
 	// nothing is left running. An engine left to keep trying would start capturing
 	// later, with nobody told. Ctrl-C while waiting is the second way too.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	status, err := waitForCapture(ctx, directory, 45*time.Second)
 	if err != nil {
@@ -149,7 +176,21 @@ func runUp(cmd *cobra.Command, _ []string) error {
 	// What this run was started with, even when an engine from an earlier run is kept.
 	engineStatus.OtherProxy = otherProxySet(os.Environ())
 	printUpResult(out, status, engineStatus)
+	rememberTunnelWanted(true)
 	return nil
+}
+
+// rememberTunnelWanted records in the AI config whether the human wants the
+// tunnel: phase up says yes, phase down says no. The harness hooks start the
+// engine again while it is wanted and not running (reviveTunnel). Without an
+// AI config there are no hooks, and nothing to record.
+func rememberTunnelWanted(wanted bool) {
+	cfg := config.LoadAIConfig()
+	if cfg == nil || cfg.Tunnel == wanted {
+		return
+	}
+	cfg.Tunnel = wanted
+	_ = config.SaveAIConfig(cfg)
 }
 
 // tunnelLockWait is how long phase up and phase down wait for one another, and
@@ -450,6 +491,8 @@ func runDown(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	// First: a hook that runs meanwhile must not start the engine again.
+	rememberTunnelWanted(false)
 	stopped := stopTunnel(directory)
 	if stopped.steppedAside {
 		fmt.Fprintln(out, "✅ Phase has stepped aside: your network works as it did before phase up.")
