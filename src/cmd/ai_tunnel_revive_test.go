@@ -159,39 +159,47 @@ func TestAHookBacksOffAfterAFailedStart(t *testing.T) {
 }
 
 // Phase reads the session's model traffic inside a session phase ai run
-// opened, or through an engine of phase up that is capturing; a hook-managed
-// proxy alone, or an engine that is not capturing, is not that.
-func TestModelTrafficReadKnowsTheSessionAndTheEngine(t *testing.T) {
+// opened, or through the tunnel while the helper is capturing for the engine
+// phase up started. A hook-managed proxy alone is not that, and nor is an engine
+// that runs while the helper captures nothing, or captures for another.
+func TestModelTrafficReadKnowsTheSessionAndTheTunnel(t *testing.T) {
 	directory := withTunnelStateDirectory(t)
-	withHookRuntimeDirectory(t)
+	hookDirectory := withHookRuntimeDirectory(t)
 	noSession(t)
 	if modelTrafficRead() {
 		t.Fatal("read with nothing running")
 	}
 	_, proxyURL := newLeakControlProxy(t)
-	hookProxyState(t, withHookRuntimeDirectory(t), proxyURL, os.Getpid())
+	hookProxyState(t, hookDirectory, proxyURL, os.Getpid())
 	if modelTrafficRead() {
 		t.Fatal("read with only the hook proxy")
 	}
 	pid, _ := standInEngine(t, "phase")
 	recordEngine(t, directory, pid)
+	// The engine says it is ready, and no helper answers.
+	content, _ := json.Marshal(engine.Status{PID: pid, Ready: true})
+	if err := os.WriteFile(engine.StatusPath(directory), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if modelTrafficRead() {
-		t.Fatal("read with an engine that is not capturing")
+		t.Fatal("read on the engine's word, with no helper capturing")
 	}
-	writeEngineStatus := func(status engine.Status) {
-		t.Helper()
-		content, _ := json.Marshal(status)
-		if err := os.WriteFile(engine.StatusPath(directory), content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeEngineStatus(engine.Status{PID: pid, Ready: true})
-	if !modelTrafficRead() {
-		t.Fatal("not read with the engine capturing")
-	}
-	writeEngineStatus(engine.Status{PID: pid + 1, Ready: true})
-	if modelTrafficRead() {
-		t.Fatal("read on the status of another engine")
+	for name, test := range map[string]struct {
+		helper control.Status
+		read   bool
+	}{
+		"the helper has stepped aside":         {control.Status{Attached: true, EnginePID: pid, Reason: "waiting for the internet"}, false},
+		"the helper has let the engine go":     {control.Status{Capturing: true, EnginePID: pid}, false},
+		"the helper captures for another":      {control.Status{Attached: true, Capturing: true, EnginePID: pid + 1}, false},
+		"the helper captures for this engine":  {control.Status{Attached: true, Capturing: true, EnginePID: pid}, helper.Supported()},
+		"a helper that can't say whose engine": {control.Status{Attached: true, Capturing: true}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			startFakeTunnelHelper(t, test.helper)
+			if got := modelTrafficRead(); got != test.read {
+				t.Fatalf("read: %v, want %v", got, test.read)
+			}
+		})
 	}
 	environment := map[string]string{"PHASE_AI_ENABLED": "1", "HTTPS_PROXY": proxyURL}
 	previous := leakguard.Environment

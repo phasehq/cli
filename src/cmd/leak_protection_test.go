@@ -1399,10 +1399,22 @@ func withTunnelStateDirectory(t *testing.T) string {
 	return directory
 }
 
+// tunnelCaptures says whether the helper is sending this machine's traffic to
+// the engine, for the test: no test asks a real helper.
+func tunnelCaptures(t *testing.T, capturing bool) {
+	t.Helper()
+	original := tunnelCapturing
+	tunnelCapturing = func() bool { return capturing }
+	t.Cleanup(func() { tunnelCapturing = original })
+}
+
 // engineProxyState writes the state a phase up engine keeps while its proxy
-// serves a session: where the proxy listens, and the process that runs it.
+// serves a session: where the proxy listens, and the process that runs it. The
+// tunnel is capturing for it, as it is once phase up has finished, unless the
+// test says otherwise afterwards.
 func engineProxyState(t *testing.T, directory, proxyURL string, pid int) {
 	t.Helper()
+	tunnelCaptures(t, true)
 	state := engine.ProxyState{Version: engine.ProxyStateVersion, PID: pid, Started: time.Now().UTC(), ProxyURL: proxyURL}
 	if err := writeOwnerOnlyJSON(engine.ProxyStatePath(directory), state); err != nil {
 		t.Fatal(err)
@@ -1444,6 +1456,65 @@ func TestValuesAreRegisteredWithThePhaseUpEngine(t *testing.T) {
 	}
 	if warnings.Len() != 0 {
 		t.Fatalf("a registration that worked warned: %q", warnings.String())
+	}
+}
+
+// An engine that runs is not a tunnel that captures: it takes the values a
+// command registers while the helper has stepped aside, has not started yet, or
+// has turned it away, and then nothing it holds is looked for in any traffic.
+// An Agent login is refused there, with a line that points at phase status, and
+// the values are registered all the same, for when the tunnel is back. A
+// personal login is handed its values, and told nothing.
+func TestAnEngineTheTunnelIsNotCapturingForReadsNothing(t *testing.T) {
+	hookDirectory := withHookRuntimeDirectory(t)
+	directory := withTunnelStateDirectory(t)
+	noSession(t)
+	up, upURL := newLeakControlProxy(t)
+	engineProxyState(t, directory, upURL, os.Getpid())
+	tunnelCaptures(t, false)
+	warnings := captureLeakWarnings(t)
+	registrations := func(fake *leakControlProxy) int {
+		posts, _, _ := fake.registered()
+		return posts
+	}
+
+	err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets)
+	if !errors.Is(err, errLeakTunnelNotCapturing) {
+		t.Fatalf("an Agent login with the tunnel capturing nothing was handed values: %v", err)
+	}
+	if !strings.Contains(err.Error(), "phase status") || strings.Contains(err.Error(), "sk_live") || strings.Count(err.Error(), "\n") != 0 {
+		t.Fatalf("the refusal is not one clear line: %q", err.Error())
+	}
+	if registrations(up) != 1 {
+		t.Fatalf("the engine was sent %d registrations: the values are for it to hold when the tunnel is back", registrations(up))
+	}
+	if err := protectSecrets(context.Background(), nil, leakTestSecrets); err != nil {
+		t.Fatalf("a personal login was refused: %v", err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("it said %q", warnings.String())
+	}
+	// The hook proxy takes them too, and is no reader of model traffic either.
+	_, hookURL := newLeakControlProxy(t)
+	hookProxyState(t, hookDirectory, hookURL, os.Getpid())
+	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); !errors.Is(err, errLeakTunnelNotCapturing) {
+		t.Fatalf("with the hook proxy running as well: %v", err)
+	}
+	// Inside a session the session's own proxy reads it, whatever the tunnel does.
+	_, sessionURL := newLeakControlProxy(t)
+	environment := map[string]string{"PHASE_AI_ENABLED": "1", "HTTPS_PROXY": sessionURL}
+	leakguard.Environment = func(key string) string { return environment[key] }
+	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
+		t.Fatalf("inside a session: %v", err)
+	}
+	// And once the tunnel captures, outside one as well.
+	leakguard.Environment = func(string) string { return "" }
+	tunnelCaptures(t, true)
+	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
+		t.Fatalf("with the tunnel capturing: %v", err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("it said %q", warnings.String())
 	}
 }
 

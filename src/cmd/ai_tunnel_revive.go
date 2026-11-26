@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/phasehq/cli/internal/tunnel/engine"
+	"github.com/phasehq/cli/internal/tunnel/control"
 	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/config"
 )
@@ -66,18 +66,27 @@ func noteReviveFailure(marker string) {
 
 // modelTrafficRead reports whether Phase reads this session's model traffic:
 // inside a session that phase ai run or phase ai exec opened, through the
-// session's own proxy; otherwise through a running tunnel engine that is
-// capturing. The hook-managed proxy alone reads only the traffic of commands
-// in the Phase environment, never the harness's own.
+// session's own proxy; otherwise through the tunnel, while it is capturing.
+// The hook-managed proxy alone reads only the traffic of commands in the
+// Phase environment, never the harness's own.
 func modelTrafficRead() bool {
 	if proxies := leakLocate(); inSession(proxies) {
 		return true
 	}
-	return tunnelReading()
+	return tunnelCapturing()
 }
 
-// tunnelReading reports an engine of phase up that is capturing.
-func tunnelReading() bool {
+// tunnelCapturing reports whether the helper is sending this machine's traffic
+// to the engine phase up started. Only then does the engine's proxy see the
+// model traffic. An engine that runs is not enough: it runs, and takes the
+// values a command registers, while the helper has not started capturing yet,
+// has stepped aside because the internet or the tunnel stopped answering, or
+// has turned the engine away. The helper is asked, with a short wait: a helper
+// that doesn't answer is not capturing for anyone to rely on. Tests replace it.
+var tunnelCapturing = func() bool {
+	if !helper.Supported() || tunnelHelperSocket == "" {
+		return false
+	}
 	directory, err := tunnelStateDirectory()
 	if err != nil {
 		return false
@@ -86,6 +95,9 @@ func tunnelReading() bool {
 	if !running {
 		return false
 	}
-	status, err := engine.ReadStatus(directory)
-	return err == nil && status.Ready && status.PID == pid
+	reply, err := control.Ask(tunnelHelperSocket, control.Request{Op: control.OpStatus}, time.Second)
+	if err != nil || reply.Status == nil {
+		return false
+	}
+	return reply.Status.Capturing && reply.Status.Attached && reply.Status.EnginePID == pid
 }
