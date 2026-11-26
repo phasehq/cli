@@ -44,7 +44,7 @@ Reaching `phase.invalid` needs network access to the local Phase proxy. If the h
 You never give yourself access and never supply a secret value. You send a request; a member approves it in the Phase Console.
 
 1. `POST http://phase.invalid/v1/requests` with a JSON body. When Phase refuses a call it often prints or returns a complete request body: send that unchanged.
-2. Print the exact `approvalUrl` from the answer as a clickable link and say you are waiting.
+2. Put the exact `approvalUrl` from the answer in the chat, on its own line, as a clickable link: `Approve here: <approvalUrl>`. That link is the human's next step, so it goes in every message about the request, including after a poll times out. Never say only that a request was made or that you are waiting.
 3. Poll the returned `pollUrl` with `?wait=300` until the request is approved or denied, then retry the original command. Surface a denial's `resolutionNote`.
 
 A blocked call cannot be requested: tell the human what the task needs and do not look for another route to the same effect. Never rewrite a call (another method, path spelling, or credential) to slip past a rule. Request bodies are in `phase ai guide connections`.
