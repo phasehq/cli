@@ -93,19 +93,23 @@ func TestTheSystemNamesTheProgramOnTheOtherEnd(t *testing.T) {
 		t.Fatal("the user's own program was not told from another user's")
 	}
 	// What the kernel says of this process by its token is what it says of it plainly.
-	plain, err := codeOf(os.Getpid(), nil)
-	if err != nil {
-		t.Fatal(err)
+	// On Apple silicon every program is signed, if only by the linker. On Intel a
+	// program built here has no signature, and the kernel says so both ways.
+	plain, plainErr := codeOf(os.Getpid(), nil)
+	bound, boundErr := codeOf(token.program().PID, &token)
+	switch {
+	case plainErr != nil:
+		if boundErr == nil || !errors.Is(boundErr, plainErr) {
+			t.Fatalf("plainly %v, and by token %+v (%v)", plainErr, bound, boundErr)
+		}
+	case boundErr != nil || bound != plain || plain.status&csValid == 0:
+		t.Fatalf("by token %+v (%v), plainly %+v", bound, boundErr, plain)
 	}
-	bound, err := codeOf(token.program().PID, &token)
-	if err != nil || bound != plain || plain.status&csValid == 0 {
-		t.Fatalf("by token %+v (%v), plainly %+v", bound, err, plain)
-	}
-	// A token for another run of this process names nobody.
+	// A token for another run of this process names nobody, signed or not.
 	stale := token
 	stale[7]++
-	if _, err := codeOf(stale.program().PID, &stale); err == nil {
-		t.Fatal("the kernel answered for a program this process isn't running")
+	if _, err := codeOf(stale.program().PID, &stale); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("the kernel answered for a program this process isn't running: %v", err)
 	}
 
 	pipeEnd, other := net.Pipe()
@@ -167,18 +171,25 @@ func TestTheSystemNamesWhoeverUsedTheConnectionLast(t *testing.T) {
 }
 
 // The tests' own program is neither hardened nor the helper's copy. A helper that is
-// such a program, as one run from a build by hand would be, lets nothing attach.
+// such a program, as one run from a build by hand would be, lets nothing attach:
+// it is signed and not hardened, or, on Intel, not signed at all.
 func TestAnUnprotectedHelperLetsNothingAttach(t *testing.T) {
-	own, err := ownCode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if own.hardened() {
+	own, ownErr := ownCode()
+	if ownErr == nil && own.hardened() {
 		t.Skip("the tests were built hardened")
 	}
 	helperEnd, _ := socketPair(t)
-	if program, err := (systemPeers{}).Engine(helperEnd, os.Geteuid()); !errors.Is(err, errHelperUnprotected) || program.PID != os.Getpid() {
-		t.Fatalf("got %+v, %v", program, err)
+	program, err := (systemPeers{}).Engine(helperEnd, os.Geteuid())
+	if program.PID != os.Getpid() {
+		t.Fatalf("it looked at process %d", program.PID)
+	}
+	switch {
+	case ownErr != nil:
+		if err == nil || !strings.Contains(err.Error(), "can't read its own signature") {
+			t.Fatalf("a helper with no signature: %v", err)
+		}
+	case !errors.Is(err, errHelperUnprotected):
+		t.Fatalf("a helper that isn't hardened: %v", err)
 	}
 }
 

@@ -15,8 +15,12 @@ import (
 )
 
 // The kernel's code-signing calls have no wrapper in the standard library or in
-// x/sys, so they are made by number.
+// x/sys, so they are made by number. The numbers are the same on Intel and Apple
+// silicon, and the standard library names both only on the second.
 const (
+	sysCsops           = 169
+	sysCsopsAudittoken = 170
+
 	csOpsStatus = 0 // the code-signing status of a process
 	csOpsCDHash = 5 // the hash of the signed code a process runs
 
@@ -97,9 +101,9 @@ func codeOf(pid int, token *auditToken) (signedCode, error) {
 func csops(pid, operation int, out unsafe.Pointer, size uintptr, token *auditToken) error {
 	var errno syscall.Errno
 	if token == nil {
-		_, _, errno = syscall.Syscall6(syscall.SYS_CSOPS, uintptr(pid), uintptr(operation), uintptr(out), size, 0, 0)
+		_, _, errno = syscall.Syscall6(sysCsops, uintptr(pid), uintptr(operation), uintptr(out), size, 0, 0)
 	} else {
-		_, _, errno = syscall.Syscall6(syscall.SYS_CSOPS_AUDITTOKEN, uintptr(pid), uintptr(operation), uintptr(out), size, uintptr(unsafe.Pointer(token)), 0)
+		_, _, errno = syscall.Syscall6(sysCsopsAudittoken, uintptr(pid), uintptr(operation), uintptr(out), size, uintptr(unsafe.Pointer(token)), 0)
 	}
 	if errno != 0 {
 		return errno
