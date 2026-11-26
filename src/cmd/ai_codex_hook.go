@@ -120,6 +120,9 @@ func runAICodexEvent(cmd *cobra.Command, args []string) error {
 		if err := registerHarnessLease(ai.HarnessCodex, input.SessionID, time.Time{}); err != nil {
 			return denyCodexShell(cmd)
 		}
+		// The login works, so the tunnel's engine can too: bring it back
+		// where the human wants it.
+		reviveTunnel()
 		wrapped, err := buildHarnessWrapperCommand(ai.HarnessCodex, leaseID, original)
 		if err != nil {
 			return denyCodexShell(cmd)

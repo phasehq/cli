@@ -125,6 +125,7 @@ func runAICursorEvent(cmd *cobra.Command, args []string) error {
 		if err := registerHarnessLease(ai.HarnessCursor, sessionID, expiresAt); err != nil {
 			return denyCursorShell(cmd)
 		}
+		reviveTunnel()
 		leaseID := harnessLeaseID(ai.HarnessCursor, sessionID)
 		wrapped, err := buildHarnessWrapperCommand(ai.HarnessCursor, leaseID, original)
 		if err != nil {
