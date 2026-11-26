@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -337,9 +338,13 @@ func freePort(t *testing.T, network string) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-// fakeHelper accepts one attach with peerPublic, then reads until the engine leaves.
+// fakeHelper takes attaches as the helper does, answering with peerPublic, then reads
+// until the engine leaves: the engine asks, is handed a channel, and attaches on it.
 func fakeHelper(t *testing.T, path, peerPublic string) (attached chan control.Attach, updates chan []string) {
 	t.Helper()
+	if goruntime.GOOS == "windows" {
+		t.Skip("no engine attaches here: Windows sockets carry no channel from a helper")
+	}
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -354,9 +359,23 @@ func fakeHelper(t *testing.T, path, peerPublic string) (attached chan control.At
 			}
 			go func() {
 				defer raw.Close()
-				conn := control.Wrap(raw)
+				asking := control.Wrap(raw)
 				var request control.Request
-				if err := conn.Receive(&request, 5*time.Second); err != nil || request.Op != control.OpAttach {
+				if err := asking.Receive(&request, 5*time.Second); err != nil || request.Op != control.OpAttach {
+					return
+				}
+				ours, theirs, err := control.NewChannel()
+				if err != nil {
+					return
+				}
+				err = asking.SendChannel(theirs)
+				_ = theirs.Close()
+				conn := control.Wrap(ours)
+				defer conn.Close()
+				if err != nil {
+					return
+				}
+				if err := conn.Receive(&request, 5*time.Second); err != nil || request.Op != control.OpAttach || request.Attach == nil {
 					return
 				}
 				attached <- *request.Attach

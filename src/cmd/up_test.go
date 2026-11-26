@@ -429,7 +429,7 @@ func TestTheHelperIsInstalledThroughTheSystemsOwnSudo(t *testing.T) {
 	t.Cleanup(func() { sudoPath = original })
 
 	var out bytes.Buffer
-	if err := ensureTunnelHelper(&out, true, false); err != nil {
+	if err := ensureTunnelHelper(&out, t.TempDir(), true, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(directory, "planted-ran")); err == nil {

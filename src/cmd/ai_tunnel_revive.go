@@ -16,18 +16,16 @@ import (
 // Tests shorten it.
 var tunnelReviveBackoff = time.Minute
 
-// tunnelHelperInstalled is helper.Installed; tests replace it.
-var tunnelHelperInstalled = helper.Installed
-
 // tunnelReviveMarker is the file whose age is that back-off.
 func tunnelReviveMarker(directory string) string { return filepath.Join(directory, "revive.failed") }
 
 // reviveTunnel starts the tunnel's engine again from a harness hook, where the
 // human wants the tunnel (phase up ran, or phase ai enable's offer was taken)
 // and it is not running: after a reboot, or after the engine died. It never
-// asks for anything: the helper is installed and current, or nothing is
-// done, and phase up is for the human to run. It says nothing either; the
-// status line on the prompt reports what is read.
+// asks for anything: a helper of this CLI's protocol answers, and the engine
+// is started from that helper's copy of Phase, or nothing is done and phase up
+// is for the human to run. It says nothing either; the status line on the
+// prompt reports what is read.
 func reviveTunnel() {
 	if !helper.Supported() {
 		return
@@ -50,7 +48,7 @@ func reviveTunnel() {
 	if info, err := os.Stat(marker); err == nil && time.Since(info.ModTime()) < tunnelReviveBackoff {
 		return
 	}
-	if err := ensureTunnelHelper(io.Discard, false, false); err != nil {
+	if err := ensureTunnelHelper(io.Discard, directory, false, false); err != nil {
 		noteReviveFailure(marker)
 		return
 	}

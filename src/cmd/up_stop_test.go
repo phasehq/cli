@@ -21,6 +21,7 @@ import (
 
 	"github.com/phasehq/cli/internal/tunnel/control"
 	"github.com/phasehq/cli/internal/tunnel/engine"
+	"github.com/phasehq/cli/internal/tunnel/helper"
 )
 
 // standInProcess starts a process that ps shows as `<program> <args>`, and that stops
@@ -104,7 +105,10 @@ func startFakeTunnelHelper(t *testing.T, status control.Status) *fakeTunnelHelpe
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	status.Protocol = control.ProtocolVersion
+	// This CLI's protocol, unless the test stands in a helper of another.
+	if status.Protocol == 0 {
+		status.Protocol = control.ProtocolVersion
+	}
 	fake := &fakeTunnelHelper{status: status}
 	go func() {
 		for {
@@ -183,6 +187,13 @@ func TestAFailedUpLeavesNothingRunning(t *testing.T) {
 		"phase up is interrupted": {
 			helper: &control.Status{Attached: true, Reason: "the engine isn't answering through the tunnel yet"}, interrupt: true,
 			cause: "phase up was interrupted before Phase started capturing",
+		},
+		// The engine has a session, and the helper won't take it: said at once, with
+		// what puts it right, and not after the whole wait as "no reason given".
+		"the helper turns the engine away": {
+			helper: &control.Status{Reason: "phase up hasn't been run"},
+			engine: &engine.Status{Ready: true, HelperRefused: "only the engine the Phase helper was installed with may attach, and this program isn't it"},
+			cause:  "the Phase helper turned the engine away (only the engine the Phase helper was installed with may attach, and this program isn't it). Run phase up --reinstall-helper to install the helper again",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -486,6 +497,12 @@ func TestDescribeEngineProcess(t *testing.T) {
 		{"  501 /var/folders/ab/T/go-build1/b001/engine.test -test.run=OnThisMac -test.v", "engine.test (process 7)", false},
 		{"  501 /opt/tools/notphase tunnel engine", "notphase (process 7)", false},
 		{"  501 /usr/bin/python3 fake.py tunnel engine", "python3 fake.py (process 7)", false},
+		// The helper's own copy of Phase, which the engine is started from where there
+		// is a helper, and nothing that only has its name.
+		{"  501 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel engine --cli /Users/someone/.local/bin/phase", "dev.phase.tunnel (process 7)", helper.Supported()},
+		{"  502 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel engine", "dev.phase.tunnel (process 7)", false},
+		{"    0 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel helper --uid 501", "dev.phase.tunnel (process 7)", false},
+		{"  501 /tmp/dev.phase.tunnel tunnel engine", "dev.phase.tunnel (process 7)", false},
 		// Nothing ps could say.
 		{"", "an unnamed program (process 7)", false},
 		{"  501", "an unnamed program (process 7)", false},

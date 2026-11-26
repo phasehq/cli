@@ -76,7 +76,8 @@ func TestAHookBringsTheEngineBackWhereTheTunnelIsWanted(t *testing.T) {
 			directory := withTunnelStateDirectory(t)
 			wantTunnel(t, c.enabled, c.tunnel)
 			installedHelper(t, c.installed)
-			startFakeTunnelHelper(t, control.Status{})
+			// A helper of this protocol and another version of Phase: used as it is.
+			startFakeTunnelHelper(t, control.Status{Version: "0.0.1-older"})
 			launches := countLaunches(t)
 			if c.running {
 				pid, _ := standInEngine(t, "phase")
@@ -94,10 +95,30 @@ func TestAHookBringsTheEngineBackWhereTheTunnelIsWanted(t *testing.T) {
 	}
 }
 
-// A helper that is installed but not answering, or not current, is the
-// human's to see to with phase up: the hook starts nothing, and after a
-// failure leaves the tunnel alone for a while, so a prompt is not slowed by
-// the same failure each time.
+// A helper of an earlier protocol let any program attach, and is never used:
+// the hook starts nothing, and puts the failure on record. Putting it right
+// needs the password, which is phase up's to ask for in a terminal.
+func TestAHookNeverUsesAHelperOfAnEarlierProtocol(t *testing.T) {
+	if !helper.Supported() {
+		t.Skip("there is no tunnel here")
+	}
+	directory := withTunnelStateDirectory(t)
+	wantTunnel(t, true, true)
+	installedHelper(t, true)
+	startFakeTunnelHelper(t, control.Status{Protocol: control.ProtocolVersion - 1, Version: "0.0.1-older"})
+	launches := countLaunches(t)
+	reviveTunnel()
+	if *launches != 0 {
+		t.Fatal("an engine was started for a helper of an earlier protocol")
+	}
+	if _, err := os.Stat(tunnelReviveMarker(directory)); err != nil {
+		t.Fatalf("the failure was not put on record: %v", err)
+	}
+}
+
+// A helper that is installed but not answering is the human's to see to with
+// phase up: the hook starts nothing, and after a failure leaves the tunnel
+// alone for a while, so a prompt is not slowed by the same failure each time.
 func TestAHookBacksOffAfterAFailedStart(t *testing.T) {
 	if !helper.Supported() {
 		t.Skip("there is no tunnel here")

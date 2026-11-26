@@ -28,6 +28,9 @@ var tunnelHelperCmd = &cobra.Command{
 	Short: "The privileged helper, started by the system",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if !helper.Supported() {
+			return helper.ErrUnsupported
+		}
 		if os.Geteuid() != 0 {
 			return errors.New("the helper runs as root, started by the system; phase up installs it")
 		}
@@ -51,6 +54,9 @@ var tunnelEngineCmd = &cobra.Command{
 	Short: "The engine, started by phase up",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if !helper.Supported() {
+			return helper.ErrUnsupported
+		}
 		if os.Geteuid() == 0 {
 			return errors.New("the engine holds credentials, so it must not run as root")
 		}
@@ -73,9 +79,14 @@ var tunnelEngineCmd = &cobra.Command{
 		defer stop()
 		// The proxy's leak protection says which model hosts are read, each for its own
 		// tool's processes only. Every other program's traffic to them passes unread.
+		// The CLI that started the engine, whose own proxies' traffic goes on unread.
+		var phaseProxies []string
+		if cli, _ := cmd.Flags().GetString("cli"); cli != "" {
+			phaseProxies = append(phaseProxies, cli)
+		}
 		return engine.Run(ctx, engine.Config{
 			Runtime: runtimeInstance, SocketPath: tunnelHelperSocket, StateDirectory: directory, Logf: logger.Printf,
-			Routes: routes, Reader: engine.ProxyReader, OtherProxy: otherProxySet(os.Environ()),
+			Routes: routes, Reader: engine.ProxyReader, OtherProxy: otherProxySet(os.Environ()), PhaseProxies: phaseProxies,
 		})
 	},
 }
@@ -116,6 +127,7 @@ func init() {
 	tunnelHelperCmd.Flags().Int("uid", 0, "the user the helper serves")
 	tunnelEngineCmd.Flags().String("workflow", "", "Agent Workflow, for a user login")
 	tunnelEngineCmd.Flags().String("routes", "", "networks to capture in place of everything")
+	tunnelEngineCmd.Flags().String("cli", "", "the phase program that started the engine, when it is another file")
 	tunnelInstallCmd.Flags().Int("uid", 0, "the user the helper serves")
 	tunnelCmd.AddCommand(tunnelHelperCmd, tunnelEngineCmd, tunnelInstallCmd, tunnelUninstallCmd)
 	rootCmd.AddCommand(tunnelCmd)

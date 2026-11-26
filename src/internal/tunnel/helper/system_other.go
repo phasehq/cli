@@ -2,14 +2,7 @@
 
 package helper
 
-import (
-	"errors"
-
-	"golang.zx2c4.com/wireguard/tun"
-)
-
-// ErrUnsupported means this system doesn't have a helper yet.
-var ErrUnsupported = errors.New("phase up is only available on macOS for now")
+import "golang.zx2c4.com/wireguard/tun"
 
 type unsupported struct{}
 

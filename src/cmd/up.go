@@ -26,6 +26,7 @@ import (
 	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/config"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
+	"github.com/phasehq/cli/pkg/version"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -152,7 +153,7 @@ func bringTunnelUp(ctx context.Context, out io.Writer, opts tunnelUpOptions) err
 	}
 
 	fmt.Fprintln(out, "\n🛡️  Helper")
-	if err := ensureTunnelHelper(out, opts.interactive, opts.reinstall); err != nil {
+	if err := ensureTunnelHelper(out, directory, opts.interactive, opts.reinstall); err != nil {
 		return err
 	}
 
@@ -362,28 +363,74 @@ var psPath = "/bin/ps"
 // in for it and take the password. Tests replace it.
 var sudoPath = "/usr/bin/sudo"
 
-func ensureTunnelHelper(out io.Writer, interactive, reinstall bool) error {
+// tunnelHelperInstalled is helper.Installed; tests replace it.
+var tunnelHelperInstalled = helper.Installed
+
+// tunnelHelperState is what the helper that answers, if one does, is to this CLI.
+type tunnelHelperState struct {
+	// usable: it answers, and speaks this CLI's protocol.
+	usable bool
+	// fresh: usable, and the same version of Phase as this CLI. The engine runs from
+	// the helper's copy of Phase, so only then is it this CLI's engine.
+	fresh bool
+	// version is what it says it is, when it answers.
+	version string
+}
+
+func readTunnelHelperState() tunnelHelperState {
 	reply, err := control.Ask(tunnelHelperSocket, control.Request{Op: control.OpStatus}, 5*time.Second)
-	current := err == nil && reply.Status != nil && reply.Status.Protocol == control.ProtocolVersion
-	if current && !reinstall {
+	if err != nil || reply.Status == nil {
+		return tunnelHelperState{}
+	}
+	state := tunnelHelperState{version: reply.Status.Version, usable: reply.Status.Protocol == control.ProtocolVersion}
+	state.fresh = state.usable && reply.Status.Version == version.Version
+	return state
+}
+
+// ensureTunnelHelper makes sure a helper is there for the engine to attach to, and
+// that it is this CLI's own where it can be.
+//
+// The helper is a copy of the CLI, which only root can change, and the engine runs
+// from that copy: it is the one program the helper lets attach. So the copy is what
+// has to be current, and making it so needs the password. In a terminal the helper
+// is installed again whenever it isn't this version of Phase, with the engine
+// stopped first, since a running one is the old copy's. Where nobody is there to
+// ask, a helper of this protocol is used as it is, whatever its version, and a
+// missing or older one is an error that says what to run.
+func ensureTunnelHelper(out io.Writer, directory string, interactive, reinstall bool) error {
+	state := readTunnelHelperState()
+	if state.fresh && !reinstall {
 		fmt.Fprintln(out, "   ✅ The Phase helper is installed and running.")
 		return nil
 	}
+	known := state.version != "" || tunnelHelperInstalled()
 	if !interactive {
+		if state.usable && !reinstall {
+			fmt.Fprintf(out, "   ✅ The Phase helper is installed and running, from another version of Phase (%s). Run phase up in a terminal to update it.\n", state.version)
+			return nil
+		}
+		if known {
+			return errors.New("the Phase helper needs updating: run phase up in a terminal once, so it can ask for your password")
+		}
 		return errors.New("the Phase helper isn't installed: run phase up in a terminal once, so it can ask for your password")
 	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if current || helper.Installed() {
-		fmt.Fprintln(out, "   Updating the Phase helper.")
+	if known {
+		fmt.Fprintln(out, "   Updating the Phase helper to this version of Phase. The engine runs from the helper's copy, so")
+		fmt.Fprintln(out, "   it is updated with it.")
 	} else {
 		fmt.Fprintln(out, "   Installing the Phase helper. It's the one part that needs root: it owns the tunnel")
 		fmt.Fprintln(out, "   device and routes, and never sees a credential.")
 	}
 	if err := helper.CheckInstallSource(self); err != nil {
 		return err
+	}
+	if _, running := tunnelEnginePID(directory); running {
+		stopTunnel(directory)
+		fmt.Fprintln(out, "   Stopped the running engine. It starts again from the updated helper.")
 	}
 	fmt.Fprintln(out, "   macOS will ask for your password now.")
 	install := exec.Command(sudoPath, "-p", "   Password: ", self, "tunnel", "install", "--uid", strconv.Itoa(os.Getuid()))
@@ -414,11 +461,22 @@ func tunnelEnginePID(directory string) (int, bool) {
 	return pid, true
 }
 
+// tunnelEngineProgram is the program the engine is started from: the helper's own
+// copy of Phase. Only root can change that file, and a process running it is the
+// one program the helper lets attach (helper.Peers), so the engine can't be run
+// from the CLI itself, which the user's other programs can replace. Tests replace it.
+var tunnelEngineProgram = func() (string, error) {
+	if !helper.Supported() {
+		return "", helper.ErrUnsupported
+	}
+	return helper.InstalledPath, nil
+}
+
 func startTunnelEngine(directory, workflow string, routes []string) (int, error) {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return 0, err
 	}
-	self, err := os.Executable()
+	program, err := tunnelEngineProgram()
 	if err != nil {
 		return 0, err
 	}
@@ -434,7 +492,17 @@ func startTunnelEngine(directory, workflow string, routes []string) (int, error)
 	if len(routes) > 0 {
 		args = append(args, "--routes", strings.Join(routes, ","))
 	}
-	command := exec.Command(self, args...)
+	// The engine sends on, unread, what Phase's own proxies send: they have put
+	// their credentials on it already. It knows them by the file they run from, and
+	// phase ai run and phase ai exec run from this CLI, which is not the engine's.
+	//
+	// The helper's copy can be an earlier build of this protocol than the CLI, and
+	// has to know every flag it is started with. A flag added from here on needs the
+	// protocol to change with it, or an earlier copy would refuse to start.
+	if self, err := os.Executable(); err == nil && self != program {
+		args = append(args, "--cli", self)
+	}
+	command := exec.Command(program, args...)
 	command.Stdout, command.Stderr = logFile, logFile
 	configureDetachedProcess(command)
 	if err := command.Start(); err != nil {
@@ -463,8 +531,13 @@ func waitForCapture(ctx context.Context, directory string, wait time.Duration) (
 				return last, nil
 			}
 		}
-		if status, err := engine.ReadStatus(directory); err == nil && status.LastError != "" && !status.Ready {
-			return last, fmt.Errorf("the engine couldn't start a session: %s", status.LastError)
+		if status, err := engine.ReadStatus(directory); err == nil {
+			if status.HelperRefused != "" {
+				return last, fmt.Errorf("the Phase helper turned the engine away (%s). Run phase up --reinstall-helper to install the helper again", status.HelperRefused)
+			}
+			if status.LastError != "" && !status.Ready {
+				return last, fmt.Errorf("the engine couldn't start a session: %s", status.LastError)
+			}
 		}
 		if _, running := tunnelEnginePID(directory); !running {
 			return last, errors.New("the engine stopped before Phase started capturing")
@@ -638,8 +711,9 @@ func tunnelEngineProcess(pid int) (description string, ours bool) {
 
 // describeEngineProcess reads one line of ps: the process's user, then its command
 // line. The process is an engine phase down may stop when it is this user's, and its
-// command line is a program whose name starts with phase, followed by tunnel engine.
-// The description names the program and nothing else of the command line.
+// command line is the helper's copy of Phase, or a program whose name starts with
+// phase, followed by tunnel engine. The description names the program and nothing
+// else of the command line.
 func describeEngineProcess(pid int, listing string, user int) (description string, ours bool) {
 	owner, command, _ := strings.Cut(strings.TrimSpace(listing), " ")
 	command = strings.TrimSpace(command)
@@ -655,7 +729,8 @@ func describeEngineProcess(pid int, listing string, user int) (description strin
 	}
 	description = fmt.Sprintf("%s (process %d)", name, pid)
 	uid, err := strconv.Atoi(owner)
-	return description, err == nil && uid == user && engineCommand && strings.HasPrefix(name, "phase")
+	phase := strings.HasPrefix(name, "phase") || (helper.Supported() && program == helper.InstalledPath)
+	return description, err == nil && uid == user && engineCommand && phase
 }
 
 // parseTunnelRoutes reads the networks to send through Phase in place of everything.
@@ -730,6 +805,20 @@ func runStatus(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// tunnelHelperUpdateNote says the helper is not this CLI's own, when it answers and
+// says what it is: the engine it runs is then not this version's either.
+func tunnelHelperUpdateNote(status *control.Status) string {
+	switch {
+	case status == nil || status.Version == "":
+		return ""
+	case status.Protocol != control.ProtocolVersion:
+		return "⚠️  The helper is from a version of Phase that this one doesn't use. Run phase up in a terminal to update it."
+	case status.Version != version.Version:
+		return fmt.Sprintf("The helper, and the engine it runs, are from another version of Phase (%s). Run phase up in a terminal to update them.", status.Version)
+	}
+	return ""
+}
+
 // printTunnelStatus writes what phase status shows. A helper or an engine that isn't
 // running is nil.
 func printTunnelStatus(out io.Writer, helperStatus *control.Status, pid int, status *engine.Status, now time.Time) {
@@ -756,11 +845,17 @@ func printTunnelStatus(out io.Writer, helperStatus *control.Status, pid int, sta
 				strings.Join(helperStatus.RoutesLeft, ", "))
 		}
 	}
+	if note := tunnelHelperUpdateNote(helperStatus); note != "" {
+		fmt.Fprintln(out, "   "+note)
+	}
 	if status == nil {
 		fmt.Fprintln(out, "   Engine: not running.")
 		return
 	}
 	fmt.Fprintf(out, "   Engine: running as you (pid %d), leaving by %s.\n", pid, status.Interface)
+	if status.HelperRefused != "" {
+		fmt.Fprintf(out, "   ⚠️  The helper turned the engine away (%s), so nothing goes through Phase. Run phase up --reinstall-helper in a terminal.\n", status.HelperRefused)
+	}
 	if len(status.Connections) > 0 {
 		fmt.Fprintf(out, "   Connections: %s\n", strings.Join(status.Connections, ", "))
 	}

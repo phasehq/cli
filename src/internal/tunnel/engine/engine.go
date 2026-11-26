@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -73,6 +74,10 @@ type Config struct {
 	// OtherProxy says another proxy is set in the engine's environment, the one phase
 	// up was started from. It is only reported.
 	OtherProxy bool
+	// PhaseProxies are more programs Phase's own proxies run from, beside the ones
+	// the engine finds itself: the CLI that started it, since the engine runs from
+	// another file than phase ai run and phase ai exec do.
+	PhaseProxies []string
 }
 
 // Status is what `phase status` shows about the engine. It holds no credential.
@@ -88,6 +93,10 @@ type Status struct {
 	UDPBytes     int64          `json:"udpBytes"`
 	LastError    string         `json:"lastError,omitempty"`
 	HelperLinked bool           `json:"helperLinked"`
+	// HelperRefused is why the helper won't take this engine, when it won't: the
+	// engine is not the program the helper was installed with. Nothing is captured
+	// until the helper is installed again.
+	HelperRefused string `json:"helperRefused,omitempty"`
 	// SkippedNames counts the Connections' hosts that aren't among Domains, because
 	// their names aren't ones a DNS entry can hold. It's a number only.
 	SkippedNames int `json:"skippedNames,omitempty"`
@@ -181,7 +190,7 @@ func Run(ctx context.Context, cfg Config) error {
 		router.FindOwnersWith(cfg.Owner, 0)
 	}
 	// Phase's other proxies already put their own credentials on what they send.
-	router.RelayPhaseProxies(phaseProxyExecutables()...)
+	router.RelayPhaseProxies(phaseProxyExecutables(cfg.PhaseProxies)...)
 	proxy := aiproxy.New()
 	routes := cfg.Routes
 	if len(routes) == 0 {
@@ -404,7 +413,7 @@ func (e *engine) writeStatus(ctx context.Context) {
 			Routes: e.cfg.Routes, ReadTools: e.router.ReadTools(), OtherProxy: e.cfg.OtherProxy,
 			TCPBytes:  e.router.Traffic.TCPUp.Load() + e.router.Traffic.TCPDown.Load(),
 			UDPBytes:  e.router.Traffic.UDPUp.Load() + e.router.Traffic.UDPDown.Load(),
-			LastError: e.lastError, HelperLinked: e.link.linked(),
+			LastError: e.lastError, HelperLinked: e.link.linked(), HelperRefused: e.link.refusal(),
 		}
 		e.mu.Unlock()
 		if content, err := json.Marshal(status); err == nil {
@@ -437,6 +446,18 @@ type helperLink struct {
 	readyOnce sync.Once
 	changed   chan struct{}
 	attached  bool
+	// refused is why the helper won't take this engine, while it won't.
+	refused string
+}
+
+// refusedWait is how long the engine leaves the helper alone after being turned
+// away. Asking again changes nothing until the helper is installed again.
+var refusedWait = 30 * time.Second
+
+func (l *helperLink) refusal() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.refused
 }
 
 func (l *helperLink) setDomains(domains []string) {
@@ -467,22 +488,44 @@ func (l *helperLink) run(ctx context.Context) {
 	case <-l.ready:
 	}
 	for ctx.Err() == nil {
-		if err := l.attach(ctx); err != nil && ctx.Err() == nil {
-			l.logf("helper: %v", err)
-		}
+		err := l.attach(ctx)
+		wait := time.Second
+		var refusal *control.Refusal
 		l.mu.Lock()
 		l.attached = false
+		said := l.refused
+		if errors.As(err, &refusal) {
+			l.refused, wait = refusal.Reason, refusedWait
+		} else {
+			l.refused = ""
+		}
 		l.mu.Unlock()
+		switch {
+		case ctx.Err() != nil:
+		case refusal != nil && said != refusal.Reason:
+			// Said once: the engine keeps running, so that phase status can say why
+			// nothing is captured.
+			l.logf("the helper turned this engine away: %s", refusal.Reason)
+		case refusal == nil && err != nil:
+			l.logf("helper: %v", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Second):
+		case <-time.After(wait):
 		}
 	}
 }
 
 func (l *helperLink) attach(ctx context.Context) error {
-	conn, err := control.Dial(l.path)
+	asking, err := control.Dial(l.path)
+	if err != nil {
+		return err
+	}
+	// The helper looks at who is asking, and answers with a channel of its own
+	// making. The attach is sent on that, and everything after it.
+	conn, err := asking.OpenChannel(15 * time.Second)
+	_ = asking.Close()
 	if err != nil {
 		return err
 	}
@@ -501,7 +544,7 @@ func (l *helperLink) attach(ctx context.Context) error {
 		return err
 	}
 	l.mu.Lock()
-	l.attached = true
+	l.attached, l.refused = true, ""
 	l.mu.Unlock()
 	l.logf("attached to the helper")
 	ticker := time.NewTicker(time.Second)
@@ -525,16 +568,23 @@ func (l *helperLink) attach(ctx context.Context) error {
 	}
 }
 
-// phaseProxyExecutables are the programs Phase runs its other proxies from: the
-// helper Agent hooks start their proxy with, and this executable, which phase ai run
-// and phase ai exec are run from as well.
-func phaseProxyExecutables() []string {
-	var executables []string
+// phaseProxyExecutables are the programs Phase runs its other proxies from: the ones
+// named by whoever started the engine, which is the CLI that phase ai run and phase
+// ai exec are run from; this executable; the helper Agent hooks start their proxy
+// with; and the phase on PATH, because an engine that a hook started was not started
+// by the CLI.
+func phaseProxyExecutables(named []string) []string {
+	executables := append([]string(nil), named...)
 	if self, err := os.Executable(); err == nil {
 		executables = append(executables, self)
 	}
 	if hook, err := ai.DefaultSharedHookExecutablePath(); err == nil {
 		executables = append(executables, hook)
+	}
+	if cli, err := exec.LookPath("phase"); err == nil {
+		if absolute, err := filepath.Abs(cli); err == nil {
+			executables = append(executables, absolute)
+		}
 	}
 	return executables
 }

@@ -25,6 +25,24 @@ const (
 	LogPath       = "/Library/Logs/dev.phase.tunnel.log"
 )
 
+// codesignPath is the system's own codesign, by its full path, so nothing on PATH can
+// stand in for it while the installer runs as root. Tests replace it.
+var codesignPath = "/usr/bin/codesign"
+
+// harden signs a copy of the program so that it runs hardened: the kernel then loads
+// nothing into it but the system's own libraries, ignores the loader's environment,
+// and lets no debugger attach. That is what lets the helper take a process running
+// this file for its engine (systemPeers.Engine): a file only root can change, and a
+// process nothing else can get inside. The signature names no one. It needs no
+// certificate, and the helper compares the code itself.
+func harden(path string) error {
+	output, err := exec.Command(codesignPath, "--force", "--sign", "-", "--options", "runtime", "--identifier", Label, path).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s couldn't sign it (%w): %s", codesignPath, err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
 // Supported reports whether this system has a helper.
 func Supported() bool { return true }
 
@@ -92,8 +110,15 @@ func Install(uid int) error {
 	if err != nil {
 		return err
 	}
+	// The copy is made and protected first. Until that has worked nothing is
+	// touched: a helper that is running keeps running.
+	prepared, err := prepareExecutable(self, InstalledPath)
+	if err != nil {
+		return fmt.Errorf("copy the helper into place: %w", err)
+	}
 	_ = exec.Command("/bin/launchctl", "bootout", "system/"+Label).Run()
-	if err := copyExecutable(self, InstalledPath); err != nil {
+	if err := os.Rename(prepared, InstalledPath); err != nil {
+		os.Remove(prepared)
 		return fmt.Errorf("copy the helper into place: %w", err)
 	}
 	plist := fmt.Sprintf(plistTemplate, Label, InstalledPath, uid, LogPath, LogPath)
@@ -133,34 +158,53 @@ func Installed() bool {
 	return err == nil
 }
 
-func copyExecutable(source, target string) error {
+// prepareExecutable makes the copy of the program that is to be the helper, beside
+// where it goes, and returns where it is: hardened, and root's. The caller renames
+// it into place. When it fails nothing is left behind.
+func prepareExecutable(source, target string) (prepared string, err error) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return err
+		return "", err
 	}
 	in, err := os.Open(source)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer in.Close()
 	temporary := target + ".new." + strconv.Itoa(os.Getpid())
 	out, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
 		os.Remove(temporary)
-		return err
+		return "", err
 	}
 	if err := out.Close(); err != nil {
 		os.Remove(temporary)
-		return err
+		return "", err
 	}
-	if err := os.Chown(temporary, 0, 0); err != nil {
+	// Hardened before it is in place, and never in place if that fails: a copy that
+	// isn't hardened is a helper that lets nothing attach.
+	if err := harden(temporary); err != nil {
 		os.Remove(temporary)
+		return "", fmt.Errorf("protect the helper against other programs: %w", err)
+	}
+	if err := installOwnership(temporary); err != nil {
+		os.Remove(temporary)
+		return "", err
+	}
+	return temporary, nil
+}
+
+// installOwnership gives the copy to root, for everyone to run and only root to
+// change. Signing may have written the file anew, so it is set after that. Tests
+// replace it: they don't run as root.
+var installOwnership = func(path string) error {
+	if err := os.Chown(path, 0, 0); err != nil {
 		return err
 	}
-	return os.Rename(temporary, target)
+	return os.Chmod(path, 0o755)
 }
 
 func writeRootFile(path string, content []byte, mode os.FileMode) error {

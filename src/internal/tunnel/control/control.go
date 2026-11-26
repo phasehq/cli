@@ -1,5 +1,15 @@
 // Package control is how the CLI and the engine talk to the privileged helper: one
 // JSON message per line over a Unix socket that only the installing user can open.
+//
+// The CLI asks what the helper is doing, and asks it to stop, on a connection of its
+// own. An engine attaches in two steps, because whoever attaches is sent this
+// machine's traffic and the helper has to know it is talking to its own engine. A
+// socket that a program opened can be shared with other programs, and written to
+// before the program that opened it starts another, so what arrives on it can't be
+// pinned to one program. So the engine first asks to attach, with nothing else; the
+// helper, once it has seen who asks, makes a connection of its own and hands the
+// engine one end; and the attach itself travels on that channel, which did not exist
+// until the helper had looked.
 package control
 
 import (
@@ -11,10 +21,19 @@ import (
 	"time"
 )
 
-// ProtocolVersion changes only when the helper and the CLI stop understanding each
-// other. A newer CLI keeps using an older helper until then, so upgrading the CLI
-// doesn't ask for a password again.
-const ProtocolVersion = 1
+// ProtocolVersion changes when the helper and the CLI stop understanding each other,
+// or when an older helper must no longer be used. A helper of another protocol is
+// never used: phase up installs this one in its place.
+//
+// 2: the helper lets only the engine it was installed with attach, and the engine
+// runs from the helper's own copy of the program. A helper of protocol 1 let any
+// program of the user's attach, and so take this machine's traffic.
+//
+// The engine being the helper's copy, a newer CLI of the same protocol does not
+// bring a newer engine with it. phase up updates the helper the next time it runs in
+// a terminal, where it can ask for the password; until then, where nobody is there
+// to ask, the installed one is used as it is.
+const ProtocolVersion = 2
 
 // Operations.
 const (
@@ -32,9 +51,9 @@ type Request struct {
 	Domains []string `json:"domains,omitempty"`
 }
 
-// Attach hands the helper an engine. The connection it arrives on stays open for the
-// engine's whole life: when it closes, or the engine stops answering, the helper
-// steps aside at once.
+// Attach hands the helper an engine. It is sent on the channel the helper gave the
+// engine (OpenChannel), which stays open for the engine's whole life: when it closes,
+// or the engine stops answering, the helper steps aside at once.
 type Attach struct {
 	EnginePublicKey string   `json:"enginePublicKey"`
 	EnginePort      int      `json:"enginePort"`
@@ -44,10 +63,21 @@ type Attach struct {
 
 // Reply is the helper's answer.
 type Reply struct {
-	Error         string  `json:"error,omitempty"`
+	Error string `json:"error,omitempty"`
+	// Refused says the helper will not take this program as its engine, now or on
+	// another try: it is not the program the helper was installed with. Error says
+	// why, in words for the user.
+	Refused bool `json:"refused,omitempty"`
+	// Channel says the engine's end of a channel comes with this reply.
+	Channel       bool    `json:"channel,omitempty"`
 	Status        *Status `json:"status,omitempty"`
 	PeerPublicKey string  `json:"peerPublicKey,omitempty"`
 }
+
+// Refusal is the error of a reply with Refused set. Asking again changes nothing.
+type Refusal struct{ Reason string }
+
+func (r *Refusal) Error() string { return r.Reason }
 
 // Status is the helper's state. It holds no credential.
 type Status struct {
@@ -137,6 +167,9 @@ func (c *Conn) Call(request Request, wait time.Duration) (Reply, error) {
 	}
 	if err := c.Receive(&reply, wait); err != nil {
 		return reply, err
+	}
+	if reply.Refused {
+		return reply, &Refusal{Reason: reply.Error}
 	}
 	if reply.Error != "" {
 		return reply, errors.New(reply.Error)

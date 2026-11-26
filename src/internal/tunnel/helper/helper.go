@@ -37,7 +37,41 @@ type Options struct {
 	// whether the engine answers through the tunnel. Tests replace both.
 	Probe         func(dialer *net.Dialer) error
 	EngineAnswers func(wait time.Duration) bool
+	// Peers says who is on the other end of a connection. It is the system's own
+	// answer unless a test replaces it.
+	Peers Peers
 }
+
+// Peers is how the helper learns who is on the other end of a connection.
+type Peers interface {
+	// User reports whether the program there runs as uid, or as root. Nobody else is
+	// answered at all.
+	User(conn net.Conn, uid int) bool
+	// Engine names the program that last used the other end, when that program is
+	// the engine this helper was installed with, and says why otherwise. The program
+	// it names is the one seen, where the system could say, whatever the answer.
+	//
+	// Only that engine may attach: whoever attaches is sent this machine's traffic.
+	// Asking what the helper is doing, and asking it to stop, are open to the user's
+	// other programs, the CLI among them.
+	Engine(conn net.Conn, uid int) (Program, error)
+}
+
+// Program is one run of one program: a process, and the number the system gives
+// each program a process goes on to run. Two are equal only while the same program
+// runs in the same process.
+type Program struct {
+	PID int
+	Run int
+}
+
+// errNotTheEngine is what a program that isn't the helper's engine is told, whatever
+// the check that failed: it is not told which.
+var errNotTheEngine = errors.New("only the engine the Phase helper was installed with may attach, and this program isn't it")
+
+// errHelperUnprotected means the helper itself isn't the protected program phase up
+// installs, so it can't tell its engine from a program made to look like it.
+var errHelperUnprotected = errors.New("the Phase helper isn't protected against other programs, so it lets nothing attach")
 
 // ProbeTargets are reached to check the internet. Both sit inside every route set.
 var ProbeTargets = []string{"1.1.1.1:443", "1.0.0.1:443"}
@@ -82,6 +116,9 @@ type Helper struct {
 	privateKey string
 	publicKey  string
 	events     chan any
+	// refusedAt is when a refused attach was last written to the log, in Unix
+	// seconds, or 0 when none has been. Every connection's goroutine reads and sets it.
+	refusedAt atomic.Int64
 
 	// Everything below belongs to the event loop.
 	tunDevice  tun.Device
@@ -216,10 +253,24 @@ func (h *Helper) accept(listener net.Listener) {
 // acceptPause is how long accept waits after an error before it tries again.
 const acceptPause = 100 * time.Millisecond
 
+// peers is who says what is on the other end of a connection: the system, unless a
+// test said otherwise.
+func (h *Helper) peers() Peers {
+	if h.opts.Peers != nil {
+		return h.opts.Peers
+	}
+	return systemPeers{}
+}
+
+// refusalLogPause is the least time between two refused attaches in the log, so
+// that a program that keeps asking can't fill it.
+const refusalLogPause = time.Minute
+
 // serve handles one connection. An attach keeps it open for the engine's whole life.
 func (h *Helper) serve(raw net.Conn) {
 	defer raw.Close()
-	if !peerAllowed(raw, h.opts.AllowedUID) {
+	peers := h.peers()
+	if !peers.User(raw, h.opts.AllowedUID) {
 		return
 	}
 	conn := control.Wrap(raw)
@@ -239,38 +290,109 @@ func (h *Helper) serve(raw net.Conn) {
 		err := <-result
 		_ = conn.Send(replyFor(err))
 	case control.OpAttach:
-		if request.Attach == nil {
-			_ = conn.Send(control.Reply{Error: "attach needs details"})
-			return
+		h.serveEngine(raw, conn, peers)
+	default:
+		_ = conn.Send(control.Reply{Error: "unknown request"})
+	}
+}
+
+// serveEngine takes an engine, or turns away a program that isn't one.
+//
+// Whoever attaches is sent this machine's traffic, so the helper has to know that
+// the attach, with the key and the port the traffic will go to, comes from its own
+// engine. What arrives on the connection the program opened can't tell it. The
+// system names the program that last used a socket, as it is at that moment: a
+// program can write an attach and then start the real engine in its own process
+// before the helper looks, or keep a copy of the connection and write on it while
+// the real engine holds the other copy.
+//
+// So nothing on that connection is believed but who is asking. The helper looks at
+// that program first. If it is the engine, the helper makes a connection of its own
+// and hands over one end, and reads the attach from that. Nothing was written to it
+// before the helper looked, and it accepts the attach only if the program that
+// wrote it is the very one it looked at: the same process, still running the same
+// program. A program that got hold of the channel some other way is another
+// process, and the engine never gives the channel away, nor writes on it what
+// another program asks for.
+func (h *Helper) serveEngine(raw net.Conn, conn *control.Conn, peers Peers) {
+	refuse := func(on *control.Conn, program Program, reason error) {
+		// One line, then none until the pause has passed, however many are refused
+		// meanwhile: a program that keeps asking is still on record once a minute.
+		now, last := time.Now().Unix(), h.refusedAt.Load()
+		if (last == 0 || now-last >= int64(refusalLogPause/time.Second)) && h.refusedAt.CompareAndSwap(last, now) {
+			h.opts.Logf("refused an attach from process %d: %v", program.PID, reason)
 		}
-		if err := validateAttach(request.Attach); err != nil {
-			_ = conn.Send(control.Reply{Error: err.Error()})
-			return
+		_ = on.Send(control.Reply{Error: reason.Error(), Refused: true})
+	}
+	asked, err := peers.Engine(raw, h.opts.AllowedUID)
+	if err != nil {
+		refuse(conn, asked, err)
+		return
+	}
+	ours, theirs, err := control.NewChannel()
+	if err != nil {
+		_ = conn.Send(control.Reply{Error: fmt.Sprintf("the helper couldn't make a channel for the engine: %v", err)})
+		return
+	}
+	err = conn.SendChannel(theirs)
+	_ = theirs.Close()
+	channel := control.Wrap(ours)
+	defer channel.Close()
+	if err != nil {
+		return
+	}
+	// engine names whoever last used the engine's end of the channel, and is an
+	// error unless that is the program the helper looked at before it made it.
+	engine := func() (Program, error) {
+		speaker, err := peers.Engine(ours, h.opts.AllowedUID)
+		if err == nil && speaker != asked {
+			err = errNotTheEngine
 		}
-		result, ids := make(chan error, 1), make(chan int, 1)
-		h.events <- attachEvent{conn: conn, attach: *request.Attach, pid: peerPID(raw), result: result, id: ids}
-		if err := <-result; err != nil {
-			_ = conn.Send(control.Reply{Error: err.Error()})
-			return
-		}
-		id := <-ids
-		if err := conn.Send(control.Reply{PeerPublicKey: h.publicKey}); err != nil {
+		return speaker, err
+	}
+	var request control.Request
+	if err := channel.Receive(&request, 5*time.Second); err != nil {
+		return
+	}
+	if speaker, err := engine(); err != nil {
+		refuse(channel, speaker, err)
+		return
+	}
+	if request.Op != control.OpAttach || request.Attach == nil {
+		_ = channel.Send(control.Reply{Error: "attach needs details"})
+		return
+	}
+	if err := validateAttach(request.Attach); err != nil {
+		_ = channel.Send(control.Reply{Error: err.Error()})
+		return
+	}
+	result, ids := make(chan error, 1), make(chan int, 1)
+	h.events <- attachEvent{conn: channel, attach: *request.Attach, pid: asked.PID, result: result, id: ids}
+	if err := <-result; err != nil {
+		_ = channel.Send(control.Reply{Error: err.Error()})
+		return
+	}
+	id := <-ids
+	if err := channel.Send(control.Reply{PeerPublicKey: h.publicKey}); err != nil {
+		h.events <- detachEvent{id: id}
+		return
+	}
+	// The engine sends a ping every second. Silence for three means it has hung.
+	for {
+		var next control.Request
+		if err := channel.Receive(&next, 3*time.Second); err != nil {
 			h.events <- detachEvent{id: id}
 			return
 		}
-		// The engine sends a ping every second. Silence for three means it has hung.
-		for {
-			var next control.Request
-			if err := conn.Receive(&next, 3*time.Second); err != nil {
-				h.events <- detachEvent{id: id}
-				return
-			}
-			if next.Op == control.OpUpdate {
-				h.events <- updateEvent{id: id, domains: next.Domains}
-			}
+		// Still the engine that was let in, each time it speaks.
+		if speaker, err := engine(); err != nil {
+			h.opts.Logf("let go of the engine: process %d spoke on its channel: %v", speaker.PID, err)
+			h.events <- detachEvent{id: id}
+			return
 		}
-	default:
-		_ = conn.Send(control.Reply{Error: "unknown request"})
+		if next.Op == control.OpUpdate {
+			h.events <- updateEvent{id: id, domains: next.Domains}
+		}
 	}
 }
 

@@ -214,7 +214,38 @@ type harness struct {
 	done   chan error
 }
 
+// testPeers stands in for the system's say on who is on the other end of a
+// connection: the tests' own process is not the engine a real helper lets attach.
+type testPeers struct {
+	user bool
+	// engine answers for each connection. Without one, every program is the engine.
+	engine func(conn net.Conn) (Program, error)
+}
+
+func (p testPeers) User(net.Conn, int) bool { return p.user }
+func (p testPeers) Engine(conn net.Conn, _ int) (Program, error) {
+	if p.engine == nil {
+		return Program{PID: os.Getpid(), Run: 1}, nil
+	}
+	return p.engine(conn)
+}
+
+// theEngine is what the system says of the helper's own engine, run by its user.
+func theEngine() testPeers { return testPeers{user: true} }
+
+// notTheEngine is what it says of any other program of that user's.
+func notTheEngine(pid int, reason error) testPeers {
+	return testPeers{user: true, engine: func(net.Conn) (Program, error) { return Program{PID: pid, Run: 1}, reason }}
+}
+
 func start(t *testing.T, system *fakeSystem, engineAnswers bool) *harness {
+	t.Helper()
+	return startWith(t, system, engineAnswers, theEngine(), nil)
+}
+
+// startWith starts a helper that is told this about whoever connects, and that
+// writes its log to logf.
+func startWith(t *testing.T, system *fakeSystem, engineAnswers bool, peers Peers, logf func(string, ...any)) *harness {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "ph")
 	if err != nil {
@@ -225,6 +256,7 @@ func start(t *testing.T, system *fakeSystem, engineAnswers bool) *harness {
 		SocketPath: filepath.Join(dir, "s"), AllowedUID: os.Getuid(), System: system,
 		Probe:         system.probe,
 		EngineAnswers: func(time.Duration) bool { return engineAnswers },
+		Peers:         peers, Logf: logf,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -235,10 +267,12 @@ func start(t *testing.T, system *fakeSystem, engineAnswers bool) *harness {
 	test := &harness{t: t, system: system, socket: filepath.Join(dir, "s"), cancel: cancel, done: done}
 	t.Cleanup(test.stop)
 	// The socket's file is there a moment before the helper listens on it, and a
-	// connection in that moment is refused. The helper has started once it answers.
+	// connection in that moment is refused. The helper has started once one is
+	// taken, whether or not whoever connects is answered.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := control.Ask(test.socket, control.Request{Op: control.OpStatus}, time.Second); err == nil {
+		if conn, err := net.DialTimeout("unix", test.socket, time.Second); err == nil {
+			conn.Close()
 			return test
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -262,16 +296,41 @@ func (h *harness) attach(domains []string) (stop func()) {
 	return h.attachWith(domains, []string{"0.0.0.0/1", "128.0.0.0/1"})
 }
 
+// open asks the helper to attach, as an engine does, and returns the channel the
+// helper answers with.
+func (h *harness) open() (*control.Conn, error) {
+	h.t.Helper()
+	if runtime.GOOS == "windows" {
+		h.t.Skip("no engine attaches here: Windows sockets carry no channel from a helper")
+	}
+	asking, err := control.Dial(h.socket)
+	if err != nil {
+		return nil, err
+	}
+	defer asking.Close()
+	return asking.OpenChannel(15 * time.Second)
+}
+
+// tryAttach sends an attach on a channel of its own, and returns the channel when
+// the helper took it.
+func (h *harness) tryAttach(attach *control.Attach) (*control.Conn, control.Reply, error) {
+	h.t.Helper()
+	conn, err := h.open()
+	if err != nil {
+		return nil, control.Reply{}, err
+	}
+	reply, err := conn.Call(control.Request{Op: control.OpAttach, Attach: attach}, 15*time.Second)
+	if err != nil {
+		conn.Close()
+		return nil, reply, err
+	}
+	return conn, reply, nil
+}
+
 func (h *harness) attachWith(domains, routes []string) (stop func()) {
 	h.t.Helper()
 	_, public, _ := tunnel.NewKeyPair()
-	conn, err := control.Dial(h.socket)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	reply, err := conn.Call(control.Request{Op: control.OpAttach, Attach: &control.Attach{
-		EnginePublicKey: public, EnginePort: 40000, Domains: domains, Routes: routes,
-	}}, 15*time.Second)
+	conn, reply, err := h.tryAttach(&control.Attach{EnginePublicKey: public, EnginePort: 40000, Domains: domains, Routes: routes})
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -350,14 +409,11 @@ func TestStepsAsideWhenTheEngineHangs(t *testing.T) {
 	system := &fakeSystem{internetUp: true, tunnelWorks: true}
 	h := start(t, system, true)
 	_, public, _ := tunnel.NewKeyPair()
-	conn, err := control.Dial(h.socket)
+	conn, _, err := h.tryAttach(&control.Attach{EnginePublicKey: public, EnginePort: 40000})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := conn.Call(control.Request{Op: control.OpAttach, Attach: &control.Attach{EnginePublicKey: public, EnginePort: 40000}}, 15*time.Second); err != nil {
-		t.Fatal(err)
-	}
 	// No pings: an engine that stopped answering without closing its connection.
 	h.waitFor("capture", h.captured)
 	h.waitFor("stepping aside after three silent seconds", h.clean)
@@ -450,9 +506,15 @@ func TestRefusesMalformedAttaches(t *testing.T) {
 		"domain": {EnginePublicKey: public, EnginePort: 40000, Domains: []string{"../../etc/passwd"}},
 	} {
 		attach := attach
-		if _, err := control.Ask(h.socket, control.Request{Op: control.OpAttach, Attach: &attach}, 5*time.Second); err == nil {
+		if conn, _, err := h.tryAttach(&attach); err == nil {
+			conn.Close()
 			t.Errorf("%s: a malformed attach was accepted", name)
 		}
+	}
+	// So is one with no details at all.
+	if conn, _, err := h.tryAttach(nil); err == nil {
+		conn.Close()
+		t.Error("an attach with no details was accepted")
 	}
 }
 
@@ -478,7 +540,8 @@ func TestRefusesRoutesNoCaptureIsMadeOf(t *testing.T) {
 	} {
 		for _, routes := range [][]string{{route}, {"0.0.0.0/1", route, "128.0.0.0/1"}} {
 			attach := control.Attach{EnginePublicKey: public, EnginePort: 40000, Routes: routes}
-			if _, err := control.Ask(h.socket, control.Request{Op: control.OpAttach, Attach: &attach}, 5*time.Second); err == nil {
+			if conn, _, err := h.tryAttach(&attach); err == nil {
+				conn.Close()
 				t.Errorf("an attach with the routes %q was accepted", routes)
 			}
 		}
@@ -602,10 +665,7 @@ func TestStatusNamesTheAttachedEnginesProcess(t *testing.T) {
 		t.Fatalf("with nothing attached: %+v", status)
 	}
 	stop := h.attach(nil)
-	want := 0
-	if runtime.GOOS == "darwin" {
-		want = os.Getpid()
-	}
+	want := os.Getpid()
 	if status := h.status(); !status.Attached || status.EnginePID != want {
 		t.Fatalf("the attached engine is process %d, and status says %d", want, status.EnginePID)
 	}
@@ -679,13 +739,10 @@ func TestARouteThatCouldNotBeRemovedIsNotForgotten(t *testing.T) {
 func (h *harness) attachTalking(domains []string) (send func(control.Request) error, stop func()) {
 	h.t.Helper()
 	_, public, _ := tunnel.NewKeyPair()
-	conn, err := control.Dial(h.socket)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	if _, err := conn.Call(control.Request{Op: control.OpAttach, Attach: &control.Attach{
+	conn, _, err := h.tryAttach(&control.Attach{
 		EnginePublicKey: public, EnginePort: 40000, Domains: domains, Routes: []string{"0.0.0.0/1", "128.0.0.0/1"},
-	}}, 15*time.Second); err != nil {
+	})
+	if err != nil {
 		h.t.Fatal(err)
 	}
 	var sending sync.Mutex
@@ -805,9 +862,10 @@ func TestTheHelperKeepsAcceptingAfterAnError(t *testing.T) {
 		(&Helper{}).accept(listener)
 		close(done)
 	}()
-	// The connection is served, and turned away: on macOS a pipe has no peer to vouch for;
-	// elsewhere the peer check stands aside, so an empty line is sent and refused as a request.
-	// Either way the helper closes its end, and the program reads the close, not a deadline.
+	// The connection is served, and turned away: a pipe has no peer the system can
+	// vouch for, on macOS or anywhere else. The empty line is there for a helper that
+	// reads before it looks. Either way the helper closes its end, and the program
+	// reads the close, not a deadline.
 	go func() { _, _ = program.Write([]byte("\n")) }()
 	_ = program.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := program.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
