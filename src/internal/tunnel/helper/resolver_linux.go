@@ -5,6 +5,7 @@ package helper
 import (
 	"bytes"
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"os"
@@ -52,16 +53,57 @@ var (
 	soleResolver = asksEveryServer()
 )
 
-// asksEveryServer reports a machine whose C library is musl and no other: its
-// loader is there, and glibc's isn't.
-func asksEveryServer() bool {
-	musl, _ := filepath.Glob("/lib/ld-musl-*")
-	var glibc []string
-	for _, pattern := range []string{"/lib/ld-linux*", "/lib64/ld-linux*", "/lib/*-linux-gnu*/ld-linux*", "/usr/lib/ld-linux*", "/usr/lib64/ld-linux*"} {
-		found, _ := filepath.Glob(pattern)
-		glibc = append(glibc, found...)
+// systemPrograms are programs every machine has, the first of which says what C
+// library the machine's own programs are built on. Tests replace them.
+var systemPrograms = []string{"/bin/sh", "/usr/bin/env", "/bin/ls", "/sbin/init"}
+
+// asksEveryServer reports a machine whose programs are built on musl.
+//
+// It goes by the loader the machine's own programs ask the kernel for, which is
+// written into each of them. What loaders are installed says less: Alpine's
+// compatibility package for programs built against glibc puts a loader of glibc's
+// name on a machine whose every other program is still musl.
+func asksEveryServer() bool { return asksEveryServerBy(systemPrograms, programLoader) }
+
+// asksEveryServerBy is asksEveryServer for these programs. The first that is
+// there and names a loader decides. Where none does, nothing says servers are
+// asked in order, and Phase's resolver is made the only one: that is right for
+// either C library, and costs only that a helper killed outright leaves lookups
+// failing where they would otherwise have been slow.
+func asksEveryServerBy(programs []string, loader func(string) (string, error)) bool {
+	for _, program := range programs {
+		named, err := loader(program)
+		if err != nil || named == "" {
+			// Not there, not readable, or built to need no loader at all.
+			continue
+		}
+		return strings.HasPrefix(filepath.Base(named), "ld-musl")
 	}
-	return len(musl) > 0 && len(glibc) == 0
+	return true
+}
+
+// programLoader reads the loader a program asks the kernel to start it with, or
+// "" when it asks for none.
+func programLoader(path string) (string, error) {
+	file, err := elf.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	for _, part := range file.Progs {
+		if part.Type != elf.PT_INTERP {
+			continue
+		}
+		if part.Filesz == 0 || part.Filesz > 4096 {
+			return "", errors.New("the program's loader is malformed")
+		}
+		named := make([]byte, part.Filesz)
+		if _, err := part.ReadAt(named, 0); err != nil {
+			return "", err
+		}
+		return strings.TrimRight(string(named), "\x00"), nil
+	}
+	return "", nil
 }
 
 const (

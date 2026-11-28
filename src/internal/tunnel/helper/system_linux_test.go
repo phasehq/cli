@@ -159,6 +159,53 @@ func TestTheResolverFileIsEditedInPlace(t *testing.T) {
 	}
 }
 
+// Whether every DNS server is asked at once is read from the loader the machine's
+// own programs ask for, whatever other loaders are installed beside it.
+func TestTheCLibraryIsReadFromTheMachinesOwnPrograms(t *testing.T) {
+	loaders := map[string]string{
+		"/bin/sh":      "/lib/ld-musl-aarch64.so.1",
+		"/bin/dash":    "/lib/ld-linux-aarch64.so.1",
+		"/bin/bash":    "/lib64/ld-linux-x86-64.so.2",
+		"/bin/static":  "",
+		"/bin/musl-86": "/lib/ld-musl-x86_64.so.1",
+	}
+	loader := func(path string) (string, error) {
+		named, ok := loaders[path]
+		if !ok {
+			return "", os.ErrNotExist
+		}
+		return named, nil
+	}
+	for name, c := range map[string]struct {
+		programs []string
+		want     bool
+	}{
+		"a musl machine, as Alpine is, with or without glibc's loader beside it": {[]string{"/bin/sh"}, true},
+		"a glibc machine":                               {[]string{"/bin/dash"}, false},
+		"a glibc machine on another processor":          {[]string{"/bin/bash"}, false},
+		"the first program that names a loader decides": {[]string{"/bin/missing", "/bin/static", "/bin/musl-86", "/bin/dash"}, true},
+		"and so it does when that one is glibc's":       {[]string{"/bin/static", "/bin/dash", "/bin/sh"}, false},
+		"nothing to go by":                              {[]string{"/bin/missing", "/bin/static"}, true},
+	} {
+		if got := asksEveryServerBy(c.programs, loader); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	// A real program: this test, which is built to need no loader, and the
+	// machine's shell, which names one where it isn't built that way too.
+	if self, err := os.Executable(); err == nil {
+		if named, err := programLoader(self); err != nil || (named != "" && !strings.Contains(named, "ld-")) {
+			t.Errorf("this test's loader: %q, %v", named, err)
+		}
+	}
+	if named, err := programLoader("/bin/sh"); err == nil && named != "" && !strings.Contains(named, "ld-") {
+		t.Errorf("the shell's loader: %q", named)
+	}
+	if _, err := programLoader("/etc/hostname"); err == nil {
+		t.Error("a file that is no program was read as one")
+	}
+}
+
 // systemd-resolved is used only where it is what programs ask.
 func TestResolvedIsUsedOnlyWhereProgramsAskIt(t *testing.T) {
 	directory := t.TempDir()
