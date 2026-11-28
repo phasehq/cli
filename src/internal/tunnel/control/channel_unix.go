@@ -41,7 +41,9 @@ func NewChannel() (helperEnd net.Conn, engineEnd *os.File, err error) {
 // SendChannel answers an engine that asked to attach with its end of a channel. The
 // caller closes engineEnd afterwards: the engine has its own copy by then.
 func (c *Conn) SendChannel(engineEnd *os.File) error {
-	unixConn, ok := c.conn.(*net.UnixConn)
+	unixConn, ok := c.conn.(interface {
+		WriteMsgUnix(b, oob []byte, addr *net.UnixAddr) (n, oobn int, err error)
+	})
 	if !ok {
 		return errors.New("a channel is handed over a Unix socket only")
 	}
@@ -66,7 +68,9 @@ func (c *Conn) SendChannel(engineEnd *os.File) error {
 // the helper answers with. The attach itself is then sent on that channel. A helper
 // that won't take this program answers with a Refusal.
 func (c *Conn) OpenChannel(wait time.Duration) (*Conn, error) {
-	unixConn, ok := c.conn.(*net.UnixConn)
+	unixConn, ok := c.conn.(interface {
+		ReadMsgUnix(b, oob []byte) (n, oobn, flags int, addr *net.UnixAddr, err error)
+	})
 	if !ok {
 		return nil, errors.New("a channel is handed over a Unix socket only")
 	}
@@ -130,5 +134,5 @@ func (c *Conn) OpenChannel(wait time.Duration) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Wrap(conn), nil
+	return Wrap(vouching(conn)), nil
 }

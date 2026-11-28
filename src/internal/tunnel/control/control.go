@@ -118,7 +118,7 @@ func Dial(path string) (*Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNotRunning, err)
 	}
-	return &Conn{conn: conn, reader: bufio.NewReader(conn), encoder: json.NewEncoder(conn)}, nil
+	return Wrap(vouching(conn)), nil
 }
 
 // Wrap uses an existing connection, for the helper's side and tests.
