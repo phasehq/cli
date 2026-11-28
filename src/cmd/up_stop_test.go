@@ -499,7 +499,7 @@ func TestDescribeEngineProcess(t *testing.T) {
 		{"  501 /usr/bin/python3 fake.py tunnel engine", "python3 fake.py (process 7)", false},
 		// The helper's own copy of Phase, which the engine is started from where there
 		// is a helper, and nothing that only has its name.
-		{"  501 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel engine --cli /Users/someone/.local/bin/phase", "dev.phase.tunnel (process 7)", helper.Supported()},
+		{"  501 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel engine --cli /Users/someone/.local/bin/phase", "dev.phase.tunnel (process 7)", helper.Supported() && helper.InstalledPath == "/Library/PrivilegedHelperTools/dev.phase.tunnel"},
 		{"  502 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel engine", "dev.phase.tunnel (process 7)", false},
 		{"    0 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel helper --uid 501", "dev.phase.tunnel (process 7)", false},
 		{"  501 /tmp/dev.phase.tunnel tunnel engine", "dev.phase.tunnel (process 7)", false},

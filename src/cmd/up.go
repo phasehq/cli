@@ -34,17 +34,8 @@ import (
 var upCmd = &cobra.Command{
 	Use:   "up",
 	Short: "🚇 Send this machine's traffic through Phase",
-	Long: "Send this machine's traffic through Phase, with no proxy settings in any program. " +
-		"Traffic for your Connections' hosts goes to the Phase credential proxy, which swaps decoys for real credentials. " +
-		"The model traffic of the AI coding tools Phase knows is read for those tools' own processes, " +
-		"so that a secret value Phase handed out is replaced before it reaches a model. " +
-		"Everything else passes through unread. " + otherProxyNote + " " +
-		"Only your own programs get your Connections' credentials: traffic whose program can't be found on this Mac, " +
-		"such as a virtual machine's on macOS's shared network, goes through without them. " +
-		"Your local network and other VPNs, such as Tailscale, keep their own routes. " +
-		"The first run installs a small helper, which asks for your password once.",
-	Args: cobra.NoArgs,
-	RunE: runUp,
+	Args:  cobra.NoArgs,
+	RunE:  runUp,
 }
 
 // otherProxyNote is said wherever phase up says what it reads. A tool that sends its
@@ -87,6 +78,7 @@ var statusCmd = &cobra.Command{
 }
 
 func init() {
+	upCmd.Long = upLong(upWords)
 	upCmd.Flags().String("workflow", "", "Agent Workflow whose Connections to use, for a user login (defaults to the one set with phase ai enable)")
 	upCmd.Flags().Bool("reinstall-helper", false, "Install the helper again, even if it's current")
 	// For trying phase up on part of the network before trusting it with all of it.
@@ -130,7 +122,7 @@ type tunnelUpOptions struct {
 // the tunnel, so the harness hooks bring it back after a reboot.
 func bringTunnelUp(ctx context.Context, out io.Writer, opts tunnelUpOptions) error {
 	if !helper.Supported() {
-		return errors.New("phase up is only available on macOS for now")
+		return errors.New(unsupportedHere)
 	}
 	if os.Geteuid() == 0 {
 		return errors.New("run phase up as yourself, not with sudo; it asks for your password when it needs it")
@@ -260,14 +252,14 @@ func ensureTunnelEngine(out io.Writer, directory, workflow string, routes []stri
 // had, and what goes through Phase is read only where status says so.
 func printUpResult(out io.Writer, status control.Status, engineStatus engine.Status) {
 	if capturesEverything(status.Routes) {
-		fmt.Fprintf(out, "   ✅ New connections on this Mac now go through Phase, by %s.\n", status.Device)
+		fmt.Fprintf(out, "   ✅ New connections on %s now go through Phase, by %s.\n", upWords.machine, status.Device)
 	} else {
 		fmt.Fprintf(out, "   ✅ New connections to %s, and to the names sent to Phase, now go through it, by %s. Everything else is untouched.\n", strings.Join(status.Routes, ", "), status.Device)
 	}
 	fmt.Fprintln(out, "   Connections that were already open stay as they are.")
 	if capturesEverything(status.Routes) {
 		// The engine refuses UDP to port 443 then: it can't tell which host it is for.
-		fmt.Fprintln(out, "   QUIC (HTTP/3) is turned off for this Mac while phase up runs; programs fall back to TCP on their own.")
+		fmt.Fprintf(out, "   QUIC (HTTP/3) is turned off for %s while phase up runs; programs fall back to TCP on their own.\n", upWords.machine)
 	}
 	if len(engineStatus.Connections) > 0 {
 		fmt.Fprintf(out, "   Connections: %s\n", strings.Join(engineStatus.Connections, ", "))
@@ -309,11 +301,18 @@ func abandonUp(directory string, cause error) error {
 	return fmt.Errorf("%w. phase up has stopped, but %s. Run phase status, and phase down again, before you rely on the network being as it was. The engine's log is %s", cause, strings.Join(left, ", and "), log)
 }
 
+// tunnelTrustSystem is the system whose way of trusting the certificate authority
+// phase up follows. Tests replace it.
+var tunnelTrustSystem = goruntime.GOOS
+
 var errTunnelNeedsKeystore = errors.New("phase up needs a system keystore to keep its certificate authority's key, and none is usable here; your network is unchanged")
 
 // ensureTunnelCATrust makes sure programs accept the proxy's certificates for
 // Connection hosts. It's the same certificate authority Phase AI uses.
 func ensureTunnelCATrust(out io.Writer) error {
+	if tunnelTrustSystem == "linux" {
+		return ensureTunnelCATrustLinux(out)
+	}
 	// Programs behind the tunnel get no certificate settings of their own, so they
 	// can only trust a certificate authority that lasts and sits in the trust store.
 	// One whose key is kept in memory is new in every process, the engine's included.
@@ -432,13 +431,16 @@ func ensureTunnelHelper(out io.Writer, directory string, interactive, reinstall 
 		stopTunnel(directory)
 		fmt.Fprintln(out, "   Stopped the running engine. It starts again from the updated helper.")
 	}
-	fmt.Fprintln(out, "   macOS will ask for your password now.")
+	if _, err := os.Stat(sudoPath); err != nil {
+		return fmt.Errorf("installing the Phase helper needs root, and there is no %s here. Run this once as root, then phase up again: %s tunnel install --uid %d", sudoPath, self, os.Getuid())
+	}
+	fmt.Fprintln(out, "   "+upWords.passwordNotice)
 	install := exec.Command(sudoPath, "-p", "   Password: ", self, "tunnel", "install", "--uid", strconv.Itoa(os.Getuid()))
 	install.Stdin, install.Stdout, install.Stderr = os.Stdin, out, os.Stderr
 	if err := install.Run(); err != nil {
 		return fmt.Errorf("install the Phase helper: %w", err)
 	}
-	fmt.Fprintln(out, "   ✅ Installed. It starts with your Mac, and does nothing until phase up.")
+	fmt.Fprintln(out, "   "+upWords.installed)
 	return nil
 }
 
@@ -454,7 +456,7 @@ func tunnelEnginePID(directory string) (int, bool) {
 	if err != nil || !processIsAlive(pid) {
 		return 0, false
 	}
-	command, err := exec.Command(psPath, "-p", strconv.Itoa(pid), "-o", "command=").Output()
+	command, err := processCommand(pid)
 	if err != nil || !strings.Contains(string(command), "tunnel engine") {
 		return 0, false
 	}
@@ -558,7 +560,7 @@ func waitForCapture(ctx context.Context, directory string, wait time.Duration) (
 func runDown(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	if !helper.Supported() {
-		return errors.New("phase up is only available on macOS for now")
+		return errors.New(unsupportedHere)
 	}
 	directory, err := tunnelStateDirectory()
 	if err != nil {
@@ -588,7 +590,7 @@ func runDown(cmd *cobra.Command, _ []string) error {
 		if err := helper.CheckInstallSource(self); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "Removing the Phase helper. macOS will ask for your password.")
+		fmt.Fprintln(out, upWords.removing)
 		command := exec.Command(sudoPath, "-p", "Password: ", self, "tunnel", "uninstall")
 		command.Stdin, command.Stdout, command.Stderr = os.Stdin, out, os.Stderr
 		if err := command.Run(); err != nil {
@@ -702,7 +704,7 @@ func stopTunnelProcess(pid int) {
 // tunnelEngineProcess says what the process attached to the helper is, and whether
 // it is an engine phase down may stop.
 func tunnelEngineProcess(pid int) (description string, ours bool) {
-	listing, err := exec.Command(psPath, "-p", strconv.Itoa(pid), "-o", "uid=", "-o", "command=").Output()
+	listing, err := processListing(pid)
 	if err != nil {
 		return fmt.Sprintf("process %d", pid), false
 	}
@@ -786,7 +788,7 @@ func sameTunnelRoutes(left, right []string) bool {
 func runStatus(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	if !helper.Supported() {
-		return errors.New("phase up is only available on macOS for now")
+		return errors.New(unsupportedHere)
 	}
 	directory, err := tunnelStateDirectory()
 	if err != nil {
@@ -901,7 +903,7 @@ func printTunnelStatus(out io.Writer, helperStatus *control.Status, pid int, sta
 		fmt.Fprintf(out, "   %d were opened by Phase's own proxies, such as the one your Agent's hooks use, which had already added their credentials, so they went on unread.\n", proxies)
 	}
 	if unknown := status.Counts["connection_owner_unknown"]; unknown > 0 {
-		fmt.Fprintf(out, "   %d to Connection hosts went on without their credential because no program of yours was found behind them, as with a virtual machine on macOS's shared network.\n", unknown)
+		fmt.Fprintf(out, "   %d to Connection hosts went on without their credential because no program of yours was found behind them%s.\n", unknown, upWords.unfoundExample)
 	}
 	if refused := status.Counts["dns_no_address"]; refused > 0 {
 		fmt.Fprintf(out, "   %d DNS lookups of names sent to Phase failed because every tunnel address was still in use for another name.\n", refused)

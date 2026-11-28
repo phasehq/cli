@@ -38,7 +38,7 @@ var tunnelHelperCmd = &cobra.Command{
 		if uid <= 0 {
 			return errors.New("the helper needs --uid, the user it serves")
 		}
-		logger := log.New(os.Stderr, "", log.LstdFlags)
+		logger := log.New(helper.LogOutput(), "", log.LstdFlags)
 		instance, err := helper.New(helper.Options{SocketPath: helper.SocketPath, AllowedUID: uid, Version: version.Version, Logf: logger.Printf})
 		if err != nil {
 			return err

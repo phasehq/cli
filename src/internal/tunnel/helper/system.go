@@ -7,7 +7,7 @@ import (
 )
 
 // ErrUnsupported means this system doesn't have a helper yet.
-var ErrUnsupported = errors.New("phase up is only available on macOS for now")
+var ErrUnsupported = errors.New("phase up is only available on macOS and Linux for now")
 
 // System is everything the helper changes on the machine. It's an interface so the
 // rules about when to change it can be tested without root.
