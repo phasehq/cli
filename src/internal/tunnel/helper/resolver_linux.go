@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -28,6 +29,12 @@ import (
 //     It answers for the names Phase captures and passes every other question to
 //     the servers that were there. The lines Phase adds are marked, and only those
 //     are taken out again.
+//
+// "First" is enough where programs ask the servers in order, as glibc does. musl,
+// the C library of Alpine, asks every server at once and takes whichever answers
+// first, so there the other servers are set aside for as long as Phase's is in the
+// file: each is kept in a marked comment, which is where the engine reads them
+// from and what they are put back from.
 type resolverMode int
 
 const (
@@ -41,7 +48,21 @@ var (
 	resolvConfPath  = "/etc/resolv.conf"
 	resolvectlPaths = []string{"/usr/bin/resolvectl", "/bin/resolvectl"}
 	resolvedStubs   = []string{"127.0.0.53", "127.0.0.54"}
+	// soleResolver says the tunnel's resolver has to be the only one in the file.
+	soleResolver = asksEveryServer()
 )
+
+// asksEveryServer reports a machine whose C library is musl and no other: its
+// loader is there, and glibc's isn't.
+func asksEveryServer() bool {
+	musl, _ := filepath.Glob("/lib/ld-musl-*")
+	var glibc []string
+	for _, pattern := range []string{"/lib/ld-linux*", "/lib64/ld-linux*", "/lib/*-linux-gnu*/ld-linux*", "/usr/lib/ld-linux*", "/usr/lib64/ld-linux*"} {
+		found, _ := filepath.Glob(pattern)
+		glibc = append(glibc, found...)
+	}
+	return len(musl) > 0 && len(glibc) == 0
+}
 
 const (
 	resolvBegin   = "# phase-tunnel begin: Phase's resolver is asked first while phase up runs. phase down removes this block."
@@ -177,13 +198,14 @@ func installFileResolver() error {
 	if err != nil && !created {
 		return fmt.Errorf("read %s: %w", resolvConfPath, err)
 	}
-	return writeInPlace(resolvConfPath, addPhaseBlock(stripPhaseBlock(content), created))
+	return writeInPlace(resolvConfPath, addPhaseBlock(stripPhaseBlock(content), created, soleResolver))
 }
 
 // addPhaseBlock writes Phase's block before what is in the file. A resolver that
 // takes its servers in turn would ask the tunnel's only now and then, so "rotate"
 // is taken out for as long as the block is there, and what the line said is kept.
-func addPhaseBlock(content []byte, created bool) []byte {
+// With sole, every other server is set aside the same way.
+func addPhaseBlock(content []byte, created, sole bool) []byte {
 	var out bytes.Buffer
 	out.WriteString(resolvBegin + "\n")
 	if created {
@@ -205,6 +227,10 @@ func addPhaseBlock(content []byte, created bool) []byte {
 				out.WriteString(strings.Join(kept, " ") + "\n")
 			}
 			out.WriteString(resolvWasEnd + "\n")
+			continue
+		}
+		if sole && nameserverEntry.MatchString(line) {
+			out.WriteString(resolvWas + strings.TrimRight(line, "\n") + "\n" + resolvWasEnd + "\n")
 			continue
 		}
 		out.WriteString(line)

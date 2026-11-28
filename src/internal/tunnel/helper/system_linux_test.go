@@ -71,7 +71,22 @@ func TestTheResolverFileIsLeftAsItWas(t *testing.T) {
 		"no newline at the end": "nameserver 192.0.2.53",
 		"an empty file":         "",
 	} {
-		added := addPhaseBlock([]byte(original), false)
+		// Where every server is asked at once, the others are set aside too, and
+		// come back the same.
+		alone := addPhaseBlock([]byte(original), false, true)
+		servers := 0
+		for _, line := range strings.Split(string(alone), "\n") {
+			if nameserverEntry.MatchString(line) {
+				servers++
+			}
+		}
+		if servers != 1 || !hasPhaseBlock(alone) {
+			t.Errorf("%s: %d servers are asked where only Phase's should be:\n%s", name, servers, alone)
+		}
+		if restored := stripPhaseBlock(alone); string(restored) != original && original != "nameserver 192.0.2.53" {
+			t.Errorf("%s: with the others set aside, the file came back as %q", name, restored)
+		}
+		added := addPhaseBlock([]byte(original), false, false)
 		lines := strings.Split(string(added), "\n")
 		if !hasPhaseBlock(added) || lines[1] != "nameserver "+tunnel.DNSAddress.String() {
 			t.Errorf("%s: Phase's resolver isn't first:\n%s", name, added)
@@ -156,11 +171,11 @@ func TestResolvedIsUsedOnlyWhereProgramsAskIt(t *testing.T) {
 	resolvConfPath, resolvectlPaths = path, []string{tool}
 	t.Cleanup(func() { resolvConfPath, resolvectlPaths = restorePath, restoreTools })
 	for content, want := range map[string]bool{
-		"nameserver 127.0.0.53\noptions edns0\n":                        true,
-		"nameserver 127.0.0.53\nnameserver 192.0.2.53\n":                false,
-		"nameserver 192.0.2.53\n":                                       false,
-		"search example.com\n":                                          false,
-		string(addPhaseBlock([]byte("nameserver 127.0.0.53\n"), false)): true,
+		"nameserver 127.0.0.53\noptions edns0\n":                               true,
+		"nameserver 127.0.0.53\nnameserver 192.0.2.53\n":                       false,
+		"nameserver 192.0.2.53\n":                                              false,
+		"search example.com\n":                                                 false,
+		string(addPhaseBlock([]byte("nameserver 127.0.0.53\n"), false, false)): true,
 	} {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)

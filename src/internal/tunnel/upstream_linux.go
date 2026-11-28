@@ -13,7 +13,10 @@ import (
 )
 
 var (
-	nameserverLine = regexp.MustCompile(`(?m)^[ \t]*nameserver[ \t]+(\S+)`)
+	// A server the helper set aside, so that the tunnel's is the only one programs
+	// ask, is still one of the network's own: it is kept in a comment the helper
+	// marks, and read from there.
+	nameserverLine = regexp.MustCompile(`(?m)^[ \t]*(?:# phase-tunnel was: )?[ \t]*nameserver[ \t]+(\S+)`)
 	// How resolvectl lists what each link has: "Link 2 (eth0): 192.0.2.53 192.0.2.54".
 	linkLine = regexp.MustCompile(`(?m)^Link \d+ \(([^)]+)\):[ \t]*(.*)$`)
 )
