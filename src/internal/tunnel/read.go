@@ -215,18 +215,10 @@ func (r *Router) phaseProxy(process owner.Process) bool {
 // so a flow from here qualifies only when its program is found and runs as this
 // user: not knowing means no. Another peer's flows are that peer's to vouch for.
 func (r *Router) ownFlow(flow Flow) bool {
-	_, own := r.ownProgram(flow)
-	return own
-}
-
-// ownProgram is ownFlow, with the program that was found: its process number is 0
-// for another peer's flow, whose programs can't be looked at from here.
-func (r *Router) ownProgram(flow Flow) (pid int, own bool) {
 	if flow.peer() != LocalPeer {
-		return 0, true
+		return true
 	}
-	process, err := r.localOwner(flow)
-	if err != nil {
+	if _, err := r.localOwner(flow); err != nil {
 		switch {
 		case errors.Is(err, errOtherUser):
 			r.count("unread_other_user")
@@ -235,6 +227,28 @@ func (r *Router) ownProgram(flow Flow) (pid int, own bool) {
 		default:
 			r.count("connection_owner_unknown")
 		}
+		return false
+	}
+	return true
+}
+
+// controlProgram finds the program behind a request to the control host, and says
+// whether it is answered: this user's own program is, whatever it is. Phase's own
+// CLI is such a program, though a flow of its to anywhere else is left alone
+// (errPhaseProxy): a command that asks whether interception is working asks here,
+// through the tunnel. The process number is 0 for another peer's flow, whose
+// programs can't be looked at from here.
+func (r *Router) controlProgram(flow Flow) (pid int, own bool) {
+	if flow.peer() != LocalPeer {
+		return 0, true
+	}
+	process, err := r.ownerOf(flow)
+	switch {
+	case err != nil:
+		r.count("connection_owner_unknown")
+		return 0, false
+	case process.UID != r.uid:
+		r.count("unread_other_user")
 		return 0, false
 	}
 	return process.PID, true

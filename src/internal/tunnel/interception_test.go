@@ -2,12 +2,15 @@ package tunnel
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"reflect"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/phasehq/cli/internal/tunnel/owner"
 )
@@ -36,14 +39,31 @@ func TestAControlRequestIsNotedAsHavingComeThroughTheTunnel(t *testing.T) {
 	if status, _ := askControl(t, router, 80, "/v1/interception", ControlHost); status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
+	// Phase's own CLI is the program that asks. Its flows to anywhere else are
+	// left alone as one of Phase's proxies', and its question is still answered.
+	router.RelayPhaseProxies(command.Executable)
+	above[7001] = "codex"
+	if status, _ := askControl(t, router, 80, "/v1/interception", ControlHost); status != http.StatusOK {
+		t.Fatalf("Phase's own CLI was not answered: status %d", status)
+	}
 	reader.mu.Lock()
 	controls := append([]string(nil), reader.controls...)
 	reader.mu.Unlock()
-	if !reflect.DeepEqual(controls, []string{"claude", ""}) {
+	if !reflect.DeepEqual(controls, []string{"claude", "", "codex"}) {
 		t.Fatalf("the proxy was told the requests came from %q", controls)
 	}
-	if len(proxy.requests()) != 2 {
+	if len(proxy.requests()) != 3 {
 		t.Fatalf("the proxy was asked %d times", len(proxy.requests()))
+	}
+	// Another user's program is answered nothing.
+	command.UID = os.Getuid() + 1
+	program, routerEnd := net.Pipe()
+	defer program.Close()
+	found := answers(t, router.AnswerDNS(query(t, ControlHost+".", dnsmessage.TypeA)))
+	controlAddress := netip.AddrFrom4(found[0].Body.(*dnsmessage.AResource).A)
+	router.HandleTCP(routerEnd, Flow{Source: netip.AddrPortFrom(LocalAddress, 50101), Dest: netip.AddrPortFrom(controlAddress, 80)})
+	if len(proxy.requests()) != 3 {
+		t.Fatal("another user's program reached the control API")
 	}
 }
 

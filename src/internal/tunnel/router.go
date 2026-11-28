@@ -344,7 +344,7 @@ func (r *Router) HandleTCP(client net.Conn, flow Flow) {
 	switch protocol {
 	case "control":
 		// It answers with what a session holds, for this user's programs alone.
-		pid, own := r.ownProgram(flow)
+		pid, own := r.controlProgram(flow)
 		if !own {
 			return
 		}
