@@ -397,6 +397,7 @@ func (p *httpProxy) passThroughUnread(ctx context.Context, client net.Conn, read
 	defer upstream.Close()
 	p.noteUnreadTunnel(host, port, match, reason)
 	defer p.leak.memoryOf(match).connections.passed(match.key.host, reason)()
+	defer p.leak.toolUnread(match, reason)()
 	if _, err := upstream.Write(read); err != nil {
 		return
 	}

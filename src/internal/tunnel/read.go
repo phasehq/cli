@@ -48,6 +48,18 @@ type Reader interface {
 	// ToolHosts lists the hosts read for each tool, for status and for capturing them
 	// by name. A host that covers its subdomains is written "*.name".
 	ToolHosts() map[string][]string
+	// NoteControl says that the connection about to carry a control request from
+	// connectFrom, the router's own loopback address for it, was sent through the
+	// tunnel by a program that runs under tool, or under no tool when that is "".
+	// A control request that arrives so is how the proxy knows the tunnel carries
+	// this machine's traffic. closed is never nil, and is called when the router
+	// is done with the connection.
+	NoteControl(connectFrom, tool string) (closed func())
+	// ElsewhereHost reports whether host belongs to a model service a tool can be
+	// pointed at whose traffic is not read, and NoteElsewhere says a tool opened a
+	// connection to one. ended is never nil, and is called when it has closed.
+	ElsewhereHost(host string) bool
+	NoteElsewhere(tool, host string) (ended func())
 }
 
 // PeerRule names the tool a peer's flow belongs to, or "" when it is no tool's. How
@@ -203,10 +215,18 @@ func (r *Router) phaseProxy(process owner.Process) bool {
 // so a flow from here qualifies only when its program is found and runs as this
 // user: not knowing means no. Another peer's flows are that peer's to vouch for.
 func (r *Router) ownFlow(flow Flow) bool {
+	_, own := r.ownProgram(flow)
+	return own
+}
+
+// ownProgram is ownFlow, with the program that was found: its process number is 0
+// for another peer's flow, whose programs can't be looked at from here.
+func (r *Router) ownProgram(flow Flow) (pid int, own bool) {
 	if flow.peer() != LocalPeer {
-		return true
+		return 0, true
 	}
-	if _, err := r.localOwner(flow); err != nil {
+	process, err := r.localOwner(flow)
+	if err != nil {
 		switch {
 		case errors.Is(err, errOtherUser):
 			r.count("unread_other_user")
@@ -215,9 +235,9 @@ func (r *Router) ownFlow(flow Flow) bool {
 		default:
 			r.count("connection_owner_unknown")
 		}
-		return false
+		return 0, false
 	}
-	return true
+	return process.PID, true
 }
 
 // ownerFailure names the count for a flow whose program couldn't be vouched for.
@@ -320,6 +340,19 @@ func (r *Router) localTool(flow Flow) (string, error) {
 		return "", err
 	}
 	return owner.Identify(process), nil
+}
+
+// toolAbove names the tool a program of this machine runs under: the program itself
+// when it is a tool, or the nearest tool that started it. It is "" for a program no
+// tool started, and for one that wasn't found.
+func (r *Router) toolAbove(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	r.mu.RLock()
+	above := r.above
+	r.mu.RUnlock()
+	return above(pid)
 }
 
 // localOwner finds the program that opened a flow on this machine, and fails with

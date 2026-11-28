@@ -139,6 +139,37 @@ type InventoryResponse struct {
 	Partial       int `json:"partial"`
 }
 
+// InterceptionRequest asks the proxy whether Phase's interception is working for the
+// command that asks (POST /v1/interception). It says nothing of the command.
+type InterceptionRequest struct {
+	SchemaVersion int `json:"schemaVersion"`
+}
+
+// InterceptionResponse answers /v1/interception.
+type InterceptionResponse struct {
+	SchemaVersion int `json:"schemaVersion"`
+	// Working says the proxy is in the path of the traffic and knows of no model
+	// traffic of the command's tool that is passing it unread: a value the
+	// command hands out is replaced before it reaches a model.
+	Working bool `json:"working"`
+	// Reason says why not: not_in_path, tool_unread or leak_protection_off.
+	Reason string `json:"reason,omitempty"`
+	// Tool is the AI tool the command runs under, when one is known.
+	Tool string `json:"tool,omitempty"`
+	// Unread lists the tools whose model traffic is passing unread right now,
+	// whether or not the command runs under one of them.
+	Unread []UnreadTool `json:"unread,omitempty"`
+}
+
+// UnreadTool is an AI tool whose model traffic is passing the proxy unread: where
+// it is going, and why (tls_refused, model_host_elsewhere, or why a connection to
+// a host that takes only its own client's TLS was handed over).
+type UnreadTool struct {
+	Tool   string `json:"tool"`
+	Host   string `json:"host"`
+	Reason string `json:"reason"`
+}
+
 // LeakProtectionStatus describes the proxy's leak protection. It never names a
 // value, a secret's id or anything derived from a value.
 type LeakProtectionStatus struct {
@@ -166,6 +197,10 @@ type LeakProtectionStatus struct {
 	SkippedRules []string `json:"skippedRules,omitempty"`
 	// Inventory says whether the values the proxy knows outlive it.
 	Inventory *LeakInventoryStatus `json:"inventory,omitempty"`
+	// UnreadTools lists the AI tools whose model traffic is passing unread at
+	// this moment. While a tool is listed, a command it runs is handed no
+	// secret values under an Agent login.
+	UnreadTools []UnreadTool `json:"unreadTools,omitempty"`
 }
 
 // Where the leak protection inventory is kept.

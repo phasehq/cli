@@ -58,6 +58,11 @@ type fakeReader struct {
 	peers []string
 	// unreads is what the router asked to be told, by the address it asked for.
 	unreads map[string]func()
+	// controls are the tools control requests were said to come from, and
+	// elsewhere the connections to a model service nothing reads.
+	controls      []string
+	elsewhere     []string
+	elsewhereOpen int
 }
 
 func (f *fakeReader) covers(listed, host string) bool {
@@ -148,6 +153,33 @@ func (f *fakeReader) closedOnce() (int, bool) {
 }
 
 func (f *fakeReader) ToolHosts() map[string][]string { return f.hosts }
+
+// NoteControl keeps the tool each control request was said to come from.
+func (f *fakeReader) NoteControl(connectFrom, tool string) func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.controls = append(f.controls, tool)
+	return func() {}
+}
+
+func (f *fakeReader) ElsewhereHost(host string) bool { return host == elsewhereHost }
+
+// NoteElsewhere keeps the tool and host of each connection to a model service
+// nothing reads, and counts those still open.
+func (f *fakeReader) NoteElsewhere(tool, host string) func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.elsewhere = append(f.elsewhere, tool+" "+host)
+	f.elsewhereOpen++
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.elsewhereOpen--
+	}
+}
+
+// elsewhereHost is a model service the fake says nothing reads.
+const elsewhereHost = "bedrock-runtime.us-east-1.amazonaws.com"
 
 // noted returns the tool noted for a CONNECT from an address, and whether any was.
 func (f *fakeReader) noted(from string) (string, bool) {

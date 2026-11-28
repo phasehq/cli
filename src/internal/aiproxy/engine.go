@@ -68,6 +68,11 @@ type Engine struct {
 	// change where they go, with all of them as they now are. It lets a front end
 	// that routes by host, such as phase up's tunnel, follow the session.
 	OnConnectionsChanged func([]ConnectionHosts)
+	// Harness says the command this proxy runs is an AI tool that was started
+	// behind it, as phase ai run starts one: the tool's own model traffic then
+	// goes through the proxy. It is not set for a single command run behind a
+	// proxy, nor for a proxy that runs no command.
+	Harness bool
 
 	runtime *engineRuntime
 }
@@ -426,7 +431,7 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	// read either way, and in the same way. A label that names no listed tool
 	// leaves the tool unknown.
 	tool := leak.hosts.toolFor(session.HarnessLabel)
-	control := &controlHandler{state: state, environments: environments, leak: leak}
+	control := &controlHandler{state: state, environments: environments, leak: leak, flows: e.flowNotes(), harness: e.Harness && command != nil, tool: tool}
 	httpHandler := &httpProxy{
 		state: state, ca: session.CA, transport: transport,
 		dial: dial, lockdown: e.Lockdown, events: events, manifest: manifest, control: control, lifecycle: ctx,

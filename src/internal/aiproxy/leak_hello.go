@@ -133,6 +133,7 @@ func (p *httpProxy) passThroughRefused(ctx context.Context, client net.Conn, rea
 	}
 	defer upstream.Close()
 	defer p.leak.memoryOf(match).connections.passed(match.key.host, leakReasonTLSRefused)()
+	defer p.leak.toolUnread(match, leakReasonTLSRefused)()
 	// As for any raw tunnel, the host is remembered for GET /v1/hints.
 	p.state.hints.noteUnboundHost(host, port)
 	if _, err := upstream.Write(read); err != nil {

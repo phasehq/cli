@@ -105,6 +105,9 @@ type Router struct {
 	owner     OwnerFunc
 	ownerWait time.Duration
 	lookups   chan struct{}
+	// above names the tool a process of this machine runs under. owner.ToolAbove
+	// is the one used outside tests.
+	above func(pid int) string
 	// uid is the user the engine runs as, whose programs alone get what the proxy has.
 	uid int
 	// phaseProxies are the executables of Phase's own proxies. See RelayPhaseProxies.
@@ -125,7 +128,7 @@ func NewRouter(upstream *Upstream, logf func(string, ...any)) *Router {
 	}
 	r := &Router{
 		Upstream: upstream, names: newNameTable(namePool), counts: map[string]int{}, logf: logf,
-		owner: owner.Lookup, ownerWait: ownerWait, lookups: make(chan struct{}, ownerLookups),
+		owner: owner.Lookup, ownerWait: ownerWait, lookups: make(chan struct{}, ownerLookups), above: owner.ToolAbove,
 		helloWait: helloWait, route: unpinnedSource, uid: os.Getuid(),
 	}
 	r.peerRules = map[string]PeerRule{LocalPeer: r.localTool}
@@ -341,11 +344,12 @@ func (r *Router) HandleTCP(client net.Conn, flow Flow) {
 	switch protocol {
 	case "control":
 		// It answers with what a session holds, for this user's programs alone.
-		if !r.ownFlow(flow) {
+		pid, own := r.ownProgram(flow)
+		if !own {
 			return
 		}
 		r.count("control")
-		r.serveControl(client, port)
+		r.serveControl(client, port, pid)
 	case "postgres":
 		if !r.ownFlow(flow) {
 			// The adapter signs in with the Connection's credential.
@@ -461,9 +465,30 @@ func (r *Router) passThrough(client, upstream net.Conn, flow Flow) {
 			// take the flow, or can't be told whose it is, it goes on unread rather
 			// than fail.
 			r.count(unreadBecause(err))
+		} else if reader, _ := r.reading(); reader != nil && !connection && reader.ElsewhereHost(name) {
+			// A model service nothing reads. When it is an AI tool's own
+			// connection, the proxy is told that tool's model traffic is passing
+			// unread for as long as the connection lasts.
+			if tool, err := r.localTool(flow); err == nil && tool != "" && flow.peer() == LocalPeer {
+				r.count("unread_elsewhere")
+				defer reader.NoteElsewhere(tool, name)()
+			}
 		}
 	}
 	r.relayUnread(client, upstream, head)
+}
+
+// notedConn is a connection the proxy was told something about, which is told when
+// it closes.
+type notedConn struct {
+	net.Conn
+	closed func()
+	once   sync.Once
+}
+
+func (c *notedConn) Close() error {
+	c.once.Do(c.closed)
+	return c.Conn.Close()
 }
 
 // relayUnread carries a flow to its destination untouched, sending on first whatever
@@ -657,15 +682,33 @@ func (r *Router) connect(peer, authority, tool string, needed bool) (net.Conn, e
 // program's behalf, and a browser lets a page read whatever its own origin answers:
 // a page whose name was pointed at this address would otherwise read a Connection's
 // environment as if it were the page's own.
-func (r *Router) serveControl(client net.Conn, port int) {
+//
+// The proxy is told that each request it is sent from here came through the tunnel,
+// and which AI tool the program runs under. A command that asks whether Phase's
+// interception is working asks this way, and the answer reaching it is the proof.
+func (r *Router) serveControl(client net.Conn, port int, pid int) {
 	r.mu.RLock()
-	proxyURL := r.proxyURL
+	proxyURL, reader := r.proxyURL, r.reader
 	r.mu.RUnlock()
 	if proxyURL == nil {
 		return
 	}
+	var tool string
+	var found sync.Once
 	// The proxy's address carries its password, which the transport presents.
 	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true}
+	if reader != nil {
+		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			// Looked up once for the program's connection, however many requests
+			// it carries.
+			found.Do(func() { tool = r.toolAbove(pid) })
+			return &notedConn{Conn: conn, closed: reader.NoteControl(conn.LocalAddr().String(), tool)}, nil
+		}
+	}
 	forward := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(request *httputil.ProxyRequest) {

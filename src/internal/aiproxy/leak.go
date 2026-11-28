@@ -99,6 +99,11 @@ type leakGuard struct {
 	// client that registered them said. An event never carries such an id.
 	keyNamed map[string]struct{}
 
+	// unread is the tools whose model traffic is passing the proxy unread at
+	// this moment: what a command is answered by that asks whether interception
+	// is working (interception.go).
+	passing *unreadTools
+
 	// The memory embedded here is the local peer's, which is all status tells
 	// of; peers holds every other capture peer's, by the peer's id.
 	*peerMemory
@@ -231,6 +236,7 @@ func newLeakGuardWithInventory(mode string, rules *censor.Rules, inventory *phas
 		mode: leakModeFrom(mode), hosts: defaultLeakHosts, identity: identity, principal: principal, key: key, index: index, inventory: inventory, limitedRules: limited,
 		skipped:     append(rules.Skipped(), absent...),
 		unprotected: map[string]struct{}{}, partial: map[string]struct{}{}, keyNamed: map[string]struct{}{}, peerMemory: newPeerMemory(),
+		passing: newUnreadTools(),
 	}
 	if err := guard.guests.start(); err != nil {
 		return nil, err
@@ -702,7 +708,7 @@ func (g *leakGuard) status() *remoteapi.LeakProtectionStatus {
 	status := &remoteapi.LeakProtectionStatus{
 		Mode: g.mode, SecretsKnown: g.index.Stats().Secrets, Unprotected: unprotected, Partial: partial,
 		RulesSkipped: len(g.skipped), SkippedRules: g.skippedRuleIDs(),
-		Inventory: g.inventoryStatus(),
+		Inventory: g.inventoryStatus(), UnreadTools: g.passing.list(),
 	}
 	if g.mode == leakModeOff {
 		unread = append(inspected, unread...)

@@ -115,8 +115,11 @@ type flowNotes struct {
 	// many as those connections, and each goes when its connection does,
 	// with the note that connection never used.
 	tunnelled map[netip.AddrPort]tunnelConnection
-	marks     uint64
-	now       func() time.Time
+	// control holds the connections a tunnel opened to carry a control request
+	// a program sent through it (noteControl).
+	control map[netip.AddrPort]controlNote
+	marks   uint64
+	now     func() time.Time
 }
 
 // tunnelConnection is one connection a tunnel has open to the proxy.

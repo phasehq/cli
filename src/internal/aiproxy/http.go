@@ -532,11 +532,17 @@ func (p *httpProxy) handleConnect(w http.ResponseWriter, req *http.Request, flow
 			// A tunnel opened in a window is raw for as long as the client
 			// keeps it, after the window too; status goes on saying so.
 			defer kept.connections.passed(match.key.host, leakReasonTLSRefused)()
+			defer p.leak.toolUnread(match, leakReasonTLSRefused)()
 		}
 		// A raw tunnel hides the service's answer from the proxy, so the host
 		// is only remembered: GET /v1/hints names the preset it belongs to,
 		// should the service turn the Agent away.
 		p.state.hints.noteUnboundHost(host, port)
+		// A tool started behind this proxy that sends its model traffic to a
+		// service the proxy does not read is known to be passing unread.
+		if p.leak != nil && p.tool != "" && flow.capture() == CaptureProxy && modelServiceElsewhere(host) != "" {
+			defer p.leak.passing.passing(p.tool, host, leakReasonElsewhere)()
+		}
 		p.tunnelUnbound(w, req, host, port)
 		return
 	}

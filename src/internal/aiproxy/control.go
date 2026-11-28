@@ -41,6 +41,12 @@ type controlHandler struct {
 	state        *runtimeState
 	environments *connectionEnvironmentCompiler
 	leak         *leakGuard
+	// flows says which control requests a tunnel brought. harness says an AI
+	// tool was started behind this proxy, and tool names it when it is one the
+	// leak protection table lists. Both answer POST /v1/interception.
+	flows   *flowNotes
+	harness bool
+	tool    string
 	// waits holds how long each request has been waited on (controlWaitWindow).
 	waits requestWaits
 }
@@ -93,6 +99,8 @@ func (h *controlHandler) serveRoutes(w http.ResponseWriter, req *http.Request) {
 		h.inventoryKey(w, req)
 	case req.Method == http.MethodPost && path == "/v1/inventory":
 		h.addInventory(w, req)
+	case req.Method == http.MethodPost && path == "/v1/interception":
+		h.interception(w, req)
 	case req.Method == http.MethodGet && path == "/v1/presets":
 		h.presets(w, req)
 	case req.Method == http.MethodGet && path == "/v1/hints":

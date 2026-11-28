@@ -54,6 +54,7 @@ Content-Type: application/json
 | Hook wrapper `phase ai __harness-exec` and `phase ai exec` attach | `GET /.well-known/agents` (manifest) | Right before running a wrapped command, to fetch the exact process environment of the live runtime. Sensitive; the skill forbids the Agent from fetching it. |
 | Claude Code hooks in transparent mode | nothing | SessionStart and heartbeat read local files only; the shell sources `~/.phase/ai/env.sh`. |
 | `phase ai disable`, daemon replacement | `POST /v1/revoke` | Authenticated local shutdown: Console revokes the session, the proxy stops. |
+| A CLI command that hands out secret values (`phase run`, `phase secrets export` and `get`, a lease) | `POST /v1/inventory/key`, `POST /v1/inventory`, then for an Agent-token login `POST /v1/interception` | Before any value leaves the command: the values are registered with every proxy found, and an Agent is handed them when one of those proxies says its interception is working. |
 | Nothing today | `POST /v1/rotate`, `GET /v1/discover` | Lifecycle/diagnostic routes kept for tooling and tests. |
 
 ## 3. Error envelope
@@ -279,6 +280,12 @@ failed registration means depends on how the proxy was found:
 | the runtime lock or state of a daemon that is starting or recycling, and it is not back in time | The next row applies: a proxy is there and could not be reached. It is never taken for no proxy. |
 | the runtime state, any other failure | One warning line on stderr, once per process, and the command carries on, whoever is logged in, inside a session or not. A timeout, an HTTP error, an answer that cannot be read and a full inventory are such failures: a proxy is there and did not take the values. When the command found more than one proxy the line names the hook-managed proxy and speaks of the model traffic that proxy reads: another proxy may have taken the values. |
 | nothing, or only state that nothing listens at | Nothing is registered. An Agent-token login is refused: nothing reads its model traffic (`Phase is not reading this session's model traffic`). Any other login is told nothing. |
+
+A registration that worked is not yet a reason to hand an Agent anything. Each
+proxy that took an Agent-token login's values is then asked whether its
+interception is working for the command (`POST /v1/interception`, below), and
+the values are handed out when one of them says it is. Any other login is not
+asked about.
 
 #### The inventory across restarts
 
@@ -1214,6 +1221,67 @@ On every other path too, what a client sent with its CONNECT is not lost: a
 host that is read without its hello being copied, a host the proxy leaves
 alone, and a host in a pass-through window all begin with the bytes that
 arrived before the proxy's answer.
+
+### POST /v1/interception (leak protection)
+
+Used by the CLI itself (`internal/leakguard`), after a registration, for an
+Agent-token login only. It asks one thing: is Phase's interception working for
+this command, so that a value it hands out is replaced before it reaches a
+model?
+
+```http
+POST http://phase.invalid/v1/interception
+Content-Type: application/json
+
+{"schemaVersion":1}
+```
+
+```json
+{"schemaVersion":1,"working":true,"tool":"claude"}
+```
+
+The request says nothing about the command, and an unknown field is 400
+`invalid_interception_request`. Nothing is asked about the command either: one
+a person types, a hook runs or a script starts is answered like one the model
+asked for. The answer is yes when two things hold.
+
+**The proxy is in the path.**
+
+| The proxy | Is in the path when |
+|---|---|
+| the engine of `phase up` | The question arrived through the tunnel. The CLI sends it to the control host with no proxy settings, by the system's own resolver and routes, as any program's traffic leaves. Only a tunnel that is capturing carries it to the engine, so an answer is the proof. The router tells the proxy so for each control request it brings (`Engine.NoteControl`). Asked directly on its loopback address, the engine says no. |
+| the proxy of `phase ai run` | Always: the AI tool was started behind it (`Engine.Harness`). |
+| the proxy a harness's hooks keep running, and the one `phase ai exec` starts for one command | Never: no tool was started behind it. |
+
+**The proxy knows of no model traffic of the command's tool passing it
+unread.** A tool is listed as unread while one of its connections that goes on
+unread is open, and for a minute after one was opened:
+
+| `reason` | The tool |
+|---|---|
+| `tls_refused` | keeps refusing the proxy's certificate, and its connection is handed to the service as it came |
+| `model_host_elsewhere` | sends its model traffic to a model service the proxy does not read: Amazon Bedrock, Google Vertex AI or Azure, by the host's name |
+| any reason a connection to a host that takes only its own client's TLS is handed over | as for that host in `GET /v1/status` |
+
+The tool is the one the command runs under: for the engine, the nearest AI
+tool above the program that sent the question (`owner.ToolAbove`), which the
+router finds from the program's connection; for the proxy of `phase ai run`,
+the tool it started. A command no tool started is answered yes while the
+proxy is in the path. `unread` lists every tool that is passing unread either
+way, and the CLI warns of each when it hands values out.
+
+| `reason` when `working` is false | It means | The Agent is told |
+|---|---|---|
+| `not_in_path` | See the first table. | That the tunnel is not capturing, when the engine was asked through it; otherwise how the human turns reading on. |
+| `tool_unread` | The model traffic of the tool the command runs under is passing unread. | Which tool, where its traffic is going, why, and what puts it right. |
+| `leak_protection_off` | The proxy was started with leak protection off. | That. |
+
+What this does not see: a tool pointed at a gateway of the user's own, on a
+host name the proxy has no way to know is a model's, and a tool the table does
+not list. Their commands are answered yes while the proxy is in the path.
+
+`GET /v1/status` lists the tools that are passing unread under
+`leakProtection.unreadTools`.
 
 ### GET /v1/connections and GET /v1/connections/{connectionId}
 

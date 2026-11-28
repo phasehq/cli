@@ -57,6 +57,18 @@ func (p proxyReader) ToolHosts() map[string][]string {
 	return hosts
 }
 
+func (p proxyReader) NoteControl(connectFrom, tool string) func() {
+	return p.proxy.NoteControl(connectFrom, tool)
+}
+
+func (p proxyReader) ElsewhereHost(host string) bool {
+	return p.reads && p.proxy.ModelServiceElsewhere(host)
+}
+
+func (p proxyReader) NoteElsewhere(tool, host string) func() {
+	return p.proxy.NoteElsewhere(tool, host)
+}
+
 // NoteFlow tells the proxy that the connection from connectFrom is the tunnel's, and
 // which peer's and tool's flow it carries. The first holds while the connection is
 // open and can't fail, so even a flow whose note the proxy couldn't keep is never

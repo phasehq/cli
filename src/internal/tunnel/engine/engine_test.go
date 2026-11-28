@@ -73,6 +73,9 @@ func (r *fakeReader) ShouldRead(tool, host string) bool { return tool == "claude
 func (r *fakeReader) ToolHosts() map[string][]string {
 	return map[string][]string{"claude": {modelHost}}
 }
+func (r *fakeReader) NoteControl(string, string) func()   { return func() {} }
+func (r *fakeReader) ElsewhereHost(string) bool           { return false }
+func (r *fakeReader) NoteElsewhere(string, string) func() { return func() {} }
 func (r *fakeReader) NoteFlow(connectFrom, peer, tool string, _ func()) (func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
