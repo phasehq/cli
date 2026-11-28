@@ -143,6 +143,8 @@ type Helper struct {
 	lastPin   time.Time
 	pinned    string
 	unpin     func()
+	// lastKept is when the system was last asked whether the capture still holds.
+	lastKept time.Time
 }
 
 type (
@@ -212,6 +214,7 @@ func (h *Helper) Run(ctx context.Context) error {
 		case <-tick.C:
 			h.retry()
 			h.maintainPin()
+			h.maintain()
 		}
 	}
 }
@@ -246,7 +249,7 @@ func (h *Helper) accept(listener net.Listener) {
 			time.Sleep(acceptPause)
 			continue
 		}
-		go h.serve(conn)
+		go h.serve(watched(conn))
 	}
 }
 
@@ -334,6 +337,8 @@ func (h *Helper) serveEngine(raw net.Conn, conn *control.Conn, peers Peers) {
 		_ = conn.Send(control.Reply{Error: fmt.Sprintf("the helper couldn't make a channel for the engine: %v", err)})
 		return
 	}
+	// Before the engine has its end, so before anything can be written to it.
+	ours = watched(ours)
 	err = conn.SendChannel(theirs)
 	_ = theirs.Close()
 	channel := control.Wrap(ours)
@@ -689,6 +694,28 @@ func (h *Helper) maintainPin() {
 	h.lastPin = time.Now()
 	if name, _ := tunnel.DefaultRouteInterface(); name != "" && name != h.pinned {
 		h.pin()
+	}
+}
+
+// Keeper is a System that can lose what the helper put in place without the helper
+// doing anything, as it can where capture is a set of rules any other program with
+// root's privileges may rewrite. Maintain puts back what it can, and is an error
+// when new connections no longer go by the tunnel: the helper then steps aside,
+// rather than go on saying it captures.
+type Keeper interface {
+	Maintain() error
+}
+
+// maintain asks such a system, every few seconds while capturing.
+func (h *Helper) maintain() {
+	keeper, ok := h.opts.System.(Keeper)
+	if !ok || !h.captured.Load() || time.Since(h.lastKept) < 3*time.Second {
+		return
+	}
+	h.lastKept = time.Now()
+	if err := keeper.Maintain(); err != nil {
+		h.holdOff()
+		h.stepAside("the capture was lost: " + err.Error())
 	}
 }
 
