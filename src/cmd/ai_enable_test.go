@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/ai"
 	"github.com/phasehq/cli/pkg/config"
 	"github.com/phasehq/cli/pkg/util"
@@ -110,6 +111,48 @@ func TestResolveAIEnableTunnel(t *testing.T) {
 				t.Fatalf("prompt calls=%d, want %d", promptCalls, wantCalls)
 			}
 		})
+	}
+}
+
+// Enable offers the tunnel only to a login it can run for. A personal login
+// with no default Workflow is told what is missing, in enable's own words,
+// and asked nothing: before, it was asked, said yes, and then read that
+// "phase up needs an Agent Workflow".
+func TestEnableDoesNotOfferTheTunnelToALoginWithNoWorkflow(t *testing.T) {
+	agent := &config.UserConfig{PrincipalType: config.PrincipalAgent}
+	person := &config.UserConfig{}
+	for name, c := range map[string]struct {
+		cfg       *config.AIConfig
+		principal *config.UserConfig
+		want      bool
+	}{
+		"a personal login with no Workflow":    {&config.AIConfig{}, person, true},
+		"a personal login, Workflow of blanks": {&config.AIConfig{DefaultWorkflowID: "  "}, person, true},
+		"no login on record":                   {&config.AIConfig{}, nil, true},
+		"a personal login with a Workflow":     {&config.AIConfig{DefaultWorkflowID: "wf-1"}, person, false},
+		"an Agent login":                       {&config.AIConfig{}, agent, false},
+	} {
+		if got := tunnelNeedsWorkflow(c.cfg, c.principal); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if !helper.Supported() {
+		return
+	}
+	// Asked nothing, started nothing, and the words name enable's own flag.
+	var out bytes.Buffer
+	up, err := offerTunnel(context.Background(), &out, &config.AIConfig{Tunnel: true}, person, false, false, true)
+	if err != nil || up {
+		t.Fatalf("up=%v err=%v", up, err)
+	}
+	said := out.String()
+	if !strings.Contains(said, "phase ai enable --workflow <id>") || !strings.Contains(said, "not read yet") || strings.Contains(said, "phase up") {
+		t.Fatalf("said: %q", said)
+	}
+	// Declining outright says nothing of a Workflow.
+	out.Reset()
+	if up, err := offerTunnel(context.Background(), &out, &config.AIConfig{}, person, true, false, true); err != nil || up || strings.Contains(out.String(), "Workflow") {
+		t.Fatalf("declined: up=%v err=%v %q", up, err, out.String())
 	}
 }
 

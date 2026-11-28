@@ -214,7 +214,11 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	tunnelFlag, _ := cmd.Flags().GetBool("tunnel")
-	tunnelUp, err := offerTunnel(cmd.Context(), cmd.OutOrStdout(), cfg, cmd.Flags().Changed("tunnel"), tunnelFlag, term.IsTerminal(int(os.Stdin.Fd())))
+	var principal *config.UserConfig
+	if user, err := config.GetDefaultUser(); err == nil {
+		principal = user
+	}
+	tunnelUp, err := offerTunnel(cmd.Context(), cmd.OutOrStdout(), cfg, principal, cmd.Flags().Changed("tunnel"), tunnelFlag, term.IsTerminal(int(os.Stdin.Fd())))
 	if err != nil {
 		return err
 	}
@@ -233,10 +237,6 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 		fmt.Println("   Stopped the running Phase AI proxy; open Agent sessions restart it on their next prompt.")
 	}
 
-	var principal *config.UserConfig
-	if user, err := config.GetDefaultUser(); err == nil {
-		principal = user
-	}
 	fmt.Print(formatAIEnableSummary(selectedTarget, cfg, principal, installations, skipped))
 	return nil
 }
@@ -567,7 +567,16 @@ func resolveAIEnableCATrust(flagChanged, flagValue, interactive, toolAvailable b
 // the human wants it, and reports whether it is up: that is what the config
 // remembers, so the hooks bring the tunnel back only where it once worked.
 // Elsewhere there is no tunnel, and nothing is asked.
-func offerTunnel(ctx context.Context, out io.Writer, cfg *config.AIConfig, flagChanged, flagValue, interactive bool) (bool, error) {
+func offerTunnel(ctx context.Context, out io.Writer, cfg *config.AIConfig, principal *config.UserConfig, flagChanged, flagValue, interactive bool) (bool, error) {
+	// The tunnel runs for a Workflow. A personal login with no default one has
+	// none to run for, so there is nothing to offer yet: say what is missing,
+	// in enable's own words, before asking for anything.
+	if helper.Supported() && tunnelNeedsWorkflow(cfg, principal) && !(flagChanged && !flagValue) {
+		fmt.Fprintln(out, "\n🚇 Model traffic")
+		fmt.Fprintln(out, "   This Mac's model traffic is not read yet. The tunnel that reads it runs for a Workflow, and this login has no default one.")
+		fmt.Fprintln(out, "   Set one with `phase ai enable --workflow <id>`, or log in with an Agent token; enable then offers the tunnel.")
+		return false, nil
+	}
 	want, prompted, err := resolveAIEnableTunnel(flagChanged, flagValue, interactive, helper.Supported(), cfg.Tunnel, promptForAIEnableTunnel)
 	if err != nil {
 		return false, err
@@ -585,6 +594,13 @@ func offerTunnel(ctx context.Context, out io.Writer, cfg *config.AIConfig, flagC
 		return false, nil
 	}
 	return true, nil
+}
+
+// tunnelNeedsWorkflow reports a login the tunnel cannot run for yet: a
+// personal one with no default Workflow. An Agent's token names its own.
+func tunnelNeedsWorkflow(cfg *config.AIConfig, principal *config.UserConfig) bool {
+	agentLogin := principal != nil && principal.IsAgentPrincipal()
+	return !agentLogin && (cfg == nil || strings.TrimSpace(cfg.DefaultWorkflowID) == "")
 }
 
 // resolveAIEnableTunnel decides whether enable brings the tunnel up: the flag
