@@ -76,31 +76,108 @@ func (f fakeFile) ModTime() time.Time { return time.Time{} }
 func (f fakeFile) IsDir() bool        { return false }
 func (f fakeFile) Sys() any           { return &syscall.Stat_t{Uid: f.uid, Gid: f.gid} }
 
-// What a connection the helper reads remembers is who wrote what was read since it
-// was last asked: one program, or nobody it will name.
-func TestAWatchedConnectionNamesOneWriterOrNone(t *testing.T) {
+// What a connection the helper reads says is who wrote everything read from it so
+// far: one program, or nobody it will name. Asking takes nothing away, because a
+// message that was read along with the one before it has no read of its own to be
+// known by. And a second writer is never forgotten.
+func TestAWatchedConnectionNamesTheOneWriterOfAllItRead(t *testing.T) {
 	ada, grace := unix.Ucred{Pid: 10, Uid: 1000, Gid: 990}, unix.Ucred{Pid: 11, Uid: 1000, Gid: 990}
 	conn := &watchedConn{}
-	if _, single := conn.lastSender(); single {
+	if _, single := conn.writer(); single {
 		t.Error("nothing was read, and somebody was named")
 	}
 	conn.note(ada)
 	conn.note(ada)
-	if sender, single := conn.lastSender(); !single || sender != ada {
-		t.Errorf("one writer: %+v, %v", sender, single)
+	for asked := 1; asked <= 3; asked++ {
+		if writer, single := conn.writer(); !single || writer != ada {
+			t.Errorf("one writer, asked %d times: %+v, %v", asked, writer, single)
+		}
 	}
-	if _, single := conn.lastSender(); single {
-		t.Error("the writer was named a second time, for nothing new")
-	}
-	conn.note(ada)
 	conn.note(grace)
-	if _, single := conn.lastSender(); single {
+	if _, single := conn.writer(); single {
 		t.Error("two writers were taken for one")
 	}
 	conn.note(ada)
-	conn.unnamed = true
-	if _, single := conn.lastSender(); single {
+	if _, single := conn.writer(); single {
+		t.Error("the second writer was forgotten once the first wrote again")
+	}
+	// The same process naming another group is not the same thing said twice.
+	renamed := &watchedConn{}
+	renamed.note(ada)
+	renamed.note(unix.Ucred{Pid: ada.Pid, Uid: ada.Uid, Gid: 1000})
+	if _, single := renamed.writer(); single {
+		t.Error("one process that said two things of itself was taken at its word")
+	}
+	unnamed := &watchedConn{}
+	unnamed.note(ada)
+	unnamed.unnamed = true
+	if _, single := unnamed.writer(); single {
 		t.Error("something read with no credentials was taken for the writer's")
+	}
+}
+
+// Two messages the engine wrote before the helper read either: what the engine's
+// loop does when a change of names and its ping fall due together, and what
+// happens whenever the helper is held up for a second. They come out of one read,
+// and the second is answered from what was read ahead. Both are the engine's.
+//
+// Then another program writes on the same connection, and from there on nothing
+// read from it is anybody's, whoever writes next.
+func TestMessagesReadTogetherHaveTheirWriterAndAnotherWriterEndsIt(t *testing.T) {
+	ours, theirs, err := control.NewChannel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours = watched(ours)
+	held, ok := ours.(*watchedConn)
+	if !ok {
+		t.Fatal("the helper's end isn't watched")
+	}
+	defer ours.Close()
+	engine, err := net.FileConn(theirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	update, _ := json.Marshal(control.Request{Op: control.OpUpdate, Domains: []string{"example.test"}})
+	ping, _ := json.Marshal(control.Request{Op: control.OpPing})
+	// One write, so that one read brings both.
+	if _, err := engine.Write(append(append(update, '\n'), append(ping, '\n')...)); err != nil {
+		t.Fatal(err)
+	}
+	channel := control.Wrap(ours)
+	for index, want := range []string{control.OpUpdate, control.OpPing} {
+		var request control.Request
+		if err := channel.Receive(&request, 2*time.Second); err != nil {
+			t.Fatalf("message %d: %v", index+1, err)
+		}
+		writer, single := held.writer()
+		if request.Op != want || !single || int(writer.Pid) != os.Getpid() || int(writer.Uid) != os.Getuid() {
+			t.Fatalf("message %d (%s): one writer named = %v, as process %d; the writer is process %d", index+1, request.Op, single, writer.Pid, os.Getpid())
+		}
+	}
+	// Another program, on a copy of the engine's end.
+	other := exec.Command("/bin/sh", "-c", `printf '{"op":"ping"}\n' >&3`)
+	other.ExtraFiles = []*os.File{theirs}
+	if err := other.Run(); err != nil {
+		t.Fatal(err)
+	}
+	_ = theirs.Close()
+	var request control.Request
+	if err := channel.Receive(&request, 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if writer, single := held.writer(); single {
+		t.Fatalf("another program wrote on the connection, and process %d is still named as its one writer", writer.Pid)
+	}
+	if _, err := engine.Write(append(ping, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	if err := channel.Receive(&request, 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, single := held.writer(); single {
+		t.Fatal("the other writer was forgotten once the first wrote again")
 	}
 }
 
@@ -292,6 +369,66 @@ func TestHelperPeerProcess(t *testing.T) {
 		}
 		_, err = channel.Call(control.Request{Op: control.OpAttach, Attach: theAttach()}, 15*time.Second)
 		fmt.Println(outcome(err))
+	case "engine-burst", "engine-then-another":
+		// An engine that attaches, by hand so that what it writes can be chosen.
+		conn := dial()
+		ask(conn, vouch())
+		channel, err := channelFrom(conn)
+		if err != nil {
+			fmt.Println(outcome(err))
+			break
+		}
+		raw, err := net.FileConn(channel)
+		if err != nil {
+			fmt.Println("error:", err)
+			break
+		}
+		attach, _ := json.Marshal(control.Request{Op: control.OpAttach, Attach: theAttach()})
+		if _, _, err := raw.(*net.UnixConn).WriteMsgUnix(append(attach, '\n'), vouch(), nil); err != nil {
+			fmt.Println("error:", err)
+			break
+		}
+		if err := answerOn(raw); err != nil {
+			fmt.Println(outcome(err))
+			break
+		}
+		if role == "engine-burst" {
+			// A change of names and a ping in one write, as when both fall due
+			// together: the helper reads them in one go, three times over.
+			update, _ := json.Marshal(control.Request{Op: control.OpUpdate, Domains: []string{"example.test"}})
+			ping, _ := json.Marshal(control.Request{Op: control.OpPing})
+			both := append(append(update, '\n'), append(ping, '\n')...)
+			for range 3 {
+				if _, _, err := raw.(*net.UnixConn).WriteMsgUnix(both, vouch(), nil); err != nil {
+					fmt.Println("error:", err)
+					os.Exit(0)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		} else {
+			// Another program writes on the engine's own channel.
+			next := exec.Command(os.Getenv(peerTestNext), "-test.run=^TestHelperPeerProcess$")
+			next.Env, next.ExtraFiles, next.Stdout, next.Stderr = nextEnvironment(), []*os.File{channel}, os.Stdout, os.Stderr
+			if err := next.Run(); err != nil {
+				fmt.Println("error:", err)
+				break
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+		reply, err := control.Ask(socket, control.Request{Op: control.OpStatus}, 5*time.Second)
+		switch {
+		case err != nil || reply.Status == nil:
+			fmt.Println("error:", err)
+		case reply.Status.Attached && reply.Status.EnginePID == os.Getpid():
+			fmt.Println("still attached")
+		default:
+			fmt.Println("let go")
+		}
+	case "poke":
+		// One message on a channel that is somebody else's.
+		if _, err := inherited.Write([]byte(`{"op":"ping"}` + "\n")); err != nil {
+			fmt.Println("error:", err)
+		}
 	case "claim":
 		// Name a group this process was never given. The kernel doesn't send it.
 		named := 0
@@ -547,6 +684,17 @@ func TestOnlyTheHelpersOwnProgramAttaches(t *testing.T) {
 	}
 	if got := run(program, "engine"); got != "attached" {
 		t.Fatalf("the helper's own program: %q\n%s", got, helperLog.String())
+	}
+	// The engine stays attached when the helper reads two of its messages in one go,
+	// and is let go the moment another program writes on its channel.
+	if got := run(program, "engine-burst"); got != "still attached" {
+		t.Errorf("an engine whose messages were read two at a time: %q\n%s", got, helperLog.String())
+	}
+	if got := run(program, "engine-then-another", plain, "poke"); got != "let go" {
+		t.Errorf("an engine on whose channel another program wrote: %q", got)
+	}
+	if !strings.Contains(helperLog.String(), "spoke on its channel") {
+		t.Errorf("the helper didn't say why it let go:\n%s", helperLog.String())
 	}
 	// The user's other programs may still ask it to stop.
 	if _, err := control.Ask(socket, control.Request{Op: control.OpDown}, 5*time.Second); err != nil {

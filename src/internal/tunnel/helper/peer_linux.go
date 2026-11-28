@@ -37,10 +37,19 @@ import (
 // read, and attaches to each read the credentials of the program that wrote it:
 // its process and user, and the group it named, checked by the kernel, or the
 // group it runs as when it named none.
+//
+// What it remembers it keeps for as long as the connection lasts. A message is
+// not a read: one read may hold several messages, and a message may be spread
+// over several reads, and whatever takes messages off the connection keeps what
+// it read ahead where this can't see it. So nothing can be said of one message
+// alone. What can be said is that everything read so far was written by one
+// program, and then every message in it was.
 type watchedConn struct {
 	*net.UnixConn
-	mu      sync.Mutex
-	senders []unix.Ucred
+	mu sync.Mutex
+	// writers are the programs that wrote what has been read, each once, as the
+	// kernel named it.
+	writers []unix.Ucred
 	// unnamed says something was read that came with no credentials at all.
 	unnamed bool
 }
@@ -100,25 +109,27 @@ func (c *watchedConn) Read(p []byte) (int, error) {
 func (c *watchedConn) note(credentials unix.Ucred) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, seen := range c.senders {
+	for _, seen := range c.writers {
 		if seen == credentials {
 			return
 		}
 	}
-	c.senders = append(c.senders, credentials)
+	c.writers = append(c.writers, credentials)
 }
 
-// lastSender is whoever wrote everything read since it was last asked, when that
-// was one program saying one thing of itself. It forgets what it was told.
-func (c *watchedConn) lastSender() (unix.Ucred, bool) {
+// writer is the program that wrote everything read from the connection so far,
+// when that was one program saying one thing of itself throughout. Asking changes
+// nothing: a message that was read along with the one before it has the same
+// writer, though no new read brought it. Once a second program has written, or
+// something came with no credentials, there is no such program again for as long
+// as the connection lasts.
+func (c *watchedConn) writer() (unix.Ucred, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	senders, unnamed := c.senders, c.unnamed
-	c.senders, c.unnamed = nil, false
-	if unnamed || len(senders) != 1 {
+	if c.unnamed || len(c.writers) != 1 {
 		return unix.Ucred{}, false
 	}
-	return senders[0], true
+	return c.writers[0], true
 }
 
 // ownGroup is the group of the file this helper runs from, when that file is what
@@ -227,15 +238,15 @@ func openerOf(conn net.Conn) (*unix.Ucred, error) {
 // Engine lets in one program: a process of the user the helper serves that names
 // the helper's own group with what it wrote, which the kernel lets only a process
 // started from the helper's file do, and only its engine keeps the group to do it
-// with. The program it names is the one that wrote what was last read from the
-// connection, and it is an error when that was more than one program, or none
-// that the kernel named.
+// with. The program it names is the one that wrote everything read from the
+// connection so far, and it is an error when that was more than one program, or
+// none that the kernel named.
 func (systemPeers) Engine(conn net.Conn, uid int) (Program, error) {
 	held, ok := conn.(*watchedConn)
 	if !ok {
 		return Program{}, errNotTheEngine
 	}
-	sender, single := held.lastSender()
+	sender, single := held.writer()
 	if !single {
 		return Program{}, errNotTheEngine
 	}
