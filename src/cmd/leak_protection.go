@@ -48,6 +48,54 @@ var (
 // tool started with phase ai run.
 var errLeakModelTrafficUnread = errors.New("Phase is not reading this session's model traffic, so no secret values were handed out. The human can turn that on " + modelTrafficHow() + ".")
 
+// errLeakProtectionOff is the Agent's message when the proxy that would read its
+// model traffic was started with leak protection off.
+var errLeakProtectionOff = errors.New("Phase's leak protection is turned off, so nothing would keep a secret value from a model, and no secret values were handed out.")
+
+// leakToolNames are the AI tools as a person knows them, by the names the proxy
+// uses for them.
+var leakToolNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "cursor": "Cursor"}
+
+func leakToolName(tool string) string {
+	if name := leakToolNames[tool]; name != "" {
+		return name
+	}
+	return tool
+}
+
+// unreadWhy says why a tool's model traffic is passing unread, and what puts it
+// right. It names the host, never anything that was sent.
+func unreadWhy(unread leakguard.UnreadTool) (why, fix string) {
+	switch unread.Reason {
+	case leakguard.UnreadCertificate:
+		return "it does not trust Phase's certificate, so its connection to " + unread.Host + " is passed through unread",
+			"Start the tool again so it picks the certificate up, or start it with phase ai run."
+	case leakguard.UnreadElsewhere:
+		return "it sends its model traffic to " + unread.Host + ", which Phase cannot read",
+			"Point the tool back at its own provider to use secrets with it."
+	}
+	return "its connection to " + unread.Host + " was handed on unread", "Run phase status to see why."
+}
+
+// errLeakToolUnread is the Agent's message when Phase is in the path and knows the
+// model traffic of the tool the command runs under is passing it unread.
+func errLeakToolUnread(answer leakguard.Interception) error {
+	for _, unread := range answer.Unread {
+		if unread.Tool == answer.Tool {
+			why, fix := unreadWhy(unread)
+			return fmt.Errorf("Phase is not reading %s's model traffic right now: %s. So no secret values were handed out. %s", leakToolName(answer.Tool), why, fix)
+		}
+	}
+	return errLeakModelTrafficUnread
+}
+
+// unreadToolWarning is what a command that goes ahead says of another tool whose
+// model traffic is passing unread: its values are not kept from that tool's model.
+func unreadToolWarning(unread leakguard.UnreadTool) string {
+	why, _ := unreadWhy(unread)
+	return fmt.Sprintf("Phase: %s's model traffic is not being read (%s), so values from this command are not removed from it.", leakToolName(unread.Tool), why)
+}
+
 // modelTrafficHow is how the human has Phase read a tool's model traffic, in
 // the words of the refusal and of the hook's status line.
 func modelTrafficHow() string {
@@ -220,6 +268,16 @@ var (
 	leakRegister = func(ctx context.Context, proxy leakguard.Proxy, values []leakguard.Value) (leakguard.Result, error) {
 		return proxy.Register(ctx, values)
 	}
+	// leakThroughTunnel asks through the tunnel whether interception is working,
+	// and leakInterception asks a proxy that took the values: the engine of
+	// phase up through the tunnel it serves, any other proxy directly.
+	leakThroughTunnel = leakguard.InterceptionThroughTunnel
+	leakInterception  = func(ctx context.Context, proxy leakguard.Proxy) (leakguard.Interception, error) {
+		if proxy.Source == leakTunnelSource {
+			return leakThroughTunnel(ctx)
+		}
+		return proxy.Interception(ctx)
+	}
 )
 
 // locateLeakProxy is leakguard.Locate, except that a session's proxy at the
@@ -355,16 +413,20 @@ func inSession(proxies []leakguard.Proxy) bool {
 //     registration has then waited for it (hookRuntimeRestarting), and a
 //     daemon that did not come back in time is a proxy that could not be
 //     reached, not one that is not running;
-//   - an Agent login is refused unless a proxy that reads its model traffic
-//     took the values: the session's own, or the engine of phase up while the
-//     tunnel is capturing (tunnelCapturing). The hook-managed proxy reads only
-//     the traffic of commands in the Phase environment, never the harness's
-//     own, and an engine the helper is not sending traffic to reads nothing,
-//     so values those alone took would be in front of a model unread. An
-//     Agent is given real values only because they are kept from the model;
-//     a personal login is warned as above and handed its values. When the
-//     engine is that reader and failed, or is not being sent the traffic,
-//     the refusal says so in place of the warning;
+//   - an Agent login is refused unless a proxy that took the values says its
+//     interception is working for this command (leakguard.Interception). The
+//     engine of phase up is asked through the tunnel itself, with no proxy
+//     settings, so an answer is the proof that the tunnel carries this
+//     machine's traffic. A proxy that phase ai run started the tool behind
+//     says so of itself. The hook-managed proxy is in no tool's path and says
+//     no. A proxy that is in the path still says no while it knows the model
+//     traffic of the tool the command runs under is passing it unread: a tool
+//     that refuses Phase's certificate, or one pointed at a model service
+//     Phase cannot read. Nothing is asked about the command itself, so one a
+//     person types, a hook runs or a script starts is treated like one the
+//     model asked for. An Agent is given real values only because they are
+//     kept from the model; a personal login is warned as above and handed its
+//     values;
 //   - with no proxy at all, or none that runs, a personal login is told
 //     nothing: the command may have nothing to do with an AI tool.
 //
@@ -392,16 +454,17 @@ func protectValuesWith(ctx context.Context, proxies []leakguard.Proxy, agent boo
 	// running says some proxy runs: it took the values, or was there and
 	// did not. unprotected and partial are the most values any of them could
 	// not protect, or protected only in part.
-	// read says a proxy that reads the model traffic took the values; the
-	// session's own comes first, so it is settled by the engine's turn.
-	// tunnelErr is the engine's failure when it was that reader for an Agent,
-	// and tunnelIdle says it took the values while the tunnel captured nothing.
+	// read says a proxy that took the values says its interception is working
+	// for this command; the session's own comes first, so it is settled by the
+	// engine's turn. refusal is what the proxies that said no came to.
+	// tunnelErr is the engine's failure when it could not take the values of
+	// an Agent nothing else reads for.
 	// The warnings wait until the command is known to go ahead: a refused
 	// command says one thing.
 	unprotected, partial := 0, 0
 	read := false
 	var tunnelErr error
-	tunnelIdle := false
+	var refusal interceptionRefusal
 	var warnings []func()
 	for _, proxy := range proxies {
 		proxy.Identity = identity
@@ -409,16 +472,20 @@ func protectValuesWith(ctx context.Context, proxies []leakguard.Proxy, agent boo
 		full := errors.Is(err, leakguard.ErrInventoryFull)
 		switch {
 		case err == nil:
-			// Only an Agent login is decided by this, and only it pays for asking
-			// the helper.
+			// Only an Agent login is decided by this, and only it pays for the
+			// question.
 			if agent && !read {
-				switch {
-				case proxy.InSession():
-					read = sessionReadsModelTraffic(proxy)
-				case proxy.Source == leakTunnelSource && tunnelCapturing():
+				answer, askErr := leakInterception(ctx, proxy)
+				if askErr == nil && answer.Working {
 					read = true
-				case proxy.Source == leakTunnelSource:
-					tunnelIdle = true
+					// A tool the command does not run under may be passing
+					// unread all the same, and is named.
+					for _, unread := range answer.Unread {
+						line := unreadToolWarning(unread)
+						warnings = append(warnings, func() { fmt.Fprintln(leakWarnings, line) })
+					}
+				} else {
+					refusal.add(proxy.Source, answer, askErr)
 				}
 			}
 			unprotected = max(unprotected, result.Unprotected)
@@ -448,10 +515,8 @@ func protectValuesWith(ctx context.Context, proxies []leakguard.Proxy, agent boo
 			return errLeakTunnelFull
 		case tunnelErr != nil:
 			return errLeakTunnelUnreachable
-		case tunnelIdle:
-			return errLeakTunnelNotCapturing
 		}
-		return errLeakModelTrafficUnread
+		return refusal.err()
 	}
 	for _, warn := range warnings {
 		warn()
@@ -460,6 +525,43 @@ func protectValuesWith(ctx context.Context, proxies []leakguard.Proxy, agent boo
 		fmt.Fprintln(leakWarnings, unprotectedWarning(unprotected, partial))
 	}
 	return nil
+}
+
+// interceptionRefusal gathers what the proxies that took an Agent's values said
+// when none of them had its interception working for the command.
+type interceptionRefusal struct {
+	// unread is the answer of a proxy that is in the path and knows the
+	// command's tool is passing it unread.
+	unread *leakguard.Interception
+	// tunnel says the engine of phase up was asked, through its tunnel, and
+	// off that a proxy was started with leak protection off.
+	tunnel, off bool
+}
+
+func (r *interceptionRefusal) add(source string, answer leakguard.Interception, err error) {
+	switch {
+	case err == nil && answer.Reason == leakguard.ReasonToolUnread && r.unread == nil:
+		r.unread = &answer
+	case err == nil && answer.Reason == leakguard.ReasonOff:
+		r.off = true
+	}
+	r.tunnel = r.tunnel || source == leakTunnelSource
+}
+
+// err is the one line an Agent is told. A proxy that is in the path and knows the
+// tool is unread says the most. Otherwise an engine that was asked through its
+// tunnel and did not hold the position means the tunnel carries nothing; and with
+// no engine, nothing reads the session's model traffic at all.
+func (r *interceptionRefusal) err() error {
+	switch {
+	case r.unread != nil:
+		return errLeakToolUnread(*r.unread)
+	case r.off:
+		return errLeakProtectionOff
+	case r.tunnel:
+		return errLeakTunnelNotCapturing
+	}
+	return errLeakModelTrafficUnread
 }
 
 // failedProxyWarning is the line for a failed registration with the proxy a

@@ -20,6 +20,7 @@ import (
 
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/airuntime"
+	"github.com/phasehq/cli/internal/leakguard"
 	"github.com/phasehq/cli/internal/tunnel"
 	"github.com/phasehq/cli/internal/tunnel/control"
 	"github.com/phasehq/cli/internal/tunnel/engine"
@@ -804,6 +805,16 @@ func runStatus(cmd *cobra.Command, _ []string) error {
 		engineStatus = &status
 	}
 	printTunnelStatus(out, helperStatus, pid, engineStatus, time.Now())
+	// A tool whose model traffic is passing the engine unread is named: while it
+	// is, an Agent's command under that tool is handed no secret values.
+	if proxyURL, found := tunnelEngineProxy(); running && found {
+		if proxyStatus := aiProxyStatus(cmd.Context(), proxyURL); proxyStatus != nil && proxyStatus.LeakProtection != nil {
+			for _, unread := range proxyStatus.LeakProtection.UnreadTools {
+				why, fix := unreadWhy(leakguard.UnreadTool{Tool: unread.Tool, Host: unread.Host, Reason: unread.Reason})
+				fmt.Fprintf(out, "   ⚠️  %s's model traffic is not being read: %s. %s\n", leakToolName(unread.Tool), why, fix)
+			}
+		}
+	}
 	return nil
 }
 

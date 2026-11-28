@@ -25,6 +25,7 @@ func TestExportRegistersTheFormatsEscapedFormToo(t *testing.T) {
 		return leakguard.Result{Added: len(values)}, nil
 	}
 	t.Cleanup(func() { leakRegister = previous })
+	interceptionWorks(t)
 
 	for format, escaped := range map[string]string{
 		"ini":    `pa%%ss"wo&rd<q7Lm2Zr6Tx4Nb9Wc1Ke7Hy3%%"&`,

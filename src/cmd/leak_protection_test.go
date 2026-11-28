@@ -125,6 +125,7 @@ func TestValuesThatCouldNotBeProtectedAreCountedInAWarning(t *testing.T) {
 	const short = "Pa55w0rd!x"
 	previous := leakRegister
 	t.Cleanup(func() { leakRegister = previous })
+	interceptionWorks(t)
 	session := leakguard.Proxy{URL: "http://phase:capability@127.0.0.1:1", Source: leakguard.SourceSession}
 	for _, c := range []struct {
 		unprotected, partial int
@@ -185,6 +186,7 @@ func TestNothingIsRegisteredOutsideASessionOrForConfig(t *testing.T) {
 		t.Fatalf("outside a session: %v, %d calls", err, calls)
 	}
 	downSession(t)
+	interceptionWorks(t)
 	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets[1:]); err != nil || calls != 0 {
 		t.Fatalf("config values were registered: %v, %d calls", err, calls)
 	}
@@ -375,6 +377,29 @@ type leakControlProxy struct {
 	asked, stated []phaseproxy.InventoryIdentity
 	// keyID names this fake's keys; empty is "fake-key".
 	keyID string
+	// interception is what the fake answers a command that asks whether its
+	// interception is working: nil is a proxy for which it is. questions
+	// counts how often it was asked.
+	interception *remoteapi.InterceptionResponse
+	questions    int
+}
+
+// reads sets what the fake answers: that its interception is working, or why not.
+func (f *leakControlProxy) reads(working bool, reason string) {
+	f.answers(remoteapi.InterceptionResponse{Working: working, Reason: reason})
+}
+
+func (f *leakControlProxy) answers(answer remoteapi.InterceptionResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	answer.SchemaVersion = 1
+	f.interception = &answer
+}
+
+func (f *leakControlProxy) questionsAsked() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.questions
 }
 
 const leakTestCapability = "runtime-capability"
@@ -443,6 +468,18 @@ func newLeakControlProxy(t *testing.T) (*leakControlProxy, string) {
 				fake.kinds = append(fake.kinds, request.IDKinds[index])
 			}
 			_ = json.NewEncoder(w).Encode(remoteapi.InventoryResponse{SchemaVersion: 1, Added: len(request.Entries)})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/interception":
+			fake.questions++
+			var request remoteapi.InterceptionRequest
+			if json.NewDecoder(r.Body).Decode(&request) != nil || request.SchemaVersion != 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			answer := remoteapi.InterceptionResponse{SchemaVersion: 1, Working: true}
+			if fake.interception != nil {
+				answer = *fake.interception
+			}
+			_ = json.NewEncoder(w).Encode(answer)
 		default:
 			http.NotFound(w, r)
 		}
@@ -503,6 +540,18 @@ func handOut(t *testing.T, backend phase.SecretsBackend) {
 	}
 }
 
+// interceptionWorks has every proxy that takes a registration say its interception
+// is working, for a test that stands in for the registration itself and has no
+// proxy to ask.
+func interceptionWorks(t *testing.T) {
+	t.Helper()
+	previous := leakInterception
+	leakInterception = func(context.Context, leakguard.Proxy) (leakguard.Interception, error) {
+		return leakguard.Interception{Working: true}, nil
+	}
+	t.Cleanup(func() { leakInterception = previous })
+}
+
 // closedAddress is a loopback address nothing listens on.
 func closedAddress(t *testing.T) string {
 	t.Helper()
@@ -522,6 +571,9 @@ func TestValuesAreRegisteredWithTheHookProxyWithoutProxyVariables(t *testing.T) 
 	directory := withHookRuntimeDirectory(t)
 	noSession(t)
 	fake, proxyURL := newLeakControlProxy(t)
+	// The harness was never started behind the hook proxy, so it has read
+	// nothing of the harness's conversation, and says so when asked.
+	fake.reads(false, leakguard.ReasonNotInPath)
 	hookProxyState(t, directory, proxyURL, os.Getpid())
 	warnings := captureLeakWarnings(t)
 
@@ -908,6 +960,7 @@ func TestTheHookProxyAsTheSessionsOwnIsRegisteredWithOnce(t *testing.T) {
 	directory := withHookRuntimeDirectory(t)
 	noSession(t)
 	hook, hookURL := newLeakControlProxy(t)
+	hook.reads(false, leakguard.ReasonNotInPath)
 	hookProxyState(t, directory, hookURL, os.Getpid())
 	// A running daemon holds its runtime lock beside the state it publishes.
 	lock := hookRuntimeLock{Version: hookRuntimeStateVersion, Generation: "generation-leak", PID: os.Getpid(), CreatedAt: time.Now().UTC()}
@@ -991,6 +1044,8 @@ func TestOutsideASessionEveryProxyFoundIsTried(t *testing.T) {
 	noSession(t)
 	hook, hookURL := newLeakControlProxy(t)
 	other, otherURL := newLeakControlProxy(t)
+	hook.reads(false, leakguard.ReasonNotInPath)
+	other.reads(false, leakguard.ReasonNotInPath)
 	t.Cleanup(func() { leakTestProxy = "" })
 	warnings := captureLeakWarnings(t)
 	registrations := func(fake *leakControlProxy) int {
@@ -1136,6 +1191,7 @@ func TestValuesHandedOutWhileTheDaemonRecyclesAreRegistered(t *testing.T) {
 				directory := withHookRuntimeDirectory(t)
 				noSession(t)
 				fake, proxyURL := newLeakControlProxy(t)
+				fake.reads(false, leakguard.ReasonNotInPath)
 				warnings := captureLeakWarnings(t)
 				var recycling time.Time
 				if c.recycling >= 0 {
@@ -1398,6 +1454,7 @@ func TestAnAgentCommandStatesWhoTheConsoleSaysItsTokenIs(t *testing.T) {
 	isolateAgentCommand(t, console.server.URL)
 	directory := withHookRuntimeDirectory(t)
 	fake, proxyURL := newLeakControlProxy(t)
+	fake.reads(false, leakguard.ReasonNotInPath)
 	hookProxyState(t, directory, proxyURL, os.Getpid())
 	proxyWarning = oncePerSource{}
 	// The hook proxy is told who the command is before the command is
@@ -1445,6 +1502,16 @@ func tunnelCaptures(t *testing.T, capturing bool) {
 func engineProxyState(t *testing.T, directory, proxyURL string, pid int) {
 	t.Helper()
 	tunnelCaptures(t, true)
+	// A question sent through the tunnel reaches the engine while the tunnel
+	// captures, and nothing while it doesn't.
+	previous := leakThroughTunnel
+	leakThroughTunnel = func(ctx context.Context) (leakguard.Interception, error) {
+		if !tunnelCapturing() {
+			return leakguard.Interception{}, leakguard.ErrNotThroughTunnel
+		}
+		return leakguard.Proxy{URL: proxyURL}.Interception(ctx)
+	}
+	t.Cleanup(func() { leakThroughTunnel = previous })
 	state := engine.ProxyState{Version: engine.ProxyStateVersion, PID: pid, Started: time.Now().UTC(), ProxyURL: proxyURL}
 	if err := writeOwnerOnlyJSON(engine.ProxyStatePath(directory), state); err != nil {
 		t.Fatal(err)
@@ -1500,6 +1567,8 @@ func TestAnEngineTheTunnelIsNotCapturingForReadsNothing(t *testing.T) {
 	directory := withTunnelStateDirectory(t)
 	noSession(t)
 	up, upURL := newLeakControlProxy(t)
+	// An engine that is sent no traffic has read nothing, and says so.
+	up.reads(false, leakguard.ReasonNotInPath)
 	engineProxyState(t, directory, upURL, os.Getpid())
 	tunnelCaptures(t, false)
 	warnings := captureLeakWarnings(t)
@@ -1525,7 +1594,8 @@ func TestAnEngineTheTunnelIsNotCapturingForReadsNothing(t *testing.T) {
 		t.Fatalf("it said %q", warnings.String())
 	}
 	// The hook proxy takes them too, and is no reader of model traffic either.
-	_, hookURL := newLeakControlProxy(t)
+	hook, hookURL := newLeakControlProxy(t)
+	hook.reads(false, leakguard.ReasonNotInPath)
 	hookProxyState(t, hookDirectory, hookURL, os.Getpid())
 	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); !errors.Is(err, errLeakTunnelNotCapturing) {
 		t.Fatalf("with the hook proxy running as well: %v", err)
@@ -1537,9 +1607,11 @@ func TestAnEngineTheTunnelIsNotCapturingForReadsNothing(t *testing.T) {
 	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
 		t.Fatalf("inside a session: %v", err)
 	}
-	// And once the tunnel captures, outside one as well.
+	// And once the tunnel captures, and the engine has read the tool's
+	// conversation, outside one as well.
 	leakguard.Environment = func(string) string { return "" }
 	tunnelCaptures(t, true)
+	up.reads(true, "")
 	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
 		t.Fatalf("with the tunnel capturing: %v", err)
 	}
@@ -1755,6 +1827,8 @@ func TestThePhaseUpEngineIsRegisteredWithWhateverElseRuns(t *testing.T) {
 	up, upURL := newLeakControlProxy(t)
 	engineProxyState(t, directory, upURL, os.Getpid())
 	hook, hookURL := newLeakControlProxy(t)
+	// The hook proxy never reads the harness's own traffic, and says so.
+	hook.reads(false, leakguard.ReasonNotInPath)
 	hookProxyState(t, hookDirectory, hookURL, os.Getpid())
 	warnings := captureLeakWarnings(t)
 	registrations := func(fake *leakControlProxy) int {

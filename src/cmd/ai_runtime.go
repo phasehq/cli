@@ -116,6 +116,12 @@ func executeAIRuntimeCommand(cmd *cobra.Command, childCommand []string, kind aiR
 		runtimeInstance.HarnessLabel = harnessLabel
 	}
 	engine := aiProxyEngineFactory(cmd)
+	// phase ai run starts the AI tool itself behind the proxy, so the tool's own
+	// model traffic goes through it. A single command run behind a proxy says
+	// nothing of the tool that ran it.
+	if proxy, ok := engine.(*aiproxy.Engine); ok {
+		proxy.Harness = kind == aiRuntimeHarnessChild
+	}
 	// Validate the requested mode before replacing an idle hook-owned runtime,
 	// then perform the handoff before the manual command provisions a backend
 	// session. This turns the fixed-port collision into an explicit lifecycle
