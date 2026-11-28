@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -40,6 +41,16 @@ const (
 // aside. The process keeps an in-memory certificate authority once it has made one,
 // so trying again in the same process would change nothing.
 var ErrNoKeystore = errors.New("the certificate authority's key can't be kept in a system keystore, so programs couldn't trust it; phase up has stopped")
+
+// memoryAuthorityServes says a certificate authority whose key is only in this
+// process's memory is still one programs can come to trust. It is on Linux, where
+// there is no trust store to put it in: programs are pointed at the file the
+// certificate is written to, and read it when they start. Its cost is that a
+// program which started before the engine did refuses the engine's certificates
+// until it starts again. Tests replace it.
+var memoryAuthorityServes = memoryAuthorityServesOn(runtime.GOOS)
+
+func memoryAuthorityServesOn(system string) bool { return system == "linux" }
 
 // Runtime opens backend sessions. airuntime.Runtime is one.
 type Runtime interface {
@@ -308,7 +319,7 @@ func (s *sessionEngine) Run(context.Context, *airuntime.ProxySession, []string) 
 }
 
 func (s *sessionEngine) Serve(ctx context.Context, session *airuntime.ProxySession) error {
-	if session.CAPaths.MemoryOnly {
+	if session.CAPaths.MemoryOnly && !memoryAuthorityServes {
 		return ErrNoKeystore
 	}
 	rules := tunnel.RulesFromConnections(session.Config.Connections)
