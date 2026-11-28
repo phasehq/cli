@@ -885,14 +885,17 @@ type ListRequestsResponse struct {
 }
 
 type RequestResponse struct {
-	Revision           string               `json:"revision,omitempty"`
-	WorkflowID         string               `json:"workflowId,omitempty"`
-	Progress           *RequestProgress     `json:"progress,omitempty"`
-	Resolution         *RequestResolution   `json:"resolution,omitempty"`
-	RelatedRequestID   string               `json:"relatedRequestId,omitempty"`
-	SchemaVersion      int                  `json:"schemaVersion,omitempty"`
-	ID                 string               `json:"id"`
-	PollURL            string               `json:"pollUrl,omitempty"`
+	Revision         string             `json:"revision,omitempty"`
+	WorkflowID       string             `json:"workflowId,omitempty"`
+	Progress         *RequestProgress   `json:"progress,omitempty"`
+	Resolution       *RequestResolution `json:"resolution,omitempty"`
+	RelatedRequestID string             `json:"relatedRequestId,omitempty"`
+	SchemaVersion    int                `json:"schemaVersion,omitempty"`
+	ID               string             `json:"id"`
+	PollURL          string             `json:"pollUrl,omitempty"`
+	// WaitEnded is set by the local proxy, never by the Console, on a pending
+	// answer once the proxy has stopped waiting on the request.
+	WaitEnded          bool                 `json:"waitEnded,omitempty"`
 	ApprovalURL        string               `json:"approvalUrl,omitempty"`
 	Status             string               `json:"status"`
 	Kind               string               `json:"kind,omitempty"`

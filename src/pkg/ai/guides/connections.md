@@ -91,13 +91,13 @@ Without an `action`, only `setup` and `credential_update` are valid request kind
 
 ## Show the Console link and wait
 
-A pending answer contains a safe `approvalUrl` and a proxy-local `pollUrl`. Immediately print the exact `approvalUrl` as a clickable link and say polling continues. Do not invent, shorten, rewrite, or substitute the `pollUrl`. Poll it with `?wait=300`:
+A pending answer contains a safe `approvalUrl` and a proxy-local `pollUrl`. Immediately print the exact `approvalUrl` as a clickable link. Do not invent, shorten, rewrite, or substitute the `pollUrl`. Wait on it once, with `?wait=60`:
 
 ```bash
-curl --fail --silent --show-error 'http://phase.invalid/v1/requests/request-456?wait=300'
+curl --fail --silent --show-error 'http://phase.invalid/v1/requests/request-456?wait=60'
 ```
 
-Keep using the same request while it is pending. A denied answer may include `resolutionNote`; surface it. Resume pending work with `GET http://phase.invalid/v1/requests`. Cancel only when the human explicitly asks, with an empty JSON object at `POST http://phase.invalid/v1/requests/{requestId}/cancel`.
+The call answers as soon as a member approves or denies. Phase waits on one request for a minute in all, asking the Console every five seconds; after that a pending answer carries `"waitEnded": true` and any further call is answered at once, so there is nothing to loop on. When the answer is still `pending`, stop asking: tell the human the request is waiting, with the `approvalUrl`, and carry on with other work or end your turn. Check the `pollUrl` once more, with no `wait`, when the human says they have answered or the task next needs the access. Every check counts against the organisation's rate limit, so never poll in a loop and never file the request again to get a new wait. Keep using the same request while it is pending. A denied answer may include `resolutionNote`; surface it. Resume pending work with `GET http://phase.invalid/v1/requests`. Cancel only when the human explicitly asks, with an empty JSON object at `POST http://phase.invalid/v1/requests/{requestId}/cancel`.
 
 ## What an approval does to the session
 

@@ -29,7 +29,7 @@ const (
 	// before JSON escaping.
 	maxControlBodyBytes        = 128 << 10
 	maxControlWaitSeconds      = 300
-	defaultControlPollInterval = 3 * time.Second
+	defaultControlPollInterval = 5 * time.Second
 )
 
 var controlIdentifier = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -41,6 +41,8 @@ type controlHandler struct {
 	state        *runtimeState
 	environments *connectionEnvironmentCompiler
 	leak         *leakGuard
+	// waits holds how long each request has been waited on (controlWaitWindow).
+	waits requestWaits
 }
 
 // ServeProxyHTTP serves control routes at the reserved phase.invalid origin.
@@ -287,6 +289,10 @@ func (h *controlHandler) createRequest(w http.ResponseWriter, req *http.Request)
 	if err == nil {
 		response, err = h.finishRequest(req, response, wait)
 	}
+	if err == nil {
+		h.waits.note(response, time.Now())
+		h.markWaitEnded(response)
+	}
 	if errors.Is(err, errApprovedRequestRefreshFailed) {
 		writeControlError(w, http.StatusBadGateway, "approved_request_refresh_failed", "The request was approved, but the Phase proxy could not safely apply the updated Connection configuration or credential. Do not retry the connection until Phase status reports it as ready.", true)
 		return
@@ -390,6 +396,19 @@ func (h *controlHandler) pollRequest(w http.ResponseWriter, req *http.Request, r
 		writeControlError(w, http.StatusBadRequest, "invalid_request_id", "The request ID is invalid.", false)
 		return
 	}
+	// A request is waited on for controlWaitWindow in all. Past that, and for
+	// any call that does not wait, the Console is asked once, and not at all
+	// when it was asked a moment ago and the request was pending.
+	started := time.Now()
+	wait = h.waits.grant(requestID, wait, started)
+	if wait > 0 {
+		granted := wait
+		defer func() { h.waits.giveBack(requestID, granted-time.Since(started)) }()
+	} else if recent := h.waits.recent(requestID, started); recent != nil {
+		h.markWaitEnded(recent)
+		h.writeForward(w, recent, nil)
+		return
+	}
 	var response *agentapi.RequestResponse
 	if wait > 0 {
 		waitContext, cancelWait := context.WithTimeout(req.Context(), wait)
@@ -423,11 +442,22 @@ func (h *controlHandler) pollRequest(w http.ResponseWriter, req *http.Request, r
 		return
 	}
 	h.screenResolutionNote(response)
+	if err == nil {
+		h.waits.note(response, time.Now())
+		h.markWaitEnded(response)
+	}
 	h.writeForward(w, response, err)
 	h.applyRequestRuntimeAction(response, err)
 }
 
 func (h *controlHandler) finishRequest(req *http.Request, response *agentapi.RequestResponse, wait time.Duration) (*agentapi.RequestResponse, error) {
+	if response != nil && wait > 0 {
+		// The request has its id only now: the wait comes off its window.
+		started := time.Now()
+		wait = h.waits.grant(response.ID, wait, started)
+		granted, id := wait, response.ID
+		defer func() { h.waits.giveBack(id, granted-time.Since(started)) }()
+	}
 	if wait <= 0 {
 		return h.finishRequestWithin(req, response, nil, true)
 	}
@@ -436,21 +466,28 @@ func (h *controlHandler) finishRequest(req *http.Request, response *agentapi.Req
 	return h.finishRequestWithin(req, response, waitContext, true)
 }
 
+// markWaitEnded tells the Agent, on a pending answer, that Phase has stopped
+// waiting on the request: asking again answers at once, so there is nothing
+// to loop on, and the next check is for when the human says they answered.
+func (h *controlHandler) markWaitEnded(response *agentapi.RequestResponse) {
+	if response != nil && strings.EqualFold(response.Status, "pending") && h.waits.ended(response.ID) {
+		response.WaitEnded = true
+	}
+}
+
 func (h *controlHandler) finishRequestWithin(req *http.Request, response *agentapi.RequestResponse, waitContext context.Context, requirePendingApprovalURL bool) (*agentapi.RequestResponse, error) {
 	if response == nil || !controlIdentifier.MatchString(response.ID) {
 		return nil, errors.New("Phase returned an invalid Agent request")
 	}
 	requestID := response.ID
+	// The proxy's own to say, whatever the Console sent.
+	response.WaitEnded = false
 	if err := validateRequestApprovalURL(response, requestID, requirePendingApprovalURL); err != nil {
 		return nil, errors.New("Phase returned an invalid Agent approval URL")
 	}
 	if strings.EqualFold(response.Status, "pending") && waitContext != nil {
 		for strings.EqualFold(response.Status, "pending") {
-			delay := controlPollInterval
-			if delay <= 0 {
-				delay = defaultControlPollInterval
-			}
-			timer := time.NewTimer(delay)
+			timer := time.NewTimer(pollInterval())
 			select {
 			case <-req.Context().Done():
 				timer.Stop()
@@ -488,6 +525,7 @@ func (h *controlHandler) finishRequestWithin(req *http.Request, response *agenta
 			if err := validateRequestApprovalURL(polled, requestID, false); err != nil {
 				return nil, err
 			}
+			polled.WaitEnded = false
 			response = polled
 		}
 	}

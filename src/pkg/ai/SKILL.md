@@ -45,7 +45,7 @@ You never give yourself access and never supply a secret value. You send a reque
 
 1. `POST http://phase.invalid/v1/requests` with a JSON body. When Phase refuses a call it often prints or returns a complete request body: send that unchanged.
 2. Put the exact `approvalUrl` from the answer in the chat, on its own line, as a clickable link: `Approve here: <approvalUrl>`. That link is the human's next step, so it goes in every message about the request, including after a poll times out. Never say only that a request was made or that you are waiting.
-3. Poll the returned `pollUrl` with `?wait=300` until the request is approved or denied, then retry the original command. Surface a denial's `resolutionNote`.
+3. Wait once: `GET` the returned `pollUrl` with `?wait=60`. It answers as soon as the request is approved or denied; then retry the original command, and surface a denial's `resolutionNote`. If the answer is still `pending`, stop asking: tell the human it is waiting, with the link, and carry on with other work or end your turn. Check the `pollUrl` once more when the human says they have answered. Never poll in a loop: Phase stops waiting after a minute (`waitEnded`), and every check counts against the organisation's rate limit.
 
 A blocked call cannot be requested: tell the human what the task needs and do not look for another route to the same effect. Never rewrite a call (another method, path spelling, or credential) to slip past a rule. Request bodies are in `phase ai guide connections`.
 

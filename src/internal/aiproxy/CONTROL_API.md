@@ -45,7 +45,7 @@ Content-Type: application/json
 |---|---|---|
 | The Agent, following the `phase-cli` skill and its guides | `GET /v1/capabilities`, `GET /v1/status` | When the human asks for Phase, or to find out whether Phase can manage a service. In transparent mode the per-prompt status line already names the ready Connections, so this is mostly for service discovery. |
 | The Agent | `GET /v1/context?serviceType=…` | Before using a service through Phase: provider-specific instructions and limitations, rendered by Console. |
-| The Agent | `POST /v1/requests`, `GET /v1/requests/{id}?wait=300`, `GET /v1/requests`, `POST /v1/requests/{id}/cancel` | No suitable Connection exists (`setup`), the provider rejected the credential (`credential_update`), or the Agent requests a change with an `action`: to a custom HTTP Connection, to this Workflow's access (allow a call the policy asks about, renew time-limited access), or to the Workflow's saved context. The Agent prints `approvalUrl` for the human, then long-polls. |
+| The Agent | `POST /v1/requests`, `GET /v1/requests/{id}?wait=60`, `GET /v1/requests`, `POST /v1/requests/{id}/cancel` | No suitable Connection exists (`setup`), the provider rejected the credential (`credential_update`), or the Agent requests a change with an `action`: to a custom HTTP Connection, to this Workflow's access (allow a call the policy asks about, renew time-limited access), or to the Workflow's saved context. The Agent prints `approvalUrl` for the human, then long-polls. |
 | The Agent | `GET /v1/connections`, `GET /v1/connections/{id}` | To read what its Connections are, and to get the current definition of a custom HTTP Connection before requesting a change. Served from the session the proxy already holds. |
 | The Agent | `POST /v1/refresh` | After a member replaced the secret of a custom HTTP Connection, to use the new value now instead of at the next periodic refresh. |
 | The Agent | `GET /v1/presets` | To ask for a Connection to a well-known service by preset ID instead of writing a definition. |
@@ -1504,9 +1504,10 @@ by now is no longer listed.
 ### POST /v1/requests
 
 Ask the human for something through Console: a packaged request (the two
-kinds below) or a request with an `action`. Optional `?wait=N`
-(0–300 s) makes the proxy long-poll before answering, so a quick approval comes
-back in the same response.
+kinds below) or a request with an `action`. Optional `?wait=N` makes the proxy
+wait before answering, so a quick approval comes back in the same response. `N`
+may be 0 to 300; the proxy waits at most what is left of the request's one
+minute (see `GET /v1/requests/{requestId}`).
 
 Setup (no suitable Connection yet):
 
@@ -1729,10 +1730,28 @@ value of the session, or the session's credential, the proxy replaces the
 note with one sentence saying it was withheld; everything else in the answer
 is as the Console sent it.
 
-### GET /v1/requests/{requestId}?wait=300
+### GET /v1/requests/{requestId}?wait=60
 
-Poll one request. `wait` long-polls up to 300 s and returns `pending` when the
-time runs out. Same body shapes as above.
+Check one request. Same body shapes as above.
+
+With `wait`, the proxy asks the Console every 5 seconds and answers as soon as
+the request is approved or denied, or with `pending` when the time runs out.
+A request is waited on for **one minute in all**, however that is split over
+calls and whatever `wait` says (0 to 300 is accepted): the time a call waits
+comes off the request's minute, and two calls waiting at once share it. Once
+the minute is used, a pending answer carries `"waitEnded": true`, and a call
+that asks to wait is answered at once. `waitEnded` is the proxy's own to say;
+one sent by the Console is dropped.
+
+Without `wait`, or after the minute, the Console is asked once. A call made
+less than 5 seconds after the Console last said `pending` is answered from
+that, so an Agent that asks in a loop reaches the Console no more often than a
+wait does. An answer that is no longer `pending` is never held back or reused.
+
+The reason is the cost: each ask is a Console API call that counts against the
+plan's rate limit, and a request can stay pending for days. The Agent's part
+(skill and guide): wait once, then tell the human and stop; check again when
+the human says they have answered.
 
 ### GET /v1/requests
 

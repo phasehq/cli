@@ -414,19 +414,17 @@ func TestControlRequestWaitReturnsPollURLAndRefreshesCredentialUpdate(t *testing
 	}
 }
 
-func TestDefaultControlPollIntervalIsThreeSeconds(t *testing.T) {
-	if defaultControlPollInterval != 3*time.Second {
-		t.Fatalf("default control poll interval = %s, want 3s", defaultControlPollInterval)
+// While a call waits the Console is asked every five seconds, and for a
+// minute in all: each ask counts against the plan's rate limit.
+func TestTheConsoleIsAskedEveryFiveSecondsForAMinute(t *testing.T) {
+	if defaultControlPollInterval != 5*time.Second || controlWaitWindow != time.Minute {
+		t.Fatalf("poll interval %s, wait window %s", defaultControlPollInterval, controlWaitWindow)
 	}
 	previousInterval := controlPollInterval
 	controlPollInterval = 0
 	t.Cleanup(func() { controlPollInterval = previousInterval })
-	delay := controlPollInterval
-	if delay <= 0 {
-		delay = defaultControlPollInterval
-	}
-	if delay != 3*time.Second {
-		t.Fatalf("fallback control poll interval = %s, want 3s", delay)
+	if pollInterval() != 5*time.Second {
+		t.Fatalf("fallback poll interval = %s", pollInterval())
 	}
 }
 
