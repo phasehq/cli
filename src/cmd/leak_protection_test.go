@@ -897,6 +897,13 @@ func TestInsideASessionEveryProxyIsRegisteredWithAndTheSessionsDecides(t *testin
 // running, that proxy is the session's own, and the runtime state names the
 // same one. It is one proxy: it is registered with once, and what a failure
 // means is what it means for a session's proxy.
+//
+// It is not a proxy that reads the harness's model traffic, though: the
+// harness was never started behind it. So an Agent login is handed values
+// there only while the tunnel reads that traffic. Before, the shell of Claude
+// Code or OpenCode counted as a session phase ai run opened, and an Agent got
+// its values with nothing reading what the harness sent to its model. Found
+// by running the CLI as an Agent inside Claude Code with the tunnel down.
 func TestTheHookProxyAsTheSessionsOwnIsRegisteredWithOnce(t *testing.T) {
 	directory := withHookRuntimeDirectory(t)
 	noSession(t)
@@ -914,10 +921,13 @@ func TestTheHookProxyAsTheSessionsOwnIsRegisteredWithOnce(t *testing.T) {
 	if found := leakguard.Locate(); len(found) != 1 || !found[0].InSession() || found[0].URL != hookURL {
 		t.Fatalf("a session whose proxy the runtime state names too: %+v", found)
 	}
-	for _, backend := range []phase.SecretsBackend{&phase.AgentBackend{}, nil} {
-		if err := protectSecrets(context.Background(), backend, leakTestSecrets); err != nil {
-			t.Fatal(err)
-		}
+	withTunnelStateDirectory(t)
+	tunnelCaptures(t, false)
+	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); !errors.Is(err, errLeakModelTrafficUnread) {
+		t.Fatalf("an Agent login in a harness shell, with nothing reading the harness's model traffic: %v", err)
+	}
+	if err := protectSecrets(context.Background(), nil, leakTestSecrets); err != nil {
+		t.Fatal(err)
 	}
 	if posts, _, _ := hook.registered(); posts != 2 || warnings.Len() != 0 {
 		t.Fatalf("two commands made %d registrations and said %q", posts, warnings.String())
@@ -938,6 +948,26 @@ func TestTheHookProxyAsTheSessionsOwnIsRegisteredWithOnce(t *testing.T) {
 	}
 	if posts, _, _ := hook.registered(); posts != 4 {
 		t.Fatalf("four commands made %d registrations", posts)
+	}
+
+	// With the tunnel capturing, the engine reads the harness's model traffic,
+	// and the Agent in that same shell is handed its values.
+	hook.mu.Lock()
+	hook.full = false
+	hook.mu.Unlock()
+	tunnelDirectory := withTunnelStateDirectory(t)
+	_, engineURL := newLeakControlProxy(t)
+	engineProxyState(t, tunnelDirectory, engineURL, os.Getpid())
+	tunnelCaptures(t, true)
+	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
+		t.Fatalf("an Agent login in a harness shell, with the tunnel reading: %v", err)
+	}
+	// And a session phase ai run opened, whose proxy is its own, needs no tunnel.
+	tunnelCaptures(t, false)
+	_, sessionURL := newLeakControlProxy(t)
+	environment["HTTPS_PROXY"] = sessionURL
+	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err != nil {
+		t.Fatalf("an Agent login inside a session phase ai run opened: %v", err)
 	}
 }
 

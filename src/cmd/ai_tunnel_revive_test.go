@@ -201,12 +201,25 @@ func TestModelTrafficReadKnowsTheSessionAndTheTunnel(t *testing.T) {
 			}
 		})
 	}
+	// A harness with Phase's hooks gives its shell the hook-managed proxy's
+	// environment. That looks like a session and is not one that reads the
+	// harness's model traffic: the harness was never started behind the proxy.
+	lock := hookRuntimeLock{Version: hookRuntimeStateVersion, Generation: "generation-leak", PID: os.Getpid(), CreatedAt: time.Now().UTC()}
+	if err := writeOwnerOnlyJSON(filepath.Join(hookDirectory, hookRuntimeLockFile), lock); err != nil {
+		t.Fatal(err)
+	}
 	environment := map[string]string{"PHASE_AI_ENABLED": "1", "HTTPS_PROXY": proxyURL}
 	previous := leakguard.Environment
 	leakguard.Environment = func(key string) string { return environment[key] }
 	t.Cleanup(func() { leakguard.Environment = previous })
+	if modelTrafficRead() {
+		t.Fatal("read in a shell that only has the hook-managed proxy's environment")
+	}
+	// A session phase ai run opened has a proxy of its own.
+	_, sessionURL := newLeakControlProxy(t)
+	environment["HTTPS_PROXY"] = sessionURL
 	if !modelTrafficRead() {
-		t.Fatal("not read inside a session")
+		t.Fatal("not read inside a session phase ai run opened")
 	}
 }
 

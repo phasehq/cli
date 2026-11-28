@@ -250,6 +250,37 @@ func sessionProxyOfDeadRuntime(sessionURL string) bool {
 	return err != nil || lock.PID <= 0 || lock.PID != state.PID || !processIsAlive(lock.PID)
 }
 
+// sessionReadsModelTraffic reports a session whose proxy reads the model
+// traffic of the tool the command runs under: one phase ai run opened, where
+// the tool itself was started behind the proxy.
+//
+// The shell of a harness with Phase's hooks looks like a session too: the
+// hooks give every command the proxy's environment. But that proxy is the
+// hook-managed daemon, which the harness itself was never started behind, so
+// it reads what the commands send and nothing of what the harness sends to
+// its model. A value handed out there is in front of the model unread, unless
+// the tunnel reads it. Before this was told apart, an Agent login in Claude
+// Code or OpenCode was handed secret values with nothing reading its model
+// traffic, which is the one case the refusal is for.
+func sessionReadsModelTraffic(proxy leakguard.Proxy) bool {
+	return proxy.InSession() && proxy.URL != "" && !hookManagedProxy(proxy.URL)
+}
+
+// hookManagedProxy reports a session proxy that is the daemon the harness
+// hooks keep running: it listens where that daemon's state says, and the
+// daemon is alive, so nothing else can be listening there.
+func hookManagedProxy(sessionURL string) bool {
+	if sessionURL == "" {
+		return false
+	}
+	directory, err := hookRuntimeDir()
+	if err != nil {
+		return false
+	}
+	state, err := readHookRuntimeState(filepath.Join(directory, hookRuntimeStateFile))
+	return err == nil && sameProxyAddress(state.ProxyURL, sessionURL) && processIsAlive(state.PID)
+}
+
 func sameProxyAddress(a, b string) bool {
 	first, err := url.Parse(a)
 	if err != nil {
@@ -383,7 +414,7 @@ func protectValuesWith(ctx context.Context, proxies []leakguard.Proxy, agent boo
 			if agent && !read {
 				switch {
 				case proxy.InSession():
-					read = true
+					read = sessionReadsModelTraffic(proxy)
 				case proxy.Source == leakTunnelSource && tunnelCapturing():
 					read = true
 				case proxy.Source == leakTunnelSource:

@@ -70,7 +70,7 @@ func noteReviveFailure(marker string) {
 // The hook-managed proxy alone reads only the traffic of commands in the
 // Phase environment, never the harness's own.
 func modelTrafficRead() bool {
-	if proxies := leakLocate(); inSession(proxies) {
+	if proxies := leakLocate(); inSession(proxies) && sessionReadsModelTraffic(proxies[0]) {
 		return true
 	}
 	return tunnelCapturing()
