@@ -116,7 +116,7 @@ func Install(uid int) error {
 	if err != nil {
 		return fmt.Errorf("copy the helper into place: %w", err)
 	}
-	_ = exec.Command("/bin/launchctl", "bootout", "system/"+Label).Run()
+	stopService()
 	if err := os.Rename(prepared, InstalledPath); err != nil {
 		os.Remove(prepared)
 		return fmt.Errorf("copy the helper into place: %w", err)
@@ -125,8 +125,8 @@ func Install(uid int) error {
 	if err := writeRootFile(PlistPath, []byte(plist), 0o644); err != nil {
 		return fmt.Errorf("write the helper's launch settings: %w", err)
 	}
-	if output, err := exec.Command("/bin/launchctl", "bootstrap", "system", PlistPath).CombinedOutput(); err != nil {
-		return fmt.Errorf("start the helper: %w: %s", err, strings.TrimSpace(string(output)))
+	if err := startService(); err != nil {
+		return err
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -138,12 +138,55 @@ func Install(uid int) error {
 	return fmt.Errorf("the helper didn't start; see %s", LogPath)
 }
 
+// launchctlPath is the system's own launchctl, by its full path. Tests replace it.
+var launchctlPath = "/bin/launchctl"
+
+// How long stopService waits for launchd to let go of the helper, and how often
+// and how long startService tries to start it. Tests shorten them.
+var (
+	serviceStopWait   = 15 * time.Second
+	serviceStartTries = 20
+	serviceStartPause = 500 * time.Millisecond
+)
+
+// stopService asks launchd to stop the helper and waits until launchd no longer
+// knows it. launchd answers the request before the helper has gone, and refuses
+// to start a service it is still taking down ("Bootstrap failed: 5: Input/output
+// error"). An update that started the new helper at once failed that way and left
+// the machine with none.
+func stopService() {
+	_ = exec.Command(launchctlPath, "bootout", "system/"+Label).Run()
+	for deadline := time.Now().Add(serviceStopWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		// print fails once launchd has no such service.
+		if exec.Command(launchctlPath, "print", "system/"+Label).Run() != nil {
+			return
+		}
+	}
+}
+
+// startService has launchd start the helper, and tries again for a while when it
+// refuses: a helper that was stopped a moment ago may still be on its way out.
+func startService() error {
+	var failure error
+	for try := 0; try < serviceStartTries; try++ {
+		if try > 0 {
+			time.Sleep(serviceStartPause)
+		}
+		output, err := exec.Command(launchctlPath, "bootstrap", "system", PlistPath).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		failure = fmt.Errorf("start the helper: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return failure
+}
+
 // Uninstall stops the helper and removes it. It runs as root.
 func Uninstall() error {
 	if os.Geteuid() != 0 {
 		return errors.New("removing the helper needs root")
 	}
-	_ = exec.Command("/bin/launchctl", "bootout", "system/"+Label).Run()
+	stopService()
 	for _, path := range []string{PlistPath, InstalledPath, SocketPath} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
