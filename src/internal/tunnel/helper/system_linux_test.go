@@ -156,10 +156,10 @@ func TestResolvedIsUsedOnlyWhereProgramsAskIt(t *testing.T) {
 	resolvConfPath, resolvectlPaths = path, []string{tool}
 	t.Cleanup(func() { resolvConfPath, resolvectlPaths = restorePath, restoreTools })
 	for content, want := range map[string]bool{
-		"nameserver 127.0.0.53\noptions edns0\n":            true,
-		"nameserver 127.0.0.53\nnameserver 192.0.2.53\n":    false,
-		"nameserver 192.0.2.53\n":                           false,
-		"search example.com\n":                              false,
+		"nameserver 127.0.0.53\noptions edns0\n":                        true,
+		"nameserver 127.0.0.53\nnameserver 192.0.2.53\n":                false,
+		"nameserver 192.0.2.53\n":                                       false,
+		"search example.com\n":                                          false,
 		string(addPhaseBlock([]byte("nameserver 127.0.0.53\n"), false)): true,
 	} {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {

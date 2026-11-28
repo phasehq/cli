@@ -23,7 +23,7 @@ import (
 // that file the group, and only when the start is a clean one: not while another
 // program traces it, not after "no new privileges", not inside a user namespace
 // of the user's own making. Every run of the copy gives the group up at once
-// (keepOrDropGroup), except the engine, which keeps it as its saved group and
+// (package group), except the engine, which keeps it as its saved group and
 // nothing more.
 //
 // The engine then says so with each message it sends: the kernel passes a
@@ -31,41 +31,6 @@ import (
 // group it holds. That is what the helper checks. No other program of the user's
 // can name the group, and while the engine holds it the kernel lets none of them
 // trace the engine or read its memory, because their groups aren't the engine's.
-
-// engineInvocation reports whether this process was started as the engine. Tests
-// replace it, from a file whose name sorts before this one, so before init runs.
-var engineInvocation = func(arguments []string) bool {
-	return len(arguments) >= 3 && arguments[1] == "tunnel" && arguments[2] == "engine"
-}
-
-func init() { keepOrDropGroup() }
-
-// keepOrDropGroup runs before anything else of Phase's does. A process that was
-// given a group by the file it started from gives it up, real, effective and
-// saved, unless it is the engine and not root: the engine keeps it as its saved
-// group. Either way the process can no longer be traced or have its memory read
-// by the user's other programs, nor leave a core file behind.
-func keepOrDropGroup() {
-	real, effective, saved := unix.Getresgid()
-	if effective == real && saved == real {
-		return
-	}
-	given := effective
-	if given == real {
-		given = saved
-	}
-	keep := real
-	if engineInvocation(os.Args) && os.Getuid() != 0 {
-		keep = given
-	}
-	// Every thread, which is what the standard library's call sees to.
-	if err := syscall.Setresgid(real, real, keep); err != nil {
-		// A process that can't give the group up must not go on holding it.
-		fmt.Fprintln(os.Stderr, "phase: couldn't give up the group this program was started with:", err)
-		os.Exit(1)
-	}
-	_ = unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
-}
 
 // watchedConn is a connection the helper reads, which remembers whose credentials
 // came with what it read. The kernel never joins what two programs wrote into one
