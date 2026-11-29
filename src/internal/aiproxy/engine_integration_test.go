@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/phasehq/cli/internal/agentapi"
@@ -27,15 +28,25 @@ import (
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 )
 
+// testRun is the run label of every proxy the tests start. Their fake
+// Consoles answer a config call with it, as the Console echoes the label of
+// the call it answers.
+const testRun = "run-test-0123456789abcdef"
+
+// testEnvelope is what a test proxy's Console calls carry. durableTestToken is
+// a person's, so it names a Workflow.
+func testEnvelope() agentapi.RuntimeEnvelope {
+	return agentapi.RuntimeEnvelope{SchemaVersion: agentapi.SchemaVersion, WorkflowID: "workflow-test", Run: testRun}
+}
+
 func durableTestToken() string {
 	return "pss_user:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
 }
 
 func TestExecutableProxyCONNECTInjectionPolicyControlAndEventRedaction(t *testing.T) {
 	const (
-		sessionCredential = "psx_sess_test_capability_0123456789"
-		decoyToken        = "ghp_phx_decoy_01234567890123456789012345678901"
-		liveToken         = "ghp_live_proxy_only_012345678901234567890123"
+		decoyToken = "ghp_phx_decoy_01234567890123456789012345678901"
+		liveToken  = "ghp_live_proxy_only_012345678901234567890123"
 	)
 	var upstreamAuthorization, upstreamExpect, upstreamBody atomic.Value
 	var upstreamHits atomic.Int64
@@ -66,18 +77,19 @@ func TestExecutableProxyCONNECTInjectionPolicyControlAndEventRedaction(t *testin
 	var approvalOrigin string
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/events/"):
+		case strings.HasSuffix(r.URL.Path, "/runtime/events/"):
 			body, _ := io.ReadAll(r.Body)
 			mu.Lock()
 			eventBodies = append(eventBodies, body)
 			mu.Unlock()
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"schemaVersion":1,"accepted":1,"duplicates":0}`))
-		case strings.HasSuffix(r.URL.Path, "/context/"):
-			if r.Header.Get(agentapi.SessionCredentialHeader) != sessionCredential {
-				t.Errorf("backend context did not receive current #1")
+		case strings.HasSuffix(r.URL.Path, "/runtime/context/"):
+			var envelope agentapi.RuntimeEnvelope
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&envelope) != nil || envelope.Run != testRun || envelope.WorkflowID != "workflow-test" {
+				t.Errorf("context call = %s with envelope %+v", r.Method, envelope)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-123", "markdown": "safe context"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "markdown": "safe context"})
 		case strings.HasSuffix(r.URL.Path, "/requests/"):
 			mu.Lock()
 			relayedRequests++
@@ -99,9 +111,7 @@ func TestExecutableProxyCONNECTInjectionPolicyControlAndEventRedaction(t *testin
 	}
 
 	session := decodeTestSession(t, map[string]any{
-		"schemaVersion": 1, "sessionUid": "session-123", "sessionCredential": sessionCredential,
-		"expiresAt":        time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
-		"maxExpiresAt":     time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339Nano),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-github", "connectionId": "connection-github", "credentialId": "credential-github",
@@ -137,7 +147,7 @@ func TestExecutableProxyCONNECTInjectionPolicyControlAndEventRedaction(t *testin
 	if err := os.WriteFile(bundlePath, certPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	proxySession := &airuntime.ProxySession{Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
+	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
 
 	engine := New()
 	engine.ListenAddress = unusedTestListenAddresses(t, "127.0.0.1")[0]
@@ -165,8 +175,8 @@ func TestExecutableProxyCONNECTInjectionPolicyControlAndEventRedaction(t *testin
 	}
 	proxyURL, _ := url.Parse(endpoints.ProxyURL.Reveal())
 	runtimeCapability, _ := proxyURL.User.Password()
-	if runtimeCapability == "" || runtimeCapability == sessionCredential {
-		t.Fatal("proxy did not use a distinct process-local runtime capability")
+	if !strings.HasPrefix(runtimeCapability, "phase_runtime_") {
+		t.Fatal("proxy did not use a process-local runtime capability")
 	}
 	httpClient := &http.Client{Transport: &http.Transport{
 		Proxy:           http.ProxyURL(proxyURL),
@@ -264,14 +274,16 @@ func TestExecutableProxyCONNECTInjectionPolicyControlAndEventRedaction(t *testin
 	if len(joinedEvents) == 0 {
 		t.Fatal("expected proxy audit events")
 	}
-	for _, forbidden := range []string{sessionCredential, runtimeCapability, liveToken} {
+	for _, forbidden := range []string{runtimeCapability, liveToken} {
 		if bytes.Contains(joinedEvents, []byte(forbidden)) {
 			t.Fatalf("event batch leaked secret %q: %s", forbidden, joinedEvents)
 		}
 	}
 }
 
-func decodeTestSession(t *testing.T, value map[string]any) *agentapi.OpenSessionResponse {
+// decodeTestSession decodes a config payload as the Console would send it for
+// a test proxy's run.
+func decodeTestSession(t *testing.T, value map[string]any) *agentapi.RuntimeConfig {
 	t.Helper()
 	if connections, ok := value["connections"].([]any); ok {
 		for _, raw := range connections {
@@ -299,9 +311,12 @@ func decodeTestSession(t *testing.T, value map[string]any) *agentapi.OpenSession
 	if err != nil {
 		t.Fatal(err)
 	}
-	var session agentapi.OpenSessionResponse
+	var session agentapi.RuntimeConfig
 	if err := json.Unmarshal(payload, &session); err != nil {
 		t.Fatal(err)
+	}
+	if session.Run == "" {
+		session.Run = testRun
 	}
 	return &session
 }
@@ -352,7 +367,9 @@ func assertControlContextAndIDOR(t *testing.T, rawProxyURL string, relayedReques
 		t.Fatalf("control context status=%d body=%s", response.StatusCode, body)
 	}
 
-	idorBody := strings.NewReader(`{"sessionUid":"another-session","connectionId":"connection-github","markdown":"scope"}`)
+	// An Agent cannot point a request at another Workflow: the proxy alone
+	// names the Workflow, and a body that tries to is refused.
+	idorBody := strings.NewReader(`{"workflowId":"another-workflow","connectionId":"connection-github","markdown":"scope"}`)
 	request, _ = http.NewRequest(http.MethodPost, phaseproxy.ControlURL+"/v1/requests", idorBody)
 	request.Header.Set("Content-Type", "application/json")
 	response, err = client.Do(request)
@@ -366,96 +383,213 @@ func assertControlContextAndIDOR(t *testing.T, rawProxyURL string, relayedReques
 	mu.Lock()
 	defer mu.Unlock()
 	if *relayedRequests != 0 {
-		t.Fatal("cross-session control request reached Console")
+		t.Fatal("cross-Workflow control request reached Console")
 	}
 }
 
-func TestRefreshPollFailsClosedOnRevocation(t *testing.T) {
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/config/") {
-			t.Errorf("route = %s", r.URL.Path)
-		}
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":{"code":"agent_session_revoked","message":"revoked","retryable":false,"details":{}}}`))
-	}))
-	defer console.Close()
-	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxySession := emptyProxySession(t, client, "old-capability")
-	state, err := newRuntimeStateWithCapability(proxySession, "monitor-runtime-capability")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.destroy()
-	engine := New()
-	engine.RefreshInterval = 10 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go engine.monitor(ctx, state)
-	select {
-	case err := <-state.fatal:
-		if !strings.Contains(err.Error(), "revoked") {
-			t.Fatalf("fatal = %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("refresh revocation did not stop session")
-	}
-	if err := state.availability(); err == nil {
-		t.Fatal("revoked refresh left binding healthy")
+// The proxy runs until the Console says its access is revoked: HTTP 401, or
+// the code agent_access_revoked. That refresh is the proxy's last, and what
+// it stops with is the plain message a person reads.
+func TestRefreshEndsTheProxyWhenTheConsoleSaysAccessIsRevoked(t *testing.T) {
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"401 with the code":  {http.StatusUnauthorized, `{"error":{"code":"agent_access_revoked","message":"The Agent is disabled.","retryable":false,"details":{}}}`},
+		"401 alone":          {http.StatusUnauthorized, `{"error":"Token expired or deleted"}`},
+		"the code under 403": {http.StatusForbidden, `{"error":{"code":"agent_access_revoked","message":"The Workflow was deleted.","retryable":false,"details":{}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fetches atomic.Int32
+			console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/runtime/config/") {
+					t.Errorf("the monitor called %s %s", r.Method, r.URL.Path)
+				}
+				fetches.Add(1)
+				w.WriteHeader(answer.status)
+				_, _ = w.Write([]byte(answer.body))
+			}))
+			defer console.Close()
+			client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "monitor-runtime-capability")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer state.destroy()
+			engine := New()
+			engine.RefreshInterval = 10 * time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				engine.monitor(ctx, state)
+			}()
+			select {
+			case err := <-state.fatal:
+				if err != airuntime.ErrAccessRevoked {
+					t.Fatalf("fatal = %v, want the revoked access message alone", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("revoked access did not stop the proxy")
+			}
+			if err := state.availability(); err == nil {
+				t.Fatal("revoked access left the proxy serving")
+			}
+			// It is final: the monitor has stopped and asks nothing more.
+			select {
+			case <-stopped:
+			case <-time.After(time.Second):
+				t.Fatal("the monitor kept running after access was revoked")
+			}
+			asked := fetches.Load()
+			time.Sleep(50 * time.Millisecond)
+			if fetches.Load() != asked || asked != 1 {
+				t.Fatalf("the Console was asked %d times, then %d", asked, fetches.Load())
+			}
+		})
 	}
 }
 
-func TestControlRotateKeepsBackendCredentialProxyOnly(t *testing.T) {
-	const newCredential = "new-scoped-session-capability"
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/rotate/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "session-123", "sessionCredential": newCredential,
-				"expiresAt": time.Now().Add(time.Hour).UTC(), "configGeneration": 2,
-			})
-		case strings.HasSuffix(r.URL.Path, "/context/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-123", "markdown": "ok"})
+// Any other failed refresh is transient. The proxy stops serving while the
+// Console cannot confirm its config, keeps running, and serves again with the
+// first refresh that succeeds.
+func TestTransientRefreshFailureDoesNotEndTheProxy(t *testing.T) {
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"the config changed while it was built": {http.StatusConflict, `{"error":{"code":"agent_config_changed","message":"Fetch the config again.","retryable":true,"details":{}}}`},
+		"the Console is unavailable":            {http.StatusServiceUnavailable, `{"error":{"code":"unavailable","message":"unavailable","retryable":true,"details":{}}}`},
+		"rate limited":                          {http.StatusTooManyRequests, `{"error":{"code":"throttled","message":"slow down","retryable":true,"details":{}}}`},
+		"the Workflow is not this caller's":     {http.StatusForbidden, `{"error":{"code":"agent_workflow_forbidden","message":"forbidden","retryable":false,"details":{}}}`},
+		"an answer that is not JSON":            {http.StatusBadGateway, `<html>bad gateway</html>`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var failing atomic.Bool
+			var fetches atomic.Int32
+			failing.Store(true)
+			console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fetches.Add(1)
+				if failing.Load() {
+					w.WriteHeader(answer.status)
+					_, _ = w.Write([]byte(answer.body))
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "run": testRun, "configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{}})
+			}))
+			defer console.Close()
+			client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "monitor-runtime-capability")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer state.destroy()
+			engine := New()
+			engine.RefreshInterval = 5 * time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go engine.monitor(ctx, state)
+
+			deadline := time.Now().Add(2 * time.Second)
+			for fetches.Load() < 5 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			select {
+			case err := <-state.fatal:
+				t.Fatalf("a transient failure ended the proxy: %v", err)
+			default:
+			}
+			if fetches.Load() < 5 {
+				t.Fatalf("the monitor stopped refreshing after %d failures", fetches.Load())
+			}
+			if state.availability() == nil {
+				t.Fatal("the proxy served on a config the Console could not confirm")
+			}
+			failing.Store(false)
+			for state.availability() != nil && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if err := state.availability(); err != nil {
+				t.Fatalf("the proxy did not serve again once the Console answered: %v", err)
+			}
+			select {
+			case err := <-state.fatal:
+				t.Fatalf("the proxy ended after recovering: %v", err)
+			default:
+			}
+		})
+	}
+}
+
+// Nothing about a proxy ends by the clock. On a clock that is moved a day and
+// an hour on, the proxy still serves, still accepts its tools and has gone on
+// refreshing every fifteen seconds: it runs until its command ends or the
+// Console says its access is revoked.
+func TestProxyKeepsRunningPastADay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// The Console answers from memory: nothing here waits on a real clock.
+		var fetches atomic.Int32
+		console := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			if request.Method != http.MethodPost || !strings.HasSuffix(request.URL.Path, "/runtime/config/") {
+				t.Errorf("the monitor called %s %s", request.Method, request.URL.Path)
+			}
+			fetches.Add(1)
+			body := `{"schemaVersion":1,"run":"` + testRun + `","configGeneration":1,"configEnv":{},"connections":[]}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+		})}
+		client, err := agentapi.NewClient("https://console.example.test", durableTestToken(), console)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "long-running-capability")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.destroy()
+
+		started := time.Now()
+		ctx, cancel := context.WithCancel(context.Background())
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			New().monitor(ctx, state)
+		}()
+		time.Sleep(25 * time.Hour)
+		synctest.Wait()
+
+		if ran := time.Since(started); ran < 25*time.Hour {
+			t.Fatalf("the clock moved %s", ran)
+		}
+		select {
+		case err := <-state.fatal:
+			t.Fatalf("the proxy ended on its own: %v", err)
+		case <-stopped:
+			t.Fatal("the monitor stopped on its own")
 		default:
-			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
-	defer console.Close()
-	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "old-capability"), "runtime-capability")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.destroy()
-	proxyHandler := &httpProxy{state: state, control: &controlHandler{state: state}}
-	rotate := httptest.NewRequest(http.MethodPost, phaseproxy.ControlURL+"/v1/rotate", nil)
-	setProxyCapability(rotate, "runtime-capability")
-	rotate.Header.Set(phaseproxy.ControlIntentHeader, "1")
-	recorder := httptest.NewRecorder()
-	proxyHandler.ServeHTTP(recorder, rotate)
-	body := recorder.Body.Bytes()
-	if recorder.Code != http.StatusOK || bytes.Contains(body, []byte(newCredential)) || bytes.Contains(body, []byte("sessionCredential")) {
-		t.Fatalf("rotate status=%d body=%s", recorder.Code, body)
-	}
-
-	for credential, want := range map[string]int{"old-capability": http.StatusProxyAuthRequired, newCredential: http.StatusProxyAuthRequired, "runtime-capability": http.StatusOK} {
-		request := httptest.NewRequest(http.MethodGet, phaseproxy.ControlURL+"/v1/context", nil)
-		setProxyCapability(request, credential)
-		recorder := httptest.NewRecorder()
-		proxyHandler.ServeHTTP(recorder, request)
-		if recorder.Code != want {
-			t.Fatalf("credential %q status=%d want=%d", credential, recorder.Code, want)
+		if err := state.availability(); err != nil {
+			t.Fatalf("the proxy stopped serving: %v", err)
 		}
-	}
+		if !state.authenticateRuntimeCapability("long-running-capability") {
+			t.Fatal("the proxy stopped accepting its tools")
+		}
+		// One refresh every fifteen seconds, for the whole of it.
+		if want := int32(25 * time.Hour / (15 * time.Second)); fetches.Load() < want-1 || fetches.Load() > want+1 {
+			t.Fatalf("the monitor made %d refreshes in 25 hours, want %d", fetches.Load(), want)
+		}
+		cancel()
+		<-stopped
+	})
 }
 
-func TestControlRequestAPIRejectsBrowserSessionScopeAndUnsafeContext(t *testing.T) {
-	const backendCredential = "backend-control-only"
+func TestControlRequestAPIRejectsBrowserWorkflowScopeAndUnsafeContext(t *testing.T) {
 	var requestCalls atomic.Int32
 	var relayed map[string]any
 	var approvalOrigin string
@@ -481,9 +615,9 @@ func TestControlRequestAPIRejectsBrowserSessionScopeAndUnsafeContext(t *testing.
 				"markdown":    "Update AWS deployment permissions",
 				"approvalUrl": approvalOrigin + "/phase/agents/requests?request=request-1&action=setup",
 			})
-		case strings.HasSuffix(r.URL.Path, "/context/"):
+		case strings.HasSuffix(r.URL.Path, "/runtime/context/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "session-123", "markdown": "unsafe " + backendCredential,
+				"schemaVersion": 1, "markdown": "unsafe runtime-control-only",
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -495,7 +629,7 @@ func TestControlRequestAPIRejectsBrowserSessionScopeAndUnsafeContext(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, backendCredential), "runtime-control-only")
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "runtime-control-only")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,13 +654,13 @@ func TestControlRequestAPIRejectsBrowserSessionScopeAndUnsafeContext(t *testing.
 		t.Fatalf("browser mutation status=%d calls=%d", recorder.Code, requestCalls.Load())
 	}
 
-	request = httptest.NewRequest(http.MethodPost, phaseproxy.ControlURL+"/v1/requests", strings.NewReader(`{"sessionUid":"session-123","kind":"credential_update","connectionId":"connection-1","credentialId":"credential-1","credentialProvider":"aws","credentialName":"AWS production","markdown":"update deployment permissions"}`))
+	request = httptest.NewRequest(http.MethodPost, phaseproxy.ControlURL+"/v1/requests", strings.NewReader(`{"workflowId":"workflow-other","kind":"credential_update","connectionId":"connection-1","credentialId":"credential-1","credentialProvider":"aws","credentialName":"AWS production","markdown":"update deployment permissions"}`))
 	request.Header.Set("Content-Type", "application/json")
 	setProxyCapability(request, "runtime-control-only")
 	recorder = httptest.NewRecorder()
 	proxyHandler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusBadRequest || requestCalls.Load() != 0 {
-		t.Fatalf("client session scope status=%d calls=%d", recorder.Code, requestCalls.Load())
+		t.Fatalf("client Workflow scope status=%d calls=%d", recorder.Code, requestCalls.Load())
 	}
 
 	request = httptest.NewRequest(http.MethodPost, phaseproxy.ControlURL+"/v1/requests", strings.NewReader(`{"kind":"credential_update","connectionId":"connection-1","credentialId":"credential-1","credentialProvider":"aws","credentialName":"AWS production","markdown":"update deployment permissions","dedupKey":"deploy-1"}`))
@@ -544,8 +678,10 @@ func TestControlRequestAPIRejectsBrowserSessionScopeAndUnsafeContext(t *testing.
 		!strings.Contains(recorder.Body.String(), `\u0026action=setup`) {
 		t.Fatalf("request response contract was not relayed faithfully: %s", recorder.Body.String())
 	}
-	if _, exists := relayed["sessionUid"]; exists {
-		t.Fatalf("proxy relayed forbidden sessionUid: %v", relayed)
+	// The Workflow a request is for is the proxy's own, and nothing of the
+	// proxy's run goes with a request.
+	if relayed["workflowId"] != "workflow-test" || relayed["run"] != nil || relayed["client"] != nil {
+		t.Fatalf("the relayed request names the wrong Workflow or carries the run: %v", relayed)
 	}
 	for _, removed := range []string{"requested", "applyOnApprove", "serviceType"} {
 		if _, exists := relayed[removed]; exists {
@@ -579,7 +715,8 @@ func TestControlRequestAPIRejectsBrowserSessionScopeAndUnsafeContext(t *testing.
 	for _, body := range []string{
 		`{"kind":"setup","connectionId":"connection-1","credentialProvider":"github","credentialName":"GitHub","serviceType":"github","markdown":"need a key"}`,
 		`{"kind":"setup","credentialProvider":"github/oauth","credentialName":"GitHub","serviceType":"github","markdown":"need a key"}`,
-		`{"kind":"setup","credentialProvider":"github","credentialName":"GitHub","serviceType":"github","markdown":"need a key","sessionUid":"session-123"}`,
+		`{"kind":"setup","credentialProvider":"github","credentialName":"GitHub","serviceType":"github","markdown":"need a key","workflowId":"workflow-other"}`,
+		`{"kind":"setup","credentialProvider":"github","credentialName":"GitHub","serviceType":"github","markdown":"need a key","run":"run-of-another-start"}`,
 		`{"kind":"setup","credentialProvider":"github","credentialName":"GitHub","serviceType":"github/enterprise","markdown":"need a key"}`,
 		`{"kind":"setup ","credentialProvider":"github","credentialName":"GitHub","serviceType":"github","markdown":"need a key"}`,
 		`{"kind":"setup","credentialProvider":" github","credentialName":"GitHub","serviceType":"github","markdown":"need a key"}`,
@@ -604,23 +741,22 @@ func TestControlRequestAPIRejectsBrowserSessionScopeAndUnsafeContext(t *testing.
 	setProxyCapability(request, "runtime-control-only")
 	recorder = httptest.NewRecorder()
 	proxyHandler.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusBadGateway || strings.Contains(recorder.Body.String(), backendCredential) {
+	if recorder.Code != http.StatusBadGateway || strings.Contains(recorder.Body.String(), "runtime-control-only") {
 		t.Fatalf("unsafe context status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 }
 
-func emptyProxySession(t *testing.T, client *agentapi.Client, credential string) *airuntime.ProxySession {
+func emptyProxySession(t *testing.T, client *agentapi.Client) *airuntime.ProxySession {
 	t.Helper()
 	session := decodeTestSession(t, map[string]any{
-		"schemaVersion": 1, "sessionUid": "session-123", "sessionCredential": credential,
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{},
 	})
 	ca, _, _, err := phaseproxy.GenerateCA(time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &airuntime.ProxySession{Config: session, Client: client, CA: ca}
+	return &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
 }
 
 // assertTunnelAnswersExpectContinue behaves like the AWS CLI: it sends the

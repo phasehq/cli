@@ -16,8 +16,8 @@ import (
 
 // A member pasted a token into a custom Connection's name. The value is
 // withheld, and so is the name: status, the Connection reads and discovery
-// show the Connection without it, and discovery, which the Console still
-// answers with the name as written, does not read as a changed session.
+// show the Connection without it. The Console goes on sending the name as
+// written, on every refresh, and it is withheld from each.
 func TestAConnectionNameThatHoldsItsValueIsShownNowhere(t *testing.T) {
 	const token = "tok_ABCDEFGHIJKLMNOPQRSTUV123456"
 	named := func() map[string]any {
@@ -27,13 +27,8 @@ func TestAConnectionNameThatHoldsItsValueIsShownNowhere(t *testing.T) {
 	}
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		switch {
-		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/sessions/"):
-			_ = json.NewEncoder(w).Encode(customSessionPayload("backend-named", 1, named(), packagedPostgresPayload()))
-		case strings.HasSuffix(request.URL.Path, "/sessions/session-custom/discover/"):
-			discovered, packaged := named(), packagedPostgresPayload()
-			delete(discovered, "secretMaterial")
-			delete(packaged, "secretMaterial")
-			_ = json.NewEncoder(w).Encode(customSessionPayload("", 1, discovered, packaged))
+		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/runtime/config/"):
+			_ = json.NewEncoder(w).Encode(customConfigPayload(1, named(), packagedPostgresPayload()))
 		default:
 			http.NotFound(w, request)
 		}
@@ -43,7 +38,7 @@ func TestAConnectionNameThatHoldsItsValueIsShownNowhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := client.OpenSession(context.Background(), agentapi.OpenSessionRequest{WorkflowID: "workflow-1", IdempotencyKey: "proxy-start-named"})
+	session, err := client.FetchConfig(context.Background(), testEnvelope())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,11 +46,12 @@ func TestAConnectionNameThatHoldsItsValueIsShownNowhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Config: session, Client: client, CA: ca}, "runtime-named")
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, "runtime-named")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer state.destroy()
+	state.decoys = newDecoyHistory()
 	proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
 	for _, path := range []string{"/v1/status", "/v1/connections", "/v1/connections/connection-example", "/v1/discover"} {
 		answer := controlGet(t, proxy, "runtime-named", path)

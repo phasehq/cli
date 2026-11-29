@@ -26,7 +26,7 @@ import (
 var aiEnableCmd = &cobra.Command{
 	Use:   "enable",
 	Short: "🪄  Enable the local Phase AI credential proxy",
-	Long:  "Enable proxy-mediated Agent workflows. Agent processes receive binding-specific decoys and a process-local proxy capability, never live credential material or backend session credentials.",
+	Long:  "Enable proxy-mediated Agent workflows. Agent processes receive binding-specific decoys and a process-local proxy capability, never live credential material.",
 	RunE:  runAIEnable,
 }
 

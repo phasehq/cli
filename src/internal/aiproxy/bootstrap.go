@@ -22,8 +22,8 @@ const (
 
 	// ManifestRefreshRequiredCode is returned only when the authenticated
 	// manifest detects that its process-visible environment has changed. Hook
-	// wrappers may retry this one response after the managed daemon has opened
-	// a successor backend session.
+	// wrappers may retry this one response after the managed daemon has started
+	// its proxy again.
 	ManifestRefreshRequiredCode = "agent_manifest_refresh_required"
 )
 
@@ -51,33 +51,30 @@ func (h *manifestHandler) ServeManifestHTTP(w http.ResponseWriter, req *http.Req
 	h.serveManifest(w, req)
 }
 
-// serveManifest answers with the session's setup. A manifest that was served
-// leaves no event: it is Phase's own plumbing, asked for before every wrapped
-// command, and says nothing of what the Agent did. One that was refused does.
+// serveManifest answers with the proxy's setup, from the config it holds once
+// it has fetched it again. A manifest that was served leaves no event: it is
+// Phase's own plumbing, asked for before every wrapped command, and says
+// nothing of what the Agent did. One that was refused does.
 func (h *manifestHandler) serveManifest(w http.ResponseWriter, req *http.Request) {
-	discover, err := h.state.client.Discover(req.Context(), h.state.sessionUID, h.state.currentBackendCredential())
-	if err != nil {
-		h.writeManifestFailure(w, req, http.StatusBadGateway, "agent_manifest_discover_failed", "backend_discover_failed")
-		return
-	}
-	if discover.SchemaVersion != agentapi.SchemaVersion || discover.SessionUID != h.state.sessionUID {
-		h.writeManifestFailure(w, req, http.StatusBadGateway, "invalid_agent_manifest_discover", "backend_discover_invalid")
-		return
-	}
-	forbidden := h.state.manifestForbiddenSecrets()
-	backendCredential := h.state.currentBackendCredential().Reveal()
-	// Redact and reject proxy-only material before classifying a process-visible
-	// mismatch as retryable. A malformed backend response must never be able to
-	// turn secret leakage into an apparently routine lifecycle refresh.
-	if err := sanitizeManifestDiscover(discover, backendCredential, forbidden); err != nil {
-		h.writeManifestFailure(w, req, http.StatusBadGateway, "unsafe_agent_manifest_response", "manifest_redaction_failed")
-		return
-	}
-	if err := h.state.applyTrustedDiscoverAuthorization(discover); errors.Is(err, errDiscoverProcessEnvironmentMismatch) {
+	if _, err := h.state.refreshConfig(req.Context()); errors.Is(err, airuntime.ErrSessionReprovisionRequired) {
 		h.writeManifestRefreshRequired(w, req)
 		return
 	} else if err != nil {
-		h.writeManifestFailure(w, req, http.StatusBadGateway, "invalid_agent_manifest_discover", "backend_discover_invalid")
+		h.writeManifestFailure(w, req, http.StatusBadGateway, "agent_manifest_refresh_failed", "config_refresh_failed")
+		// Only what is final ends the proxy here: its health on a transient
+		// failure is the periodic refresh's to decide.
+		h.state.settleRefresh(err)
+		return
+	}
+	discover, err := h.state.discover()
+	if err != nil {
+		h.writeManifestFailure(w, req, http.StatusBadGateway, "invalid_agent_manifest_discover", "discover_invalid")
+		return
+	}
+	// Reject proxy-only material before classifying a process-visible mismatch
+	// as retryable: a leak must never read as a routine lifecycle refresh.
+	if err := sanitizeManifestDiscover(discover, h.state.manifestForbiddenSecrets()); err != nil {
+		h.writeManifestFailure(w, req, http.StatusBadGateway, "unsafe_agent_manifest_response", "manifest_redaction_failed")
 		return
 	}
 	providerEnvironment, err := manifestProcessEnvironment(discover)
@@ -95,7 +92,7 @@ func (h *manifestHandler) serveManifest(w http.ResponseWriter, req *http.Request
 		return
 	}
 	response := remoteapi.ManifestResponse{
-		SchemaVersion: agentapi.SchemaVersion, SessionUID: h.state.sessionUID,
+		SchemaVersion:    agentapi.SchemaVersion,
 		ConfigGeneration: discover.ConfigGeneration, Proxy: h.proxy, Postgres: h.postgres,
 		CACertificatePEM:   string(caPEM),
 		Links:              publicControlLinks(),
@@ -103,7 +100,7 @@ func (h *manifestHandler) serveManifest(w http.ResponseWriter, req *http.Request
 		Discover:           *discover,
 	}
 	payload, err := json.Marshal(response)
-	if err != nil || manifestPayloadContains(payload, append(h.state.manifestPayloadForbiddenSecrets(), backendCredential)) {
+	if err != nil || manifestPayloadContains(payload, h.state.manifestPayloadForbiddenSecrets()) {
 		h.writeManifestFailure(w, req, http.StatusBadGateway, "unsafe_agent_manifest_response", "manifest_redaction_failed")
 		return
 	}
@@ -114,8 +111,8 @@ func (h *manifestHandler) serveManifest(w http.ResponseWriter, req *http.Request
 }
 
 // withRetiredEnvironment puts back the variables that custom Connections
-// removed from the running session had exported, so their removal alone does
-// not read as drift. Every other difference from the environment the session
+// removed from the running proxy had exported, so their removal alone does
+// not read as drift. Every other difference from the environment the proxy
 // started with still recycles it.
 func (h *manifestHandler) withRetiredEnvironment(plan phaseproxy.ProcessEnvironmentPlan) phaseproxy.ProcessEnvironmentPlan {
 	restored, copied := plan, false
@@ -143,7 +140,7 @@ func cloneProcessEnvironmentPlan(plan phaseproxy.ProcessEnvironmentPlan) phasepr
 }
 
 func manifestProcessEnvironment(discover *agentapi.DiscoverResponse) (phaseproxy.ProcessEnvironmentPlan, error) {
-	config := &agentapi.OpenSessionResponse{SessionConfig: agentapi.SessionConfig{ConfigEnv: discover.ConfigEnv}}
+	config := &agentapi.RuntimeConfig{ConfigEnv: discover.ConfigEnv}
 	for _, c := range discover.Connections {
 		encoded, err := json.Marshal(c.AgentEnv)
 		if err != nil {
@@ -172,7 +169,7 @@ func (h *manifestHandler) writeManifestFailure(w http.ResponseWriter, req *http.
 // writeManifestRefreshRequired deliberately writes the complete retryable
 // response before signaling the engine supervisor. The draining handler keeps
 // this request alive while the old engine shuts down, so callers can classify
-// the response and wait for the successor session instead of seeing a generic
+// the response and wait for the proxy's next start instead of seeing a generic
 // authentication failure.
 func (h *manifestHandler) writeManifestRefreshRequired(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -191,23 +188,15 @@ func (h *manifestHandler) writeManifestRefreshRequired(w http.ResponseWriter, re
 	h.state.fail(fmt.Errorf("%w: the Agent manifest detected a changed process environment", airuntime.ErrSessionReprovisionRequired))
 }
 
-func sanitizeManifestDiscover(discover *agentapi.DiscoverResponse, backendCredential string, forbidden []string) error {
+// sanitizeManifestDiscover refuses a discover answer that holds anything the
+// Agent must not read. The answer is built without live values; this is the
+// check that it stayed so.
+func sanitizeManifestDiscover(discover *agentapi.DiscoverResponse, forbidden []string) error {
 	if discover == nil {
 		return errors.New("missing discover response")
 	}
-	for connectionIndex := range discover.Connections {
-		environment := discover.Connections[connectionIndex].AgentEnv
-		for key, value := range environment {
-			if containsAny(value, forbidden) {
-				return errors.New("discover response contains proxy-only material")
-			}
-			if backendCredential != "" && strings.Contains(value, backendCredential) {
-				delete(environment, key)
-			}
-		}
-	}
 	payload, err := json.Marshal(discover)
-	if err != nil || manifestPayloadContains(payload, append(forbidden, backendCredential)) {
+	if err != nil || manifestPayloadContains(payload, forbidden) {
 		return errors.New("discover response contains proxy-only material")
 	}
 	return nil
@@ -215,7 +204,7 @@ func sanitizeManifestDiscover(discover *agentapi.DiscoverResponse, backendCreden
 
 func manifestPayloadContains(payload []byte, forbidden []string) bool {
 	lowered := bytes.ToLower(payload)
-	for _, proxyOnlyMember := range []string{"secretmaterial", "sessioncredential", "sealedmaterial", "wrappedkey"} {
+	for _, proxyOnlyMember := range []string{"secretmaterial", "sealedmaterial", "wrappedkey"} {
 		if bytes.Contains(lowered, []byte(proxyOnlyMember)) {
 			return true
 		}

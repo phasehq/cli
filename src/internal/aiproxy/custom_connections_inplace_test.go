@@ -32,7 +32,7 @@ func exportlessConnectionPayload(id, host, live string) map[string]any {
 
 func bindingFor(t *testing.T, payload map[string]any) *binding {
 	t.Helper()
-	session := decodeTestSession(t, customSessionPayload("backend", 1, payload))
+	session := decodeTestSession(t, customConfigPayload(1, payload))
 	bindings, err := parseBindings(session.Connections)
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestConfigChangeClassification(t *testing.T) {
 
 func environmentCompiler(t *testing.T, base []string, connections ...map[string]any) (*connectionEnvironmentCompiler, phaseproxy.ProcessEnvironmentPlan) {
 	t.Helper()
-	session := decodeTestSession(t, customSessionPayload("backend-environment", 1, connections...))
+	session := decodeTestSession(t, customConfigPayload(1, connections...))
 	proxySession := &airuntime.ProxySession{
 		Config: session, CAPaths: phaseproxy.CAPaths{Certificate: "/stable/phase-ca.pem", Bundle: "/stable/phase-ca-bundle.pem"},
 	}
@@ -189,8 +189,8 @@ func TestEnvironmentCheckDecidesWhetherAReshapeStaysInPlace(t *testing.T) {
 		payload["environmentBindings"] = []any{map[string]any{"name": environmentName, "action": "set", "source": "decoy", "sourceField": "token", "sensitive": true, "systemManaged": false}}
 		return payload
 	}
-	configOf := func(connections ...map[string]any) *agentapi.SessionConfig {
-		return &decodeTestSession(t, customSessionPayload("", 2, connections...)).SessionConfig
+	configOf := func(connections ...map[string]any) *agentapi.RuntimeConfig {
+		return decodeTestSession(t, customConfigPayload(2, connections...))
 	}
 	first := func(mutate func(map[string]any)) map[string]any {
 		payload := customConnectionPayload(customDecoyToken, customLiveToken)
@@ -216,7 +216,7 @@ func TestEnvironmentCheckDecidesWhetherAReshapeStaysInPlace(t *testing.T) {
 	}
 	holds := compiler.holdsFor(baseline, "")
 	for name, test := range map[string]struct {
-		config *agentapi.SessionConfig
+		config *agentapi.RuntimeConfig
 		want   bool
 	}{
 		"nothing changed":                         {configOf(first(nil), second("SECOND_API_KEY")), true},
@@ -253,12 +253,12 @@ func TestEnvironmentCheckDecidesWhetherAReshapeStaysInPlace(t *testing.T) {
 
 	// replaceConfig asks only when custom Connections were reshaped, and
 	// recycles when the answer is no.
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-check", 1, first(nil)), "runtime-check")
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1, first(nil)), "runtime-check")
 	defer state.destroy()
 	state.decoys = newDecoyHistory()
 	var asked atomic.Int32
 	answer := true
-	state.setEnvironmentCheck(func(*agentapi.SessionConfig) bool {
+	state.setEnvironmentCheck(func(*agentapi.RuntimeConfig) bool {
 		asked.Add(1)
 		return answer
 	})
@@ -295,14 +295,11 @@ func TestSealedHostChangeInPlaceStillNeedsTheSecretAgain(t *testing.T) {
 		return payload
 	}
 	var config atomic.Pointer[map[string]any]
-	opened := customSessionPayload("backend-sealed-reshape", 1, sealedConnection(oldHost, oldHost, customLiveToken))
-	opened["agentKey"] = map[string]any{"wrappedKeyShare": agent.wrappedKeyShare}
+	started := customConfigPayload(1, sealedConnection(oldHost, oldHost, customLiveToken))
+	started["agentKey"] = map[string]any{"wrappedKeyShare": agent.wrappedKeyShare}
+	config.Store(&started)
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/sessions/") {
-			_ = json.NewEncoder(w).Encode(opened)
-			return
-		}
-		if strings.HasSuffix(request.URL.Path, "/config/") {
+		if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/runtime/config/") {
 			_ = json.NewEncoder(w).Encode(*config.Load())
 			return
 		}
@@ -313,7 +310,7 @@ func TestSealedHostChangeInPlaceStillNeedsTheSecretAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := client.OpenSession(context.Background(), agentapi.OpenSessionRequest{IdempotencyKey: "proxy-start-reshape"})
+	session, err := client.FetchConfig(context.Background(), testEnvelope())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +318,7 @@ func TestSealedHostChangeInPlaceStillNeedsTheSecretAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Config: session, Client: client, CA: ca}, "runtime-sealed-reshape")
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, "runtime-sealed-reshape")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +335,7 @@ func TestSealedHostChangeInPlaceStillNeedsTheSecretAgain(t *testing.T) {
 	}
 
 	// The host moves but the value is still the one sealed for the old host.
-	moved := customSessionPayload("", 2, sealedConnection(newHost, oldHost, customLiveToken))
+	moved := customConfigPayload(2, sealedConnection(newHost, oldHost, customLiveToken))
 	config.Store(&moved)
 	if _, err := state.refreshConfig(context.Background()); err != nil {
 		t.Fatalf("the host change was not applied in place: %v", err)
@@ -354,7 +351,7 @@ func TestSealedHostChangeInPlaceStillNeedsTheSecretAgain(t *testing.T) {
 	}
 
 	// A member enters the secret again for the new host.
-	resealed := customSessionPayload("", 3, sealedConnection(newHost, newHost, "sk-live-entered-for-the-new-host-01"))
+	resealed := customConfigPayload(3, sealedConnection(newHost, newHost, "sk-live-entered-for-the-new-host-01"))
 	config.Store(&resealed)
 	if _, err := state.refreshConfig(context.Background()); err != nil {
 		t.Fatal(err)
@@ -371,16 +368,10 @@ func TestSealedHostChangeInPlaceStillNeedsTheSecretAgain(t *testing.T) {
 }
 
 // A removed custom Connection leaves its variable behind in processes that
-// already run. The manifest accepts exactly that difference from the
-// environment the session started with, and still recycles on any other.
+// already run. The manifest, which fetches the config again before it
+// answers, applies the removal in place and accepts exactly that difference
+// from the environment the proxy started with. It still recycles on any other.
 func TestManifestToleratesOnlyVariablesOfRemovedCustomConnections(t *testing.T) {
-	discoverOf := func(generation int, connections ...map[string]any) map[string]any {
-		discover := customSessionPayload("", generation, connections...)
-		for _, connection := range connections {
-			delete(connection, "secretMaterial")
-		}
-		return discover
-	}
 	other := func() map[string]any {
 		payload := customConnectionPayload("sk-phx-decoy-other-0123456789abcde", "sk-live-other-0123456789abcdefgh")
 		payload["grantId"], payload["connectionId"], payload["credentialId"] = "grant-other", "connection-other", "connection-other"
@@ -389,25 +380,14 @@ func TestManifestToleratesOnlyVariablesOfRemovedCustomConnections(t *testing.T) 
 		payload["environmentBindings"] = []any{map[string]any{"name": "OTHER_API_KEY", "action": "set", "source": "decoy", "sourceField": "token", "sensitive": true, "systemManaged": false}}
 		return payload
 	}
-	var discover atomic.Pointer[map[string]any]
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if strings.HasSuffix(request.URL.Path, "/discover/") {
-			_ = json.NewEncoder(w).Encode(*discover.Load())
-			return
-		}
-		http.NotFound(w, request)
-	}))
-	defer console.Close()
-	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := decodeTestSession(t, customSessionPayload("backend-manifest", 1, customConnectionPayload(customDecoyToken, customLiveToken), other()))
+	var config atomic.Pointer[map[string]any]
+	client, fetches := configConsole(t, func(http.ResponseWriter) any { return *config.Load() })
+	session := decodeTestSession(t, customConfigPayload(1, customConnectionPayload(customDecoyToken, customLiveToken), other()))
 	ca, _, _, err := phaseproxy.GenerateCA(time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxySession := &airuntime.ProxySession{Config: session, Client: client, CA: ca}
+	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
 	state, err := newRuntimeStateWithCapability(proxySession, "runtime-manifest")
 	if err != nil {
 		t.Fatal(err)
@@ -432,26 +412,29 @@ func TestManifestToleratesOnlyVariablesOfRemovedCustomConnections(t *testing.T) 
 		return recorder
 	}
 
-	before := discoverOf(1, customConnectionPayload(customDecoyToken, customLiveToken), other())
-	discover.Store(&before)
-	if response := serve(); response.Code != http.StatusOK {
-		t.Fatalf("manifest before the removal: %d %s", response.Code, response.Body.String())
+	before := customConfigPayload(1, customConnectionPayload(customDecoyToken, customLiveToken), other())
+	config.Store(&before)
+	if response := serve(); response.Code != http.StatusOK || fetches.Load() != 1 {
+		t.Fatalf("manifest before the removal: %d %s (config fetches %d)", response.Code, response.Body.String(), fetches.Load())
 	}
 
-	removed := decodeTestSession(t, customSessionPayload("", 2, other()))
-	if err := state.replaceConfig(&removed.SessionConfig); err != nil {
-		t.Fatalf("the removal was not applied in place: %v", err)
-	}
-	after := discoverOf(2, other())
-	discover.Store(&after)
+	// The Connection is removed in the Console; the next manifest read is the
+	// refresh that finds out.
+	after := customConfigPayload(2, other())
+	config.Store(&after)
 	response := serve()
 	var served remoteapi.ManifestResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &served); err != nil {
 		t.Fatal(err)
 	}
 	if response.Code != http.StatusOK || len(served.Discover.Connections) != 1 || served.Discover.Connections[0].ConnectionID != "connection-other" ||
-		served.ProcessEnvironment.Set["OTHER_API_KEY"] == "" {
+		served.ProcessEnvironment.Set["OTHER_API_KEY"] == "" || served.ConfigGeneration != 2 || state.hasBindingTarget("grant-example", "connection-example", "connection-example") {
 		t.Fatalf("manifest after the removal: %d %s", response.Code, response.Body.String())
+	}
+	for _, withheld := range []string{customLiveToken, "sk-live-other-0123456789abcdefgh", "secretMaterial"} {
+		if strings.Contains(response.Body.String(), withheld) {
+			t.Fatalf("the manifest shows %q: %s", withheld, response.Body.String())
+		}
 	}
 	select {
 	case fatal := <-state.fatal:
@@ -470,7 +453,7 @@ func TestManifestToleratesOnlyVariablesOfRemovedCustomConnections(t *testing.T) 
 // A raw tunnel opened while its target was unbound is closed once a
 // Connection binds that target, so the client's next request is intercepted.
 func TestRawTunnelClosesOnceItsTargetIsBound(t *testing.T) {
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-tunnel", 1,
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-tunnel")
 	defer state.destroy()
 	state.decoys = newDecoyHistory()
@@ -500,8 +483,8 @@ func TestRawTunnelClosesOnceItsTargetIsBound(t *testing.T) {
 	defer unrelatedUpstream.Close()
 
 	// A refresh that changes nothing about these hosts leaves both open.
-	same := decodeTestSession(t, customSessionPayload("", 2, customConnectionPayload(customDecoyToken, customLiveToken)))
-	if err := state.replaceConfig(&same.SessionConfig); err != nil {
+	same := decodeTestSession(t, customConfigPayload(2, customConnectionPayload(customDecoyToken, customLiveToken)))
+	if err := state.replaceConfig(same); err != nil {
 		t.Fatal(err)
 	}
 	if closed(becomingBound, 100*time.Millisecond) || closed(unrelated, 100*time.Millisecond) {
@@ -514,8 +497,8 @@ func TestRawTunnelClosesOnceItsTargetIsBound(t *testing.T) {
 		map[string]any{"match": "exact", "value": "api.example.test", "port": 443, "path": "/v1/*"},
 		map[string]any{"match": "exact", "value": "eu.example.test", "port": 443},
 	}
-	bound := decodeTestSession(t, customSessionPayload("", 3, reshaped))
-	if err := state.replaceConfig(&bound.SessionConfig); err != nil {
+	bound := decodeTestSession(t, customConfigPayload(3, reshaped))
+	if err := state.replaceConfig(bound); err != nil {
 		t.Fatal(err)
 	}
 	if !closed(becomingBound, time.Second) || !closed(becomingBoundUpstream, time.Second) {
@@ -531,12 +514,11 @@ func TestRawTunnelClosesOnceItsTargetIsBound(t *testing.T) {
 // withheld; the refresh that brought it is applied and the session runs on.
 func TestExposedCustomValueIsWithheldOnRefreshWithoutEndingTheSession(t *testing.T) {
 	var config atomic.Pointer[map[string]any]
+	started := customConfigPayload(1, customConnectionPayload(customDecoyToken, customLiveToken), packagedPostgresPayload())
+	config.Store(&started)
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		switch {
-		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/sessions/"):
-			_ = json.NewEncoder(w).Encode(customSessionPayload("backend-exposed", 1,
-				customConnectionPayload(customDecoyToken, customLiveToken), packagedPostgresPayload()))
-		case strings.HasSuffix(request.URL.Path, "/config/"):
+		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/runtime/config/"):
 			_ = json.NewEncoder(w).Encode(*config.Load())
 		default:
 			http.NotFound(w, request)
@@ -547,7 +529,7 @@ func TestExposedCustomValueIsWithheldOnRefreshWithoutEndingTheSession(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := client.OpenSession(context.Background(), agentapi.OpenSessionRequest{WorkflowID: "workflow-1", IdempotencyKey: "proxy-start-exposed"})
+	session, err := client.FetchConfig(context.Background(), testEnvelope())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +537,7 @@ func TestExposedCustomValueIsWithheldOnRefreshWithoutEndingTheSession(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Config: session, Client: client, CA: ca}, "runtime-exposed")
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, "runtime-exposed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,7 +556,7 @@ func TestExposedCustomValueIsWithheldOnRefreshWithoutEndingTheSession(t *testing
 	// A member replaces the value with one that is part of the decoy the
 	// Agent already holds for this Connection.
 	const overlapping = "phx-decoy-0123456789"
-	insideDecoy := customSessionPayload("", 2, customConnectionPayload(customDecoyToken, overlapping), packagedPostgresPayload())
+	insideDecoy := customConfigPayload(2, customConnectionPayload(customDecoyToken, overlapping), packagedPostgresPayload())
 	config.Store(&insideDecoy)
 	if _, err := state.refreshConfig(context.Background()); err != nil {
 		t.Fatalf("a refresh carrying an exposed custom value ended the session: %v", err)
@@ -595,7 +577,7 @@ func TestExposedCustomValueIsWithheldOnRefreshWithoutEndingTheSession(t *testing
 	}
 
 	// A safe value on the next refresh brings the Connection back.
-	safe := customSessionPayload("", 3, customConnectionPayload(customDecoyToken, "sk-live-entered-again-0123456789"), packagedPostgresPayload())
+	safe := customConfigPayload(3, customConnectionPayload(customDecoyToken, "sk-live-entered-again-0123456789"), packagedPostgresPayload())
 	config.Store(&safe)
 	if _, err := state.refreshConfig(context.Background()); err != nil {
 		t.Fatal(err)
@@ -608,7 +590,7 @@ func TestExposedCustomValueIsWithheldOnRefreshWithoutEndingTheSession(t *testing
 	leakingPostgres := packagedPostgresPayload()
 	leakingPostgres["agentEnv"] = map[string]string{"PGAPPNAME": "app-pg-live-0123456789"}
 	leakingPostgres["environmentBindings"] = []any{}
-	leaking := customSessionPayload("", 4, customConnectionPayload(customDecoyToken, "sk-live-entered-again-0123456789"), leakingPostgres)
+	leaking := customConfigPayload(4, customConnectionPayload(customDecoyToken, "sk-live-entered-again-0123456789"), leakingPostgres)
 	config.Store(&leaking)
 	if _, err := state.refreshConfig(context.Background()); !errors.Is(err, errRefreshedConfigRejected) ||
 		!errors.Is(err, agentapi.ErrUnsafeAgentVisibleEnvironment) {
@@ -627,7 +609,7 @@ func TestHTTPConnectionRefusesPlainHTTPUnlessAllowed(t *testing.T) {
 	}
 	run := func(t *testing.T, allow bool, target string, presentDecoy bool) (processedResponse, *recordingUpstream) {
 		t.Helper()
-		state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-plain", 1, anyPort(allow)), "runtime-plain")
+		state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1, anyPort(allow)), "runtime-plain")
 		t.Cleanup(state.destroy)
 		upstream := &recordingUpstream{}
 		request, _ := http.NewRequest(http.MethodGet, target, nil)
@@ -657,7 +639,7 @@ func TestHTTPConnectionRefusesPlainHTTPUnlessAllowed(t *testing.T) {
 	// A packaged header service is held to the same rule: HTTPS only unless
 	// the Connection allows plain HTTP.
 	for _, allow := range []bool{false, true} {
-		session := headerInjectionSession(t, "backend-packaged-plain", "packaged-decoy")
+		session := headerInjectionSession(t, "packaged-decoy")
 		session.Config.Connections[0].Hosts[0].Port = 0
 		session.Config.Connections[0].AllowPlainHTTP = allow
 		state, err := newRuntimeStateWithCapability(session, "runtime-packaged-plain")
@@ -678,33 +660,26 @@ func TestHTTPConnectionRefusesPlainHTTPUnlessAllowed(t *testing.T) {
 	}
 }
 
-func TestDiscoverMustAgreeOnPlainHTTP(t *testing.T) {
-	runtime := customConnectionPayload(customDecoyToken, customLiveToken)
-	runtime["allowPlainHttp"] = true
-	serve := func(t *testing.T, discoverAllows bool) *httptest.ResponseRecorder {
+// Discover shows whether a Connection may be used over plain HTTP exactly as
+// the proxy holds it, since that is what the proxy enforces.
+func TestDiscoverShowsPlainHTTPAsTheProxyHoldsIt(t *testing.T) {
+	serve := func(t *testing.T, allows bool) *httptest.ResponseRecorder {
 		t.Helper()
 		connection := customConnectionPayload(customDecoyToken, customLiveToken)
-		delete(connection, "secretMaterial")
-		if discoverAllows {
+		if allows {
 			connection["allowPlainHttp"] = true
 		}
-		console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_ = json.NewEncoder(w).Encode(customSessionPayload("", 1, connection))
-		}))
-		defer console.Close()
-		client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
-		if err != nil {
-			t.Fatal(err)
-		}
-		state := controlRuntimeState(t, client, customSessionPayload("backend-discover-plain", 1, runtime), "runtime-discover-plain")
-		defer state.destroy()
+		client, _ := configConsole(t, func(http.ResponseWriter) any { return customConfigPayload(1, connection) })
+		state := controlRuntimeState(t, client, customConfigPayload(1, connection), "runtime-discover-plain")
+		t.Cleanup(state.destroy)
+		state.decoys = newDecoyHistory()
 		return controlGet(t, &httpProxy{state: state, control: &controlHandler{state: state}}, "runtime-discover-plain", "/v1/discover")
 	}
-	if matching := serve(t, true); matching.Code != http.StatusOK || !strings.Contains(matching.Body.String(), `"allowPlainHttp":true`) {
-		t.Fatalf("status=%d body=%s", matching.Code, matching.Body.String())
+	if allowing := serve(t, true); allowing.Code != http.StatusOK || !strings.Contains(allowing.Body.String(), `"allowPlainHttp":true`) {
+		t.Fatalf("status=%d body=%s", allowing.Code, allowing.Body.String())
 	}
-	if differing := serve(t, false); differing.Code != http.StatusBadGateway || !strings.Contains(differing.Body.String(), "unsafe_agent_discover_response") {
-		t.Fatalf("a discover response that disagrees on plain HTTP was relayed: %d %s", differing.Code, differing.Body.String())
+	if refusing := serve(t, false); refusing.Code != http.StatusOK || strings.Contains(refusing.Body.String(), "allowPlainHttp") {
+		t.Fatalf("status=%d body=%s", refusing.Code, refusing.Body.String())
 	}
 }
 
@@ -756,11 +731,11 @@ func TestApprovedCreateIsServedInPlaceOnlyWhenItExportsNothing(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			console := newRequestConsole(t)
 			console.respond = approvedCreate
-			console.config = func() map[string]any { return customSessionPayload("", 2, existing(), test.added()) }
+			console.config = func() map[string]any { return customConfigPayload(2, existing(), test.added()) }
 			state, proxy := console.state(t, "runtime-create")
 			state.decoys = newDecoyHistory()
 			if test.refuse {
-				state.setEnvironmentCheck(func(*agentapi.SessionConfig) bool { return false })
+				state.setEnvironmentCheck(func(*agentapi.RuntimeConfig) bool { return false })
 			}
 			recorder := postControlRequest(proxy, "runtime-create", `{"kind":"setup","action":`+createAuditAction+`}`)
 			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"runtimeAction":"`+test.wantAction+`"`) || console.configs.Load() != 1 {
@@ -820,7 +795,7 @@ func TestAmbiguousAdditionIsAppliedWholeAndRefusedPerRequest(t *testing.T) {
 			map[string]any{"match": "exact", "value": "api.example.test", "port": 443, "path": "/v1/reports/*"},
 			map[string]any{"match": "exact", "value": "api.example.test", "port": 443, "path": "/audit/*"},
 		}
-		return customSessionPayload("", 2, customConnectionPayload(customDecoyToken, customLiveToken), added)
+		return customConfigPayload(2, customConnectionPayload(customDecoyToken, customLiveToken), added)
 	}
 	state, proxy := console.state(t, "runtime-ambiguous")
 	state.decoys = newDecoyHistory()

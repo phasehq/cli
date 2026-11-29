@@ -457,7 +457,7 @@ func TestEngineRefusesASessionOfAnotherIdentity(t *testing.T) {
 		t.Fatalf("a named session after a nameless one: %v", err)
 	}
 	// A whole session is refused the same way, before anything is served.
-	session := headerInjectionSession(t, "a-live-credential-value-0001", "a-decoy-credential-value-0001")
+	session := headerInjectionSession(t, "a-decoy-credential-value-0001")
 	session.Identity = otherTenantA
 	if err := engine.Serve(context.Background(), session); !errors.Is(err, errLeakIdentityChanged) {
 		t.Fatalf("a session of another organisation was served: %v", err)

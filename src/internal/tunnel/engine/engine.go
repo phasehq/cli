@@ -52,7 +52,7 @@ var memoryAuthorityServes = memoryAuthorityServesOn(runtime.GOOS)
 
 func memoryAuthorityServesOn(system string) bool { return system == "linux" }
 
-// Runtime opens backend sessions. airuntime.Runtime is one.
+// Runtime starts the proxy with a config from the Console. airuntime.Runtime is one.
 type Runtime interface {
 	ServeManaged(context.Context, airuntime.Engine) error
 }
@@ -266,8 +266,9 @@ func Run(ctx context.Context, cfg Config) error {
 	return e.serve(ctx, &sessionEngine{inner: proxy, engine: e})
 }
 
-// serve keeps a backend session open, replacing it whenever it expires or changes,
-// and retrying with a growing wait when it can't be opened.
+// serve keeps the proxy running: it starts it again whenever what it handed out
+// changes, retries with a growing wait when it can't start, and stops for good
+// when the login is refused or the Console says its access is revoked.
 func (e *engine) serve(ctx context.Context, session *sessionEngine) error {
 	attempt := 0
 	for ctx.Err() == nil {
@@ -276,11 +277,11 @@ func (e *engine) serve(ctx context.Context, session *sessionEngine) error {
 			return nil
 		}
 		switch {
-		case errors.Is(err, airuntime.ErrSessionReprovisionRequired), errors.Is(err, airuntime.ErrSessionExpired):
-			e.cfg.Logf("the session changed; opening a new one")
+		case errors.Is(err, airuntime.ErrSessionReprovisionRequired):
+			e.cfg.Logf("the Connections changed; starting the proxy again")
 			attempt = 0
 			continue
-		case errors.Is(err, airuntime.ErrAuthenticationRequired), errors.Is(err, ErrNoKeystore):
+		case errors.Is(err, airuntime.ErrAuthenticationRequired), errors.Is(err, airuntime.ErrAccessRevoked), errors.Is(err, ErrNoKeystore):
 			e.setError(err)
 			return err
 		case err == nil:
@@ -290,7 +291,7 @@ func (e *engine) serve(ctx context.Context, session *sessionEngine) error {
 		e.setError(err)
 		delay := min(time.Second<<attempt, 30*time.Second)
 		attempt++
-		e.cfg.Logf("couldn't open a session: %v; retrying in %s", err, delay)
+		e.cfg.Logf("couldn't start the proxy: %v; retrying in %s", err, delay)
 		select {
 		case <-ctx.Done():
 			return nil

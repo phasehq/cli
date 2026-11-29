@@ -17,7 +17,6 @@ import (
 // what status holds, and counts the polls.
 func waitTestProxy(t *testing.T, status *atomic.Value, polls *atomic.Int32) (*httpProxy, func(target string) (int, string)) {
 	t.Helper()
-	const backendCredential = "backend-window-capability"
 	var approvalURL string
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/requests/request-1/") {
@@ -42,7 +41,7 @@ func waitTestProxy(t *testing.T, status *atomic.Value, polls *atomic.Int32) (*ht
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := controlRuntimeState(t, client, controlAccessSessionPayload(backendCredential, 1), "runtime-window-capability")
+	state := controlRuntimeState(t, client, controlAccessConfigPayload(1), "runtime-window-capability")
 	t.Cleanup(state.destroy)
 	proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
 	ask := func(target string) (int, string) {

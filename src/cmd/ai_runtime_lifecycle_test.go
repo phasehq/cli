@@ -122,7 +122,7 @@ func TestLastSessionRefreshReadsTheLatestRecycle(t *testing.T) {
 		t.Fatal("a recycle outside the window must not be reported")
 	}
 	write(
-		lifecycleRecord{Time: at(40), Event: "session_recycle", Reason: "hard_expiry"},
+		lifecycleRecord{Time: at(40), Event: "session_recycle", Reason: "environment_changed"},
 		lifecycleRecord{Time: at(39), Event: "session_ready", Reason: "recycled"},
 		lifecycleRecord{Time: at(10), Event: "daemon_stopped", Reason: "shutdown"},
 		lifecycleRecord{Time: at(5), Event: "daemon_started"},
@@ -131,13 +131,19 @@ func TestLastSessionRefreshReadsTheLatestRecycle(t *testing.T) {
 	if refreshed, _ := lastSessionRefresh(directory, now, refreshNoticeWindow); !refreshed.IsZero() {
 		t.Fatal("a recycle before a daemon restart must not be reported")
 	}
+	// A recycle whose reason the log does not hold is still reported, without
+	// a cause. Nothing is ever renewed on a schedule: a proxy has no expiry.
 	write(
-		lifecycleRecord{Time: at(40), Event: "session_recycle", Reason: "hard_expiry"},
 		lifecycleRecord{Time: at(39), Event: "session_ready", Reason: "recycled"},
 	)
 	refreshed, reason = lastSessionRefresh(directory, now, refreshNoticeWindow)
-	if refreshed.IsZero() || reason != "hard_expiry" || !strings.Contains(sessionRefreshNotice(refreshed, reason), "renewed at") {
-		t.Fatalf("expiry refresh = %v %q", refreshed, reason)
+	if notice := sessionRefreshNotice(refreshed, reason); refreshed.IsZero() || reason != "" || !strings.Contains(notice, "refreshed at") ||
+		strings.Contains(notice, "renew") || strings.Contains(notice, "expir") {
+		t.Fatalf("refresh without a recorded reason = %v %q %q", refreshed, reason, notice)
+	}
+	// A changed environment is the one reason the log records for a recycle.
+	if validLifecycleRecord("session_recycle", "renewal") || validLifecycleRecord("session_recycle", "") || !validLifecycleRecord("session_recycle", "environment_changed") {
+		t.Fatal("the lifecycle log records a recycle for another reason than a changed environment")
 	}
 	write(
 		lifecycleRecord{Time: at(40), Event: "session_recycle", Reason: "environment_changed"},

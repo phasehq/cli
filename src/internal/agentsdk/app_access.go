@@ -7,7 +7,7 @@ import (
 
 // PhaseAppServiceType is the service type of an app Connection: access to an
 // app's secrets through the Console's secrets API. The proxy has nothing to do
-// with it, so an app Connection never appears in a session's connections; it
+// with it, so an app Connection never appears in a config's connections; it
 // arrives in appConnections instead.
 const PhaseAppServiceType = "phase_app"
 

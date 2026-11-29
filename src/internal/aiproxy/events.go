@@ -35,12 +35,13 @@ const (
 // eventIdentifier mirrors Console's identifier rule for method and reason.
 var eventIdentifier = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
 
-var credentialShape = regexp.MustCompile(`(?i)(?:pss_(?:user|service|agent):v\d+:[^\s]+|psx_sess_[A-Za-z0-9_-]+|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|sk-(?:proj-|admin-)?[A-Za-z0-9_-]{16,})`)
+var credentialShape = regexp.MustCompile(`(?i)(?:pss_(?:user|service|agent):v\d+:[^\s]+|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|sk-(?:proj-|admin-)?[A-Za-z0-9_-]{16,})`)
 
 type eventBuffer struct {
 	state *runtimeState
 	// leak, when set, is the leak protection inventory: a value registered
-	// there is kept out of the request-derived fields like a session secret.
+	// there is kept out of the request-derived fields like a secret of the
+	// proxy's own.
 	leak     *leakGuard
 	interval time.Duration
 	input    chan agentapi.Event
@@ -176,7 +177,7 @@ func newEventBuffer(state *runtimeState, interval time.Duration, spoolDirectory 
 	if interval <= 0 {
 		interval = time.Second
 	}
-	spool, err := openEventSpool(spoolDirectory, state.sessionUID, spoolMaxBytes)
+	spool, err := openEventSpool(spoolDirectory, state.envelope.Run, spoolMaxBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -254,12 +255,12 @@ func (b *eventBuffer) Emit(event agentapi.Event) string {
 
 // safe is the last check before an event is kept. The request-derived fields
 // carry text the Agent supplied, so they are compared with every secret the
-// session holds. The other fields are written by the proxy from its own
+// proxy holds. The other fields are written by the proxy from its own
 // constants and the Console's identifiers; they are compared with what the
-// Console and the proxy issued (session credentials, decoys) and not with
+// Console and the proxy issued (the proxy's password, decoys) and not with
 // live Connection values. A member chooses a custom Connection's value, and
 // one that happened to be a substring of "request" or of a random event ID
-// would otherwise fail every such event, and the session with it.
+// would otherwise fail every such event, and the proxy with it.
 func (b *eventBuffer) safe(event *agentapi.Event) bool {
 	if event.Port < 0 || event.Port > 65535 {
 		return false
@@ -513,7 +514,7 @@ func (b *eventBuffer) loop() {
 					pending = b.mergeSpooled(pending)
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					if !b.flushAllWithContext(ctx, pending) {
-						b.stopErr = errors.New("flush Agent audit events before closing the session")
+						b.stopErr = errors.New("the Agent's last events could not be sent to Phase before the proxy stopped")
 					}
 					cancel()
 					return
@@ -570,11 +571,10 @@ func (b *eventBuffer) flushWithContext(ctx context.Context, pending []agentapi.E
 	if len(pending) == 0 {
 		return true
 	}
-	_, err := b.state.client.ShipEvents(ctx, b.state.sessionUID, agentapi.EventBatchRequest{
-		SchemaVersion: agentapi.SchemaVersion,
-		BatchID:       randomEventID("batch-"),
-		Events:        pending,
-	}, b.state.currentBackendCredential())
+	_, err := b.state.client.ShipEvents(ctx, b.state.envelope, agentapi.EventBatch{
+		BatchID: randomEventID("batch-"),
+		Events:  pending,
+	})
 	if err != nil {
 		return false
 	}

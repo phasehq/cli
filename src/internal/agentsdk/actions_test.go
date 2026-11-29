@@ -108,7 +108,6 @@ func TestRequestTitleIsOptionalShortPlainText(t *testing.T) {
 }
 
 func TestCreateRequestForwardsTitleAndActionAndRelaxesOnlyActionRequests(t *testing.T) {
-	session := SessionAuth{SessionUID: "session-123", Credential: "session-credential"}
 	var forwarded map[string]json.RawMessage
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		forwarded = nil
@@ -129,7 +128,7 @@ func TestCreateRequestForwardsTitleAndActionAndRelaxesOnlyActionRequests(t *test
 	client := newTestClient(t, server.URL, AgentAuthentication("durable-token"))
 
 	update := json.RawMessage(`{"type":"agent_connection.update","version":1,"connectionId":"connection-1","definition":` + requestedDefinition + `,"access":{"durationSeconds":3600}}`)
-	created, status, err := client.CreateRequestWithStatus(context.Background(), session, CreateRequestInput{
+	created, status, err := client.CreateRequestWithStatus(context.Background(), CreateRequestInput{
 		Kind: RequestConnectionUpdate, Title: "Allow /v2 on the Example API", Markdown: "The v2 endpoints replaced v1.", Action: update,
 	})
 	if err != nil || status != http.StatusCreated {
@@ -153,7 +152,7 @@ func TestCreateRequestForwardsTitleAndActionAndRelaxesOnlyActionRequests(t *test
 	// A title and a reason are welcome but not required beside an action; the
 	// reason is then sent as an empty string.
 	remove := json.RawMessage(`{"type":"agent_connection.remove","version":1,"connectionId":"connection-1"}`)
-	if _, _, err := client.CreateRequestWithStatus(context.Background(), session, CreateRequestInput{Kind: RequestConnectionRemoval, Action: remove}); err != nil {
+	if _, _, err := client.CreateRequestWithStatus(context.Background(), CreateRequestInput{Kind: RequestConnectionRemoval, Action: remove}); err != nil {
 		t.Fatal(err)
 	}
 	if string(forwarded["markdown"]) != `""` {
@@ -174,7 +173,7 @@ func TestCreateRequestForwardsTitleAndActionAndRelaxesOnlyActionRequests(t *test
 		"padded credential name":              {Kind: RequestConnectionRemoval, Action: remove, CredentialName: " Example API"},
 		"invalid credential provider":         {Kind: RequestConnectionRemoval, Action: remove, CredentialProvider: "http/custom"},
 	} {
-		if _, _, err := client.CreateRequestWithStatus(context.Background(), session, input); err == nil {
+		if _, _, err := client.CreateRequestWithStatus(context.Background(), input); err == nil {
 			t.Errorf("%s was sent", name)
 		}
 	}
@@ -183,8 +182,8 @@ func TestCreateRequestForwardsTitleAndActionAndRelaxesOnlyActionRequests(t *test
 	}
 }
 
-func TestCustomConnectionSessionMembersRoundTrip(t *testing.T) {
-	const payload = `{"schemaVersion":1,"sessionUid":"session-1","sessionCredential":"psx_sess_REDACTED","expiresAt":"2026-07-16T08:00:00Z",` +
+func TestCustomConnectionConfigMembersRoundTrip(t *testing.T) {
+	const payload = `{"schemaVersion":1,"run":"run-0123456789abcdef",` +
 		`"configGeneration":3,"configEnv":{},"agentKey":{"wrappedKeyShare":"feedface"},"connections":[{` +
 		`"grantId":"grant-1","connectionId":"connection-1","credentialId":"connection-1","credentialProvider":"http","credentialRevision":"3",` +
 		`"materialGeneration":"2.3","serviceType":"http","protocol":"http","hosts":[{"match":"exact","value":"api.example.com","port":443,"path":"/v1/*"}],` +
@@ -194,7 +193,7 @@ func TestCustomConnectionSessionMembersRoundTrip(t *testing.T) {
 		`"identifiers":{"username":"alice"},"decoyMaterial":{"token":"decoy"},"agentEnv":{},"secretMaterial":null,` +
 		`"sealedMaterial":{"version":1,"keyVersion":2,"publicKey":"aabb","ciphertext":"ph:v1:aa:bb","wrappedKey":"ph:v1:cc:dd"},` +
 		`"authorization":{"version":1,"mode":"connection","accessMode":"allow","state":"allowed"}}]}`
-	var response OpenSessionResponse
+	var response RuntimeConfigResponse
 	if err := json.Unmarshal([]byte(payload), &response); err != nil {
 		t.Fatal(err)
 	}

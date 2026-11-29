@@ -35,18 +35,18 @@ type runtimeState struct {
 	mu        sync.RWMutex
 	refreshMu sync.Mutex
 
-	sessionUID        string
-	backendCredential agentapi.SensitiveString
+	// envelope goes with every Console call of this start of the proxy: the
+	// Workflow, what this client can do and the run label. The token alone
+	// says who is calling.
+	envelope          agentapi.RuntimeEnvelope
 	runtimeCapability agentapi.SensitiveString
-	expiresAt         time.Time
 	generation        int
 	configEnv         map[string]string
 	bindings          []*binding
 	healthy           bool
-	revoked           bool
 	changed           chan struct{}
 	// decoys is shared with the owning Engine so credential generations issued
-	// by earlier backend sessions of the same process stay translatable.
+	// to earlier starts of the proxy in the same process stay translatable.
 	decoys *decoyHistory
 	// refreshRequests asks the monitor for one extra config refresh. It is fed
 	// only when an upstream refuses a custom Connection's credential.
@@ -55,10 +55,10 @@ type runtimeState struct {
 	lastRejectionRefresh time.Time
 	// environmentHolds is supplied by the engine. It reports whether the
 	// process environment compiled for a refreshed configuration is already
-	// satisfied by the one this session started with; see replaceConfig.
-	environmentHolds func(*agentapi.SessionConfig) bool
+	// satisfied by the one this proxy started with; see replaceConfig.
+	environmentHolds func(*agentapi.RuntimeConfig) bool
 	// retiredEnvironment holds what custom Connections removed from the
-	// running session had exported. Those variables stay behind in processes
+	// running proxy had exported. Those variables stay behind in processes
 	// that already started; they name decoys nothing accepts any more.
 	retiredEnvironment map[string]string
 	// expired are this Workflow's grants whose time limit passed recently, as
@@ -68,7 +68,7 @@ type runtimeState struct {
 	// apps are the Workflow's app Connections, as the Console last listed
 	// them. The proxy only reports them; nothing is routed for them.
 	apps []agentapi.AppConnection
-	// presets and hints are session-local memory: the Console's preset list,
+	// presets and hints are this proxy's own memory: the Console's preset list,
 	// and recent dead ends with what to ask for to get past them.
 	presets *presetCache
 	hints   *hintLog
@@ -78,8 +78,6 @@ type runtimeState struct {
 	once   sync.Once
 }
 
-var errDiscoverProcessEnvironmentMismatch = errors.New("Agent discover response does not match the active process environment")
-
 func newRuntimeStateWithCapability(session *airuntime.ProxySession, runtimeCapability agentapi.SensitiveString) (*runtimeState, error) {
 	if session == nil || session.Config == nil || session.Client == nil || session.CA == nil {
 		return nil, errors.New("Agent proxy session is incomplete")
@@ -87,8 +85,8 @@ func newRuntimeStateWithCapability(session *airuntime.ProxySession, runtimeCapab
 	if runtimeCapability.Reveal() == "" {
 		return nil, errors.New("Agent runtime capability is unavailable")
 	}
-	if runtimeCapability.Reveal() == session.Config.SessionCredential.Reveal() {
-		return nil, errors.New("Agent runtime capability must be distinct from the backend session credential")
+	if session.Envelope.Run == "" || session.Config.Run != session.Envelope.Run {
+		return nil, errors.New("Agent proxy config does not belong to this start of the proxy")
 	}
 	if err := agentapi.ValidateAgentVisibleEnvironment(session.Config.ConfigEnv, session.Config.Connections); err != nil {
 		return nil, err
@@ -98,10 +96,8 @@ func newRuntimeStateWithCapability(session *airuntime.ProxySession, runtimeCapab
 		return nil, err
 	}
 	return &runtimeState{
-		sessionUID:        session.Config.SessionUID,
-		backendCredential: session.Config.SessionCredential,
+		envelope:          session.Envelope,
 		runtimeCapability: runtimeCapability,
-		expiresAt:         session.Config.ExpiresAt,
 		generation:        session.Config.ConfigGeneration,
 		configEnv:         cloneStringMap(session.Config.ConfigEnv),
 		bindings:          bindings,
@@ -117,7 +113,7 @@ func newRuntimeStateWithCapability(session *airuntime.ProxySession, runtimeCapab
 	}, nil
 }
 
-// upstreamRejectionRefreshInterval bounds the extra config refreshes a session
+// upstreamRejectionRefreshInterval bounds the extra config refreshes a proxy
 // may trigger. Runtime API calls count against the plan rate limit.
 const upstreamRejectionRefreshInterval = 30 * time.Second
 
@@ -293,50 +289,29 @@ func (s *runtimeState) fail(err error) {
 	})
 }
 
-func (s *runtimeState) currentBackendCredential() agentapi.SensitiveString {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.backendCredential
-}
-
-func (s *runtimeState) expiration() time.Time {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.expiresAt
-}
-
 func (s *runtimeState) authenticateRuntimeCapability(value string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.availabilityLocked(time.Now()) != nil {
+	if s.availabilityLocked() != nil {
 		return false
 	}
 	expected := s.runtimeCapability.Reveal()
 	return expected != "" && len(value) == len(expected) && subtle.ConstantTimeCompare([]byte(value), []byte(expected)) == 1
 }
 
-func (s *runtimeState) setBackendCredential(credential agentapi.SensitiveString) {
-	s.mu.Lock()
-	s.backendCredential = credential
-	s.notifyLocked()
-	s.mu.Unlock()
-}
-
 func (s *runtimeState) availability() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.availabilityLocked(time.Now())
+	return s.availabilityLocked()
 }
 
-func (s *runtimeState) availabilityLocked(now time.Time) error {
-	if s.revoked {
-		return errors.New("Agent session has been revoked")
-	}
+// availabilityLocked says whether the proxy may serve: its configuration was
+// validated by the last refresh that decided so. Time alone never ends it;
+// the proxy runs until its command ends or the Console says its access is
+// revoked.
+func (s *runtimeState) availabilityLocked() error {
 	if !s.healthy {
-		return errors.New("Agent session configuration is not currently validated")
-	}
-	if !now.Before(s.expiresAt) {
-		return errors.New("Agent session has expired")
+		return errors.New("Agent proxy configuration is not currently validated")
 	}
 	return nil
 }
@@ -429,7 +404,7 @@ func (snapshot protocolBindingSnapshot) release() {
 func (s *runtimeState) protocolBinding(grantID, protocol string) (protocolBindingSnapshot, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if err := s.availabilityLocked(time.Now()); err != nil {
+	if err := s.availabilityLocked(); err != nil {
 		return protocolBindingSnapshot{}, err
 	}
 	for _, candidate := range s.bindings {
@@ -450,7 +425,7 @@ func (s *runtimeState) snapshotForBinding(binding *binding, protocol string) (pr
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if err := s.availabilityLocked(time.Now()); err != nil {
+	if err := s.availabilityLocked(); err != nil {
 		return protocolBindingSnapshot{}, err
 	}
 	for _, candidate := range s.bindings {
@@ -468,7 +443,7 @@ func (s *runtimeState) snapshotForBinding(binding *binding, protocol string) (pr
 func (s *runtimeState) validateProtocolBinding(snapshot protocolBindingSnapshot) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if err := s.availabilityLocked(time.Now()); err != nil {
+	if err := s.availabilityLocked(); err != nil {
 		return err
 	}
 	if snapshot.binding == nil || snapshot.generation != s.generation {
@@ -498,9 +473,9 @@ func (s *runtimeState) notifyLocked() {
 	s.changed = make(chan struct{})
 }
 
-func (s *runtimeState) replaceConfig(config *agentapi.SessionConfig) error {
-	if config == nil || config.SessionUID != s.sessionUID {
-		return errors.New("Agent session refresh returned the wrong session")
+func (s *runtimeState) replaceConfig(config *agentapi.RuntimeConfig) error {
+	if config == nil || config.Run != s.envelope.Run {
+		return errors.New("Agent config refresh returned the config of another run")
 	}
 	bindings, err := parseBindings(config.Connections)
 	if err != nil {
@@ -518,7 +493,7 @@ func (s *runtimeState) replaceConfig(config *agentapi.SessionConfig) error {
 		for _, fresh := range bindings {
 			fresh.connection.SecretMaterial.Destroy()
 		}
-		return errors.New("Agent session refresh returned a stale generation")
+		return errors.New("Agent config refresh returned a stale generation")
 	}
 	change := classifyConfigChange(s.bindings, bindings, s.configEnv, config.ConfigEnv)
 	// Routing can still reach the Agent's environment: a host may fall under
@@ -549,7 +524,6 @@ func (s *runtimeState) replaceConfig(config *agentapi.SessionConfig) error {
 	s.bindings = bindings
 	s.expired = append([]agentapi.ExpiredConnection(nil), config.ExpiredConnections...)
 	s.apps = append([]agentapi.AppConnection(nil), config.AppConnections...)
-	s.expiresAt = config.ExpiresAt
 	s.generation = config.ConfigGeneration
 	s.configEnv = cloneStringMap(config.ConfigEnv)
 	s.healthy = true
@@ -565,11 +539,11 @@ func (s *runtimeState) replaceConfig(config *agentapi.SessionConfig) error {
 // refreshConfig serializes every backend config fetch and application. This
 // prevents the monitor, manual compatibility route, and request waiter from
 // racing generations or applying older configuration after newer state.
-func (s *runtimeState) refreshConfig(ctx context.Context) (*agentapi.SessionConfig, error) {
+func (s *runtimeState) refreshConfig(ctx context.Context) (*agentapi.RuntimeConfig, error) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 
-	config, err := s.client.RefreshSession(ctx, s.sessionUID, s.currentBackendCredential())
+	config, err := s.client.FetchConfig(ctx, s.envelope)
 	if err != nil {
 		return nil, err
 	}
@@ -655,7 +629,7 @@ func (b *binding) stateReason(now time.Time) string {
 
 // configChange says how a refreshed configuration relates to the running one.
 type configChange struct {
-	// reprovision: the session must be recycled, because what the Agent
+	// reprovision: the proxy must be started again, because what the Agent
 	// process was given changed or a packaged service changed shape.
 	reprovision bool
 	// reshaped: custom HTTP Connections changed their routing or injections,
@@ -667,11 +641,11 @@ type configChange struct {
 
 // classifyConfigChange keeps the rule that a running process can never be
 // handed a different environment: any change to identifiers, decoys, exported
-// variables, or a new grant, needs a fresh session. Packaged services also
+// variables, or a new grant, needs a fresh start of the proxy. Packaged services also
 // recycle when their hosts, configuration or injection change. A custom HTTP
 // Connection is built to be reshaped by approved requests, so its hosts,
 // definition, injections and plain-HTTP setting may change, and its grant may
-// go away, while the session keeps running. One that exports nothing may also
+// go away, while the proxy keeps running. One that exports nothing may also
 // be added: the Agent's processes are given nothing new, the proxy only starts
 // serving it.
 //
@@ -778,7 +752,7 @@ func equalStringMap(left, right map[string]string) bool {
 }
 
 // setEnvironmentCheck is called once by the engine, before it serves traffic.
-func (s *runtimeState) setEnvironmentCheck(holds func(*agentapi.SessionConfig) bool) {
+func (s *runtimeState) setEnvironmentCheck(holds func(*agentapi.RuntimeConfig) bool) {
 	s.mu.Lock()
 	s.environmentHolds = holds
 	s.mu.Unlock()
@@ -800,14 +774,6 @@ func (s *runtimeState) setUnhealthy() {
 	s.mu.Unlock()
 }
 
-func (s *runtimeState) markRevoked() {
-	s.mu.Lock()
-	s.revoked = true
-	s.healthy = false
-	s.notifyLocked()
-	s.mu.Unlock()
-}
-
 func (s *runtimeState) hasBindingTarget(grantID, connectionID, credentialID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -822,7 +788,7 @@ func (s *runtimeState) hasBindingTarget(grantID, connectionID, credentialID stri
 }
 
 // eventSecrets is everything that must not appear in text the Agent supplied
-// or may read back: the session credentials, every decoy and every live
+// or may read back: the proxy's password, every decoy and every live
 // Connection value.
 func (s *runtimeState) eventSecrets() []string {
 	s.mu.RLock()
@@ -830,9 +796,9 @@ func (s *runtimeState) eventSecrets() []string {
 	return append(s.issuedSecretsLocked(), s.liveNonIdentifierSecretsLocked()...)
 }
 
-// issuedSecrets is what the Console and the proxy issued for this session:
-// the session credentials and every decoy. They are long random values, so
-// finding one inside a proxy-written field is never a coincidence.
+// issuedSecrets is what the Console and the proxy issued for this start: the
+// proxy's password and every decoy. They are long random values, so finding
+// one inside a proxy-written field is never a coincidence.
 func (s *runtimeState) issuedSecrets() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -840,7 +806,7 @@ func (s *runtimeState) issuedSecrets() []string {
 }
 
 func (s *runtimeState) issuedSecretsLocked() []string {
-	values := []string{s.backendCredential.Reveal(), s.runtimeCapability.Reveal()}
+	values := []string{s.runtimeCapability.Reveal()}
 	for _, binding := range s.bindings {
 		for _, value := range binding.connection.DecoyMaterial {
 			if value != "" {
@@ -906,59 +872,26 @@ func (s *runtimeState) liveNonIdentifierSecretsLocked() []string {
 	return agentapi.ProxyOnlyCredentialValues(connections)
 }
 
-func (s *runtimeState) applyTrustedDiscoverAuthorization(discover *agentapi.DiscoverResponse) error {
-	if discover == nil {
-		return errors.New("Agent discover response is missing")
-	}
+// discover is what the proxy tells an Agent about the config it holds: every
+// Connection without its live value, and the Workflow's app and expired
+// Connections. Nothing is asked of the Console for it; callers refresh first.
+func (s *runtimeState) discover() (*agentapi.DiscoverResponse, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if discover.ConfigGeneration != s.generation || !equalStringMap(discover.ConfigEnv, s.configEnv) || len(discover.Connections) != len(s.bindings) {
-		return errDiscoverProcessEnvironmentMismatch
+	response := &agentapi.DiscoverResponse{
+		SchemaVersion: agentapi.SchemaVersion, ConfigGeneration: s.generation, ConfigEnv: cloneStringMap(s.configEnv),
+		Connections:        make([]agentapi.DiscoverConnection, 0, len(s.bindings)),
+		ExpiredConnections: append([]agentapi.ExpiredConnection(nil), s.expired...),
+		AppConnections:     append([]agentapi.AppConnection(nil), s.apps...),
 	}
-	byGrant := make(map[string]*binding, len(s.bindings))
 	for _, candidate := range s.bindings {
-		byGrant[candidate.connection.GrantID] = candidate
-	}
-	for index := range discover.Connections {
-		connection := &discover.Connections[index]
-		trusted := byGrant[connection.GrantID]
-		if trusted != nil {
-			// The Console still sends a name as the member wrote it. One the
-			// client withheld, because it held the Connection's value, is
-			// withheld from discovery as well.
-			if trusted.connection.ConnectionName == agentapi.WithheldConnectionName {
-				connection.ConnectionName = agentapi.WithheldConnectionName
-			}
-			if trusted.connection.CredentialName == agentapi.WithheldConnectionName {
-				connection.CredentialName = agentapi.WithheldConnectionName
-			}
+		connection, err := candidate.connection.Discover()
+		if err != nil {
+			return nil, err
 		}
-		if trusted == nil || !discoverConnectionMatchesRuntime(*connection, trusted.connection) {
-			return fmt.Errorf("%w: connection data changed", errDiscoverProcessEnvironmentMismatch)
-		}
-		connection.Authorization = trusted.connection.Authorization
+		response.Connections = append(response.Connections, connection)
 	}
-	return nil
-}
-
-// discoverConnectionMatchesRuntime checks the Agent-visible shape of a
-// Connection. The credential expiry is left out: assumed-role credentials get
-// a fresh expiry on every refresh without the environment changing. The
-// policy and grant expiry are left out too: they are not
-// part of the environment, a temporary allow or a renewal changes them between
-// two reads, and the proxy enforces its own copy, never the discover one.
-func discoverConnectionMatchesRuntime(discover agentapi.DiscoverConnection, runtime agentapi.Connection) bool {
-	return discover.ConnectionID == runtime.ConnectionID &&
-		discover.ConnectionName == runtime.ConnectionName &&
-		discover.ServiceType == runtime.ServiceType && discover.Protocol == runtime.Protocol &&
-		reflect.DeepEqual(discover.Hosts, runtime.Hosts) &&
-		reflect.DeepEqual(discover.ConnectionConfig, runtime.ConnectionConfig) && reflect.DeepEqual(discover.ConfigEnv, runtime.ConfigEnv) && discover.CredentialID == runtime.CredentialID && discover.CredentialName == runtime.CredentialName && discover.CredentialProvider == runtime.CredentialProvider && discover.CredentialRevision == runtime.CredentialRevision && discover.MaterialGeneration == runtime.MaterialGeneration &&
-		reflect.DeepEqual(discover.Injection, runtime.Injection) && equalInjections(discover.Injections, runtime.Injections) &&
-		discover.AllowPlainHTTP == runtime.AllowPlainHTTP && discover.OnRefresh == runtime.OnRefresh &&
-		equalStringMap(discover.Identifiers, runtime.Identifiers) &&
-		equalStringMap(discover.DecoyMaterial, runtime.DecoyMaterial) &&
-		equalStringMap(discover.AgentEnv, runtime.AgentEnv.Clone()) &&
-		reflect.DeepEqual(discover.EnvironmentBindings, runtime.EnvironmentBindings)
+	return response, nil
 }
 
 func (s *runtimeState) destroy() {
@@ -968,7 +901,6 @@ func (s *runtimeState) destroy() {
 		binding.connection.SecretMaterial.Destroy()
 	}
 	s.bindings = nil
-	s.backendCredential = ""
 	s.runtimeCapability = ""
 }
 

@@ -34,8 +34,8 @@ const maxTunnelStreams = 100
 // the connection ends. It returns when the last of them has.
 func (p *httpProxy) serveHTTP2(ctx context.Context, client *tls.Conn, host string, port int, authentication tunnelAuthentication) {
 	streams := &streamCount{idle: make(chan struct{})}
-	// The connection goes when the tunnel's context ends, and when the session
-	// is revoked or expires, as a raw tunnel's does: ServeConn waits for that.
+	// The connection goes when the tunnel's context ends, and when the proxy
+	// stops serving, as a raw tunnel's does: ServeConn waits for that.
 	stop := make(chan struct{})
 	defer close(stop)
 	go p.watchWebSocket(ctx, client, client, p.state.availability, stop)

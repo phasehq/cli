@@ -58,7 +58,7 @@ func appConnectionsState(t *testing.T, payload map[string]any) *httpProxy {
 func TestAppConnectionsAreListedByConnectionsAndStatus(t *testing.T) {
 	expiresLater := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
 	expiredBefore := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
-	payload := controlAccessSessionPayload("backend-apps", 1)
+	payload := controlAccessConfigPayload(1)
 	payload["appConnections"] = []any{
 		appConnectionPayload("connection-orders", "orders-service secrets (Development, Staging)", nil),
 		appConnectionPayload("connection-orders-timed", "orders-service timed", expiresLater),
@@ -130,15 +130,15 @@ func TestAppConnectionsAreListedByConnectionsAndStatus(t *testing.T) {
 		states["connection-orders-ended"].State != "expired" || states["connection-pg"].State != "ready" {
 		t.Fatalf("status connections = %s", status.Body.String())
 	}
-	if strings.Contains(status.Body.String(), "pg-live") || strings.Contains(status.Body.String(), "backend-apps") {
-		t.Fatalf("status leaked session material: %s", status.Body.String())
+	if strings.Contains(status.Body.String(), "pg-live") {
+		t.Fatalf("status leaked a live value: %s", status.Body.String())
 	}
 }
 
 // A session payload from before app Connections still opens and lists only
 // what it carries.
 func TestSessionWithoutAppConnectionsStillWorks(t *testing.T) {
-	proxy := appConnectionsState(t, controlAccessSessionPayload("backend-old", 1))
+	proxy := appConnectionsState(t, controlAccessConfigPayload(1))
 	recorder := getControl(t, proxy, "runtime-apps", "/v1/connections")
 	if recorder.Code != http.StatusOK || strings.Contains(recorder.Body.String(), "phase_app") ||
 		!strings.Contains(recorder.Body.String(), `"connection-pg"`) {
@@ -149,10 +149,10 @@ func TestSessionWithoutAppConnectionsStillWorks(t *testing.T) {
 // A refreshed configuration replaces the app Connections in place: they are
 // not part of the Agent's environment, so no new session is needed.
 func TestRefreshReplacesAppConnectionsInPlace(t *testing.T) {
-	proxy := appConnectionsState(t, controlAccessSessionPayload("backend-refresh", 1))
-	next := controlAccessSessionPayload("backend-refresh", 2)
+	proxy := appConnectionsState(t, controlAccessConfigPayload(1))
+	next := controlAccessConfigPayload(2)
 	next["appConnections"] = []any{appConnectionPayload("connection-orders", "orders-service secrets", nil)}
-	config := decodeTestSession(t, next).SessionConfig
+	config := *decodeTestSession(t, next)
 	if err := proxy.state.replaceConfig(&config); err != nil {
 		t.Fatalf("a new app Connection needed a new session: %v", err)
 	}

@@ -45,7 +45,7 @@ func TestLockedDefaultPortsAndOccupiedListenerDoesNotFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = engine.Serve(context.Background(), emptyProxySession(t, client, "backend-one"))
+	err = engine.Serve(context.Background(), emptyProxySession(t, client))
 	if err == nil || !strings.Contains(err.Error(), "listen for Phase AI HTTP proxy") {
 		t.Fatalf("occupied listener error = %v", err)
 	}
@@ -110,44 +110,60 @@ func TestEnvironmentBindingMetadataChangeRequiresReprovision(t *testing.T) {
 	}
 }
 
-func TestDiscoverRejectsProcessVisibleEnvironmentDrift(t *testing.T) {
+// Discover shows the process-visible environment exactly as the proxy holds
+// it: the same decoys, identifiers and binding metadata the Agent's processes
+// were started with, and no value of the proxy's own.
+func TestDiscoverShowsTheProcessVisibleEnvironmentTheProxyHolds(t *testing.T) {
 	environmentBindings := []agentapi.EnvironmentBinding{{
 		Name: "GITHUB_TOKEN", Action: agentapi.EnvironmentBindingSet, Source: agentapi.EnvironmentSourceDecoy,
 		SourceField: "access_token", Sensitive: true, SystemManaged: true,
 	}}
-	runtimeConnection := agentapi.Connection{
+	held := agentapi.Connection{
 		GrantID: "grant", ConnectionID: "connection", ServiceType: "github", Protocol: "http",
 		Hosts:     []agentapi.HostRule{{Match: "exact", Value: "api.github.com", Port: 443}},
-		Injection: agentapi.Injection{Action: "set_header"}, Identifiers: map[string]string{},
+		Injection: agentapi.Injection{Action: "set_header"}, Identifiers: map[string]string{}, ConfigEnv: map[string]string{},
 		DecoyMaterial: map[string]string{"access_token": "decoy"}, EnvironmentBindings: environmentBindings,
 	}
-	if err := json.Unmarshal([]byte(`{"GITHUB_TOKEN":"decoy"}`), &runtimeConnection.AgentEnv); err != nil {
+	if err := json.Unmarshal([]byte(`{"GITHUB_TOKEN":"decoy"}`), &held.AgentEnv); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"access_token":"live-github-token-0123456789"}`), &held.SecretMaterial); err != nil {
 		t.Fatal(err)
 	}
 	state := &runtimeState{
-		generation: 1, configEnv: map[string]string{"SAFE": "value"},
-		bindings: []*binding{{connection: runtimeConnection}},
+		generation: 4, configEnv: map[string]string{"SAFE": "value"},
+		bindings: []*binding{{connection: held}}, runtimeCapability: "runtime-discover-capability",
 	}
-	discover := &agentapi.DiscoverResponse{
-		ConfigGeneration: 1, ConfigEnv: map[string]string{"SAFE": "value"},
-		Connections: []agentapi.DiscoverConnection{{
-			GrantID: "grant", ConnectionID: "connection", ServiceType: "github", Protocol: "http",
-			Hosts: runtimeConnection.Hosts, Injection: runtimeConnection.Injection, Identifiers: map[string]string{},
-			DecoyMaterial: map[string]string{"access_token": "decoy"}, AgentEnv: map[string]string{"GITHUB_TOKEN": "decoy"},
-			EnvironmentBindings: append([]agentapi.EnvironmentBinding(nil), environmentBindings...),
-		}},
+	discover, err := state.discover()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := state.applyTrustedDiscoverAuthorization(discover); err != nil {
-		t.Fatalf("matching discover response rejected: %v", err)
+	if discover.SchemaVersion != agentapi.SchemaVersion || discover.ConfigGeneration != 4 || !reflect.DeepEqual(discover.ConfigEnv, state.configEnv) || len(discover.Connections) != 1 {
+		t.Fatalf("discover = %+v", discover)
 	}
-	discover.Connections[0].AgentEnv["GITHUB_TOKEN"] = "other-decoy"
-	if err := state.applyTrustedDiscoverAuthorization(discover); err == nil {
-		t.Fatal("discover response with changed Agent environment was accepted")
+	shown := discover.Connections[0]
+	if shown.GrantID != "grant" || shown.ConnectionID != "connection" || !reflect.DeepEqual(shown.Hosts, held.Hosts) ||
+		!reflect.DeepEqual(shown.Injection, held.Injection) || !reflect.DeepEqual(shown.DecoyMaterial, held.DecoyMaterial) ||
+		!reflect.DeepEqual(shown.AgentEnv, map[string]string{"GITHUB_TOKEN": "decoy"}) || !reflect.DeepEqual(shown.EnvironmentBindings, environmentBindings) {
+		t.Fatalf("discover shows %+v", shown)
 	}
-	discover.Connections[0].AgentEnv["GITHUB_TOKEN"] = "decoy"
-	discover.Connections[0].EnvironmentBindings[0].Name = "GH_TOKEN"
-	if err := state.applyTrustedDiscoverAuthorization(discover); err == nil {
-		t.Fatal("discover response with changed environment binding metadata was accepted")
+	environment, err := manifestProcessEnvironment(discover)
+	if err != nil || environment.Set["GITHUB_TOKEN"] != "decoy" || environment.Set["SAFE"] != "value" {
+		t.Fatalf("the environment discover describes = %+v, %v", environment, err)
+	}
+	// What is shown is a copy: changing it changes nothing the proxy holds.
+	discover.ConfigEnv["SAFE"], shown.AgentEnv["GITHUB_TOKEN"] = "changed", "changed"
+	if state.configEnv["SAFE"] != "value" || state.bindings[0].connection.AgentEnv.Clone()["GITHUB_TOKEN"] != "decoy" {
+		t.Fatal("changing the discover answer changed the proxy's config")
+	}
+	encoded := string(mustJSON(t, discover))
+	for _, withheld := range []string{"live-github-token-0123456789", "secretMaterial", "runtime-discover-capability"} {
+		if strings.Contains(encoded, withheld) {
+			t.Fatalf("discover shows %q: %s", withheld, encoded)
+		}
+	}
+	if err := sanitizeManifestDiscover(discover, state.manifestForbiddenSecrets()); err != nil {
+		t.Fatalf("a discover answer built from the held config was refused: %v", err)
 	}
 }
 
@@ -158,7 +174,7 @@ func TestUnboundTunnelClosesWhenSessionBecomesUnhealthy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := emptyProxySession(t, client, "backend-only")
+	session := emptyProxySession(t, client)
 	state, err := newRuntimeStateWithCapability(session, "runtime-only")
 	if err != nil {
 		t.Fatal(err)
@@ -188,23 +204,23 @@ func TestUnboundTunnelClosesWhenSessionBecomesUnhealthy(t *testing.T) {
 
 func TestEngineRuntimeCapabilityIsStablePerEngineAndDistinctAcrossEngines(t *testing.T) {
 	engine := New()
-	first, err := engine.processRuntimeCapability("backend-one")
+	first, err := engine.processRuntimeCapability()
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := engine.processRuntimeCapability("backend-two")
+	second, err := engine.processRuntimeCapability()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Reveal() == "" || first != second || first.Reveal() == "backend-one" || first.Reveal() == "backend-two" {
-		t.Fatalf("runtime capabilities were not stable and distinct: %q %q", first.Reveal(), second.Reveal())
+	if !strings.HasPrefix(first.Reveal(), "phase_runtime_") || len(first.Reveal()) < 40 || first != second {
+		t.Fatalf("an Engine's runtime capability was not stable: %d and %d characters", len(first.Reveal()), len(second.Reveal()))
 	}
-	fresh, err := New().processRuntimeCapability("backend-three")
+	fresh, err := New().processRuntimeCapability()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh.Reveal() == "" || fresh == first || fresh.Reveal() == "backend-three" {
-		t.Fatalf("fresh Engine reused or exposed a backend capability: first=%q fresh=%q", first.Reveal(), fresh.Reveal())
+	if fresh.Reveal() == "" || fresh == first {
+		t.Fatal("a fresh Engine reused another's runtime capability")
 	}
 }
 
@@ -215,7 +231,7 @@ func TestLocalProxyAuthenticatesUnboundHTTPAndCONNECTBeforeEgress(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := emptyProxySession(t, client, "backend-only")
+	session := emptyProxySession(t, client)
 	state, err := newRuntimeStateWithCapability(session, "runtime-only")
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +251,7 @@ func TestLocalProxyAuthenticatesUnboundHTTPAndCONNECTBeforeEgress(t *testing.T) 
 		},
 	}
 
-	for name, credential := range map[string]string{"missing": "", "wrong": "wrong", "backend": "backend-only"} {
+	for name, credential := range map[string]string{"missing": "", "wrong": "wrong", "the run label": testRun} {
 		t.Run(name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "http://unbound.example/resource", nil)
 			if credential != "" {
@@ -270,26 +286,24 @@ func TestLocalProxyAuthenticatesUnboundHTTPAndCONNECTBeforeEgress(t *testing.T) 
 
 func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 	const (
-		backendCapability = "backend-manifest-only"
 		runtimeCapability = "runtime-manifest-only"
 		liveSecret        = "live-upstream-secret"
 	)
-	var discoverCalls, roundTrips, dials atomic.Int32
+	var configFetches, roundTrips, dials atomic.Int32
 	var recordedMu sync.Mutex
 	recorded := map[string]agentapi.Event{}
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
-		case strings.HasSuffix(req.URL.Path, "/discover/"):
-			discoverCalls.Add(1)
-			if req.Header.Get(agentapi.SessionCredentialHeader) != backendCapability {
-				t.Errorf("backend discover credential = %q", req.Header.Get(agentapi.SessionCredentialHeader))
-			}
+		// The manifest is answered from the config the proxy holds, once it
+		// has fetched it again: one config call, and no other.
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/runtime/config/"):
+			configFetches.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "session-123", "configGeneration": 1,
+				"schemaVersion": 1, "run": testRun, "configGeneration": 1,
 				"configEnv": map[string]string{"SAFE": "value"}, "connections": []any{},
 			})
-		case strings.HasSuffix(req.URL.Path, "/events/"):
-			var batch agentapi.EventBatchRequest
+		case strings.HasSuffix(req.URL.Path, "/runtime/events/"):
+			var batch agentapi.EventBatch
 			_ = json.NewDecoder(req.Body).Decode(&batch)
 			recordedMu.Lock()
 			for _, event := range batch.Events {
@@ -307,7 +321,7 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := emptyProxySession(t, client, backendCapability)
+	session := emptyProxySession(t, client)
 	session.Config.ConfigEnv = map[string]string{"SAFE": "value"}
 	state, err := newRuntimeStateWithCapability(session, runtimeCapability)
 	if err != nil {
@@ -362,7 +376,10 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 	if !reflect.DeepEqual(decoded.ProcessEnvironment, manifest.processEnvironment) {
 		t.Fatalf("manifest process environment diverged from launch plan: got=%+v want=%+v", decoded.ProcessEnvironment, manifest.processEnvironment)
 	}
-	for _, forbidden := range []string{backendCapability, liveSecret, "PRIVATE KEY", "secretMaterial", "sessionCredential"} {
+	if decoded.SchemaVersion != agentapi.SchemaVersion || decoded.ConfigGeneration != 1 || decoded.Discover.ConfigEnv["SAFE"] != "value" {
+		t.Fatalf("manifest = %+v", decoded)
+	}
+	for _, forbidden := range []string{liveSecret, "PRIVATE KEY", "secretMaterial", "session", testRun, "workflow-test"} {
 		if strings.Contains(response.Body.String(), forbidden) {
 			t.Fatalf("manifest leaked %q: %s", forbidden, response.Body.String())
 		}
@@ -382,8 +399,8 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 	if strings.Contains(response.Body.String(), `"refresh"`) {
 		t.Fatalf("manifest still advertised manual refresh: %s", response.Body.String())
 	}
-	if discoverCalls.Load() != 1 || roundTrips.Load() != 0 || dials.Load() != 0 {
-		t.Fatalf("manifest boundary calls discover=%d roundTrips=%d dials=%d", discoverCalls.Load(), roundTrips.Load(), dials.Load())
+	if configFetches.Load() != 1 || roundTrips.Load() != 0 || dials.Load() != 0 {
+		t.Fatalf("manifest boundary calls config=%d roundTrips=%d dials=%d", configFetches.Load(), roundTrips.Load(), dials.Load())
 	}
 
 	invalid := []struct {
@@ -427,8 +444,8 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("reserved CONNECT status=%d body=%s", response.Code, response.Body.String())
 	}
-	if discoverCalls.Load() != 1 || roundTrips.Load() != 0 || dials.Load() != 0 {
-		t.Fatalf("invalid manifest request escaped boundary: discover=%d roundTrips=%d dials=%d", discoverCalls.Load(), roundTrips.Load(), dials.Load())
+	if configFetches.Load() != 1 || roundTrips.Load() != 0 || dials.Load() != 0 {
+		t.Fatalf("invalid manifest request escaped boundary: config=%d roundTrips=%d dials=%d", configFetches.Load(), roundTrips.Load(), dials.Load())
 	}
 
 	// The manifest that was served and the two requests without the proxy's
@@ -454,9 +471,12 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 	}
 }
 
-func emptyProxySessionWithConfig(t *testing.T, client *agentapi.Client, config *agentapi.OpenSessionResponse) *airuntime.ProxySession {
+func emptyProxySessionWithConfig(t *testing.T, client *agentapi.Client, config *agentapi.RuntimeConfig) *airuntime.ProxySession {
 	t.Helper()
-	base := emptyProxySession(t, client, config.SessionCredential.Reveal())
+	base := emptyProxySession(t, client)
+	if config.Run == "" {
+		config.Run = testRun
+	}
 	base.Config = config
 	return base
 }

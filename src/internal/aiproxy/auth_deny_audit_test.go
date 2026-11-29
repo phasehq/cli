@@ -58,7 +58,7 @@ func sendRaw(t *testing.T, address, raw string) string {
 // was shaped.
 func TestRequestsWithoutTheProxyPasswordAreRefusedAndLeaveNoEvent(t *testing.T) {
 	client, shipped := eventConsole(t)
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), "spool-runtime-capability")
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "spool-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,12 +120,12 @@ func TestOddlyShapedRefusedRequestsProduceDenialsConsoleAccepts(t *testing.T) {
 	accepted := map[string]agentapi.Event{}
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A lockdown refusal also reads the preset list in the background.
-		if !strings.HasSuffix(r.URL.Path, "/events/") {
+		if !strings.HasSuffix(r.URL.Path, "/runtime/events/") {
 			http.NotFound(w, r)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
-		var batch agentapi.EventBatchRequest
+		var batch agentapi.EventBatch
 		_ = json.Unmarshal(body, &batch)
 		for _, event := range batch.Events {
 			// Console's rules for the request-derived fields.
@@ -151,7 +151,7 @@ func TestOddlyShapedRefusedRequestsProduceDenialsConsoleAccepts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), runtimeCapability)
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), runtimeCapability)
 	if err != nil {
 		t.Fatal(err)
 	}

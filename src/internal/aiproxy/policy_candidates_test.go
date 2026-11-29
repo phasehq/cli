@@ -87,8 +87,8 @@ func TestMethodOverrideIsAskedAboutAsTheMethodItNames(t *testing.T) {
 		"id": "allow-1", "match": map[string]any{"methods": []string{"DELETE"}, "path": "/v1/items/42"},
 		"expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	}))
-	session := decodeTestSession(t, customSessionPayload("", 2, allowed))
-	if err := state.replaceConfig(&session.SessionConfig); err != nil {
+	session := decodeTestSession(t, customConfigPayload(2, allowed))
+	if err := state.replaceConfig(session); err != nil {
 		t.Fatal(err)
 	}
 	retried, _ := http.NewRequest(http.MethodPost, "https://api.example.test/v1/items/42", nil)

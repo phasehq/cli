@@ -571,11 +571,11 @@ func TestLiveLeakProxy(t *testing.T) {
 	var printed sync.Map
 	var lines atomic.Int64
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/events/") {
+		if !strings.HasSuffix(r.URL.Path, "/runtime/events/") {
 			http.NotFound(w, r)
 			return
 		}
-		var batch agentapi.EventBatchRequest
+		var batch agentapi.EventBatch
 		if json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&batch) == nil {
 			for _, event := range batch.Events {
 				if _, again := printed.LoadOrStore(event.EventID, true); again || (event.EventType != leakEventType && !trace) {
@@ -603,7 +603,6 @@ func TestLiveLeakProxy(t *testing.T) {
 	}
 	state := selectionState(t)
 	state.runtimeCapability = agentapi.SensitiveString("live_" + hex.EncodeToString(capability))
-	state.expiresAt = time.Now().Add(liveProxyLifetime + time.Hour)
 	state.hints = &hintLog{}
 	state.client = client
 	events, err := newEventBuffer(state, 250*time.Millisecond, t.TempDir(), 1<<20)

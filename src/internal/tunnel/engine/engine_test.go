@@ -119,9 +119,18 @@ func (o *fakeOwners) find(context.Context, int, netip.AddrPort) (owner.Process, 
 	return o.process, o.err
 }
 
-// fakeRuntime hands the engine a session directly, as Console would.
+// testRun is the run label of the proxy the tests start; the fake Console
+// answers a config call with it.
+const testRun = "run-test-0123456789abcdef"
+
+// testEnvelope is what the test proxy's Console calls carry.
+func testEnvelope() agentapi.RuntimeEnvelope {
+	return agentapi.RuntimeEnvelope{SchemaVersion: agentapi.SchemaVersion, WorkflowID: "workflow-test", Run: testRun}
+}
+
+// fakeRuntime hands the engine a config directly, as Console would.
 type fakeRuntime struct {
-	session *agentapi.OpenSessionResponse
+	session *agentapi.RuntimeConfig
 	client  *agentapi.Client
 	ca      *phaseproxy.CA
 	paths   phaseproxy.CAPaths
@@ -129,22 +138,22 @@ type fakeRuntime struct {
 
 func (r fakeRuntime) ServeManaged(ctx context.Context, engine airuntime.Engine) error {
 	copy := *r.session
-	return engine.Serve(ctx, &airuntime.ProxySession{Config: &copy, Client: r.client, CA: r.ca, CAPaths: r.paths})
+	return engine.Serve(ctx, &airuntime.ProxySession{Envelope: testEnvelope(), Config: &copy, Client: r.client, CA: r.ca, CAPaths: r.paths})
 }
 
-func testSession(t *testing.T) *agentapi.OpenSessionResponse {
+func testSession(t *testing.T) *agentapi.RuntimeConfig {
 	t.Helper()
 	return sessionFrom(t, testSessionPayload())
 }
 
 // sessionFrom is a session as the engine gets it from Console.
-func sessionFrom(t *testing.T, config map[string]any) *agentapi.OpenSessionResponse {
+func sessionFrom(t *testing.T, config map[string]any) *agentapi.RuntimeConfig {
 	t.Helper()
 	payload, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var session agentapi.OpenSessionResponse
+	var session agentapi.RuntimeConfig
 	if err := json.Unmarshal(payload, &session); err != nil {
 		t.Fatal(err)
 	}
@@ -155,8 +164,7 @@ func sessionFrom(t *testing.T, config map[string]any) *agentapi.OpenSessionRespo
 func testSessionPayload() map[string]any {
 	authorization := map[string]any{"version": 1, "mode": "connection", "accessMode": "allow", "state": "allowed"}
 	return map[string]any{
-		"schemaVersion": 1, "sessionUid": "test-session", "sessionCredential": "psx_sess_test_0123456789",
-		"expiresAt": time.Now().Add(12 * time.Hour).UTC(), "maxExpiresAt": time.Now().Add(24 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-api", "connectionId": "api", "connectionName": "Test API", "credentialId": "api-cred",
@@ -254,7 +262,6 @@ func unchangedSession() *atomic.Pointer[map[string]any] {
 
 // unchanged is unchangedSession for a session of the test's own.
 func unchanged(config map[string]any) *atomic.Pointer[map[string]any] {
-	delete(config, "sessionCredential")
 	refreshed := &atomic.Pointer[map[string]any]{}
 	refreshed.Store(&config)
 	return refreshed
@@ -269,12 +276,12 @@ func startConsoleWith(t *testing.T, refreshed *atomic.Pointer[map[string]any]) s
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasSuffix(r.URL.Path, "/events/") {
+		if strings.HasSuffix(r.URL.Path, "/runtime/events/") {
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = io.WriteString(w, `{"schemaVersion":1,"accepted":0,"duplicates":0}`)
 			return
 		}
-		if config := refreshed.Load(); config != nil && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config/") {
+		if config := refreshed.Load(); config != nil && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runtime/config/") {
 			_ = json.NewEncoder(w).Encode(*config)
 			return
 		}
@@ -1039,7 +1046,6 @@ func TestAConnectionAddedWhileTheEngineRunsIsCaptured(t *testing.T) {
 
 	// Console now lists the new Connection, and the proxy is told to look.
 	config := testSessionPayload()
-	delete(config, "sessionCredential")
 	config["configGeneration"] = 2
 	config["connections"] = append(config["connections"].([]any), addedConnectionPayload())
 	e.refreshed.Store(&config)

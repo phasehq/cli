@@ -2,13 +2,16 @@ package agentapi
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	sdkagents "github.com/phasehq/cli/internal/agentsdk"
 	"io"
 	"strings"
 	"time"
+
+	sdkagents "github.com/phasehq/cli/internal/agentsdk"
 )
 
 type SensitiveString string
@@ -130,9 +133,8 @@ func (s SecretMaterial) GoString() string             { return "[REDACTED]" }
 func (s SecretMaterial) MarshalJSON() ([]byte, error) { return json.Marshal("[REDACTED]") }
 
 // AgentEnvironment is redacting because it contains binding-specific decoys
-// such as AWS_SECRET_ACCESS_KEY or PGPASSWORD. It never carries
-// the backend session credential. Callers must explicitly Clone or Get values
-// for the child environment boundary.
+// such as AWS_SECRET_ACCESS_KEY or PGPASSWORD. Callers must explicitly Clone
+// or Get values for the child environment boundary.
 type AgentEnvironment struct {
 	values map[string]string
 }
@@ -237,7 +239,7 @@ func ValidateAgentVisibleEnvironment(configEnv map[string]string, connections []
 }
 
 // agentVisibleValueContains reports whether any value the Agent process can
-// see, in the session or in any of its Connections, contains a forbidden one.
+// see, in the config or in any of its Connections, contains a forbidden one.
 func agentVisibleValueContains(configEnv map[string]string, connections []Connection, forbidden []string) bool {
 	containsForbidden := func(environment map[string]string) bool {
 		for _, value := range environment {
@@ -267,9 +269,9 @@ func agentVisibleValueContains(configEnv map[string]string, connections []Connec
 // chance inside the text every redaction check compares it with.
 const minimumCustomValueBytes = 8
 
-// withholdExposedCustomMaterial keeps one member-entered value from taking a
-// whole session down. A packaged service whose live value shows up in an
-// Agent-visible value still fails the session in ValidateAgentVisibleEnvironment.
+// withholdExposedCustomMaterial keeps one member-entered value from taking the
+// whole proxy down. A packaged service whose live value shows up in an
+// Agent-visible value still fails the proxy in ValidateAgentVisibleEnvironment.
 // A custom HTTP Connection in that position only loses its own material: it
 // becomes unavailable and every other Connection keeps working. The same
 // holds for a custom value that is too short to be a secret, and for one that
@@ -277,7 +279,7 @@ const minimumCustomValueBytes = 8
 // which the Agent can read) already contains. A name that holds the value is
 // withheld with it: status, events and every list of Connections would
 // otherwise go on showing it.
-func withholdExposedCustomMaterial(config *SessionConfig) {
+func withholdExposedCustomMaterial(config *RuntimeConfig) {
 	for index := range config.Connections {
 		connection := &config.Connections[index]
 		if connection.ServiceType != CustomHTTPServiceType {
@@ -562,8 +564,8 @@ func validEnvironmentName(name string) bool {
 	return true
 }
 
-// Client features advertised when a session is opened. The Console refuses a
-// session whose granted Connections need one the client did not list.
+// Client features advertised with every runtime call. The Console refuses a
+// config whose granted Connections need one the client did not list.
 const (
 	FeatureInjectionList  = string(sdkagents.FeatureInjectionList)
 	FeatureWhenAbsent     = string(sdkagents.FeatureWhenAbsent)
@@ -590,7 +592,7 @@ type IdentityResource struct {
 }
 
 // AgentIdentity is returned by the Agent-token-only identity endpoint. It lets
-// the CLI label a locally stored Agent login without opening a runtime session
+// the CLI label a locally stored Agent login without fetching a runtime config
 // or resolving any credential material.
 type AgentIdentity struct {
 	SchemaVersion int              `json:"schemaVersion"`
@@ -600,12 +602,30 @@ type AgentIdentity struct {
 	Organization  IdentityResource `json:"organization"`
 }
 
-type OpenSessionRequest struct {
-	SchemaVersion  int                `json:"schemaVersion"`
-	WorkflowID     string             `json:"workflowId,omitempty"`
-	IdempotencyKey string             `json:"idempotencyKey"`
-	Client         ClientCapabilities `json:"client"`
-	HarnessLabel   string             `json:"harnessLabel,omitempty"`
+// RuntimeEnvelope is what the body of every runtime call carries. The call is
+// authenticated by the Authorization header alone; the envelope says which
+// Workflow it is about, what this client can do and which start of the proxy
+// it belongs to.
+type RuntimeEnvelope struct {
+	SchemaVersion int `json:"schemaVersion"`
+	// WorkflowID is required for a person's login. An Agent token leaves it
+	// out: its Workflow is the token's own.
+	WorkflowID string             `json:"workflowId,omitempty"`
+	Client     ClientCapabilities `json:"client"`
+	// Run is a label the CLI makes once per proxy start (NewRunLabel). It
+	// authorizes nothing and the Console keeps no row for it.
+	Run          string `json:"run"`
+	HarnessLabel string `json:"harnessLabel,omitempty"`
+}
+
+// NewRunLabel makes the label of one start of the proxy: 36 URL-safe
+// characters, inside the Console's limit of 8 to 128.
+func NewRunLabel() (string, error) {
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("generate the proxy's run label: %w", err)
+	}
+	return "run-" + hex.EncodeToString(random), nil
 }
 
 type HostRule struct {
@@ -657,7 +677,7 @@ type ConnectionAuthorization struct {
 	State      string `json:"state"`
 }
 
-// Connection is one granted Connection of a session. A packaged service has a
+// Connection is one granted Connection of a config. A packaged service has a
 // single Injection; a custom HTTP Connection carries Injections instead (see
 // EffectiveInjections). SecretMaterial holds the live value for both lanes: the
 // Console sends it resolved, or the client fills it in memory once it has
@@ -692,7 +712,7 @@ type Connection struct {
 	// Policy and GrantExpiresAt limit how this grant may be used. The proxy
 	// enforces them before it swaps in or attaches the credential. Neither
 	// reaches the Agent's environment, so a change to either applies to a
-	// running session.
+	// running proxy.
 	Policy         *AccessPolicy `json:"policy,omitempty"`
 	GrantExpiresAt *time.Time    `json:"grantExpiresAt,omitempty"`
 	// CredentialEnvironment and SecretGuard are the provider's rules from the
@@ -742,11 +762,13 @@ type AgentKey struct {
 	WrappedKeyShare SensitiveString `json:"wrappedKeyShare"`
 }
 
-type SessionConfig struct {
+// RuntimeConfig is the Workflow's configuration as the Console holds it now,
+// with the values its Connections release: the answer to POST runtime/config/,
+// which the proxy asks for when it starts and on every refresh. Run echoes
+// the label the call carried.
+type RuntimeConfig struct {
 	SchemaVersion    int               `json:"schemaVersion"`
-	SessionUID       string            `json:"sessionUid"`
-	ExpiresAt        time.Time         `json:"expiresAt"`
-	MaxExpiresAt     time.Time         `json:"maxExpiresAt"`
+	Run              string            `json:"run"`
 	ConfigGeneration int               `json:"configGeneration"`
 	ConfigEnv        map[string]string `json:"configEnv"`
 	Connections      []Connection      `json:"connections"`
@@ -757,24 +779,43 @@ type SessionConfig struct {
 	// AppConnections are the app Connections the Workflow can use. The proxy
 	// only lists them: secrets calls go to the Console with the Agent token.
 	AppConnections []AppConnection `json:"appConnections,omitempty"`
-	// Organisation and Principal say whose session this is: ids only. A
-	// Console that predates them sends neither.
-	Organisation *SessionOrganisation `json:"organisation,omitempty"`
-	Principal    *SessionPrincipal    `json:"principal,omitempty"`
+	// Organisation and Principal say whose config this is: ids only.
+	Organisation *RuntimeOrganisation `json:"organisation,omitempty"`
+	Principal    *RuntimePrincipal    `json:"principal,omitempty"`
 }
 
-type SessionOrganisation = sdkagents.SessionOrganisation
-type SessionPrincipal = sdkagents.SessionPrincipal
+type RuntimeOrganisation = sdkagents.RuntimeOrganisation
+type RuntimePrincipal = sdkagents.RuntimePrincipal
 
-type OpenSessionResponse struct {
-	SessionConfig
-	SessionCredential SensitiveString `json:"sessionCredential"`
+// String never prints what the config holds: its Connections carry live
+// values and decoys.
+func (c RuntimeConfig) String() string {
+	return fmt.Sprintf("RuntimeConfig{generation:%d connections:%d material:[REDACTED]}", c.ConfigGeneration, len(c.Connections))
 }
+func (c RuntimeConfig) GoString() string { return c.String() }
 
-func (r OpenSessionResponse) String() string {
-	return fmt.Sprintf("AgentSession{uid:%s generation:%d credential:[REDACTED]}", r.SessionUID, r.ConfigGeneration)
+// Discover is the Connection as an Agent may see it: everything but the live
+// value, in either lane, and the provider's rules.
+func (c Connection) Discover() (DiscoverConnection, error) {
+	discover := DiscoverConnection{
+		GrantID: c.GrantID, ConnectionID: c.ConnectionID, ConnectionName: c.ConnectionName,
+		CredentialID: c.CredentialID, CredentialName: c.CredentialName, CredentialProvider: c.CredentialProvider,
+		CredentialRevision: c.CredentialRevision, ServiceType: c.ServiceType, Protocol: c.Protocol, Hosts: c.Hosts,
+		MaterialGeneration: c.MaterialGeneration, CredentialExpiresAt: c.CredentialExpiresAt,
+		ConnectionConfig: c.ConnectionConfig, ConfigEnv: c.ConfigEnv, Injection: c.Injection, Injections: c.Injections,
+		OnRefresh: c.OnRefresh, Identifiers: c.Identifiers, DecoyMaterial: c.DecoyMaterial, AgentEnv: c.AgentEnv.Clone(),
+		EnvironmentBindings: c.EnvironmentBindings, AllowPlainHTTP: c.AllowPlainHTTP, Authorization: c.Authorization,
+		GrantExpiresAt: c.GrantExpiresAt,
+	}
+	if c.Policy != nil {
+		policy, err := json.Marshal(c.Policy)
+		if err != nil {
+			return DiscoverConnection{}, err
+		}
+		discover.Policy = policy
+	}
+	return discover, nil
 }
-func (r OpenSessionResponse) GoString() string { return r.String() }
 
 type DiscoverConnection struct {
 	GrantID             string                  `json:"grantId"`
@@ -800,16 +841,18 @@ type DiscoverConnection struct {
 	EnvironmentBindings []EnvironmentBinding    `json:"environmentBindings,omitempty"`
 	AllowPlainHTTP      bool                    `json:"allowPlainHttp,omitempty"`
 	Authorization       ConnectionAuthorization `json:"authorization"`
-	// Policy and GrantExpiresAt are forwarded as the Console sent them. The
-	// proxy enforces the copies in its own configuration and never compares
-	// these against it: neither is part of the Agent's environment.
+	// Policy and GrantExpiresAt are shown as the Console sent them. The proxy
+	// enforces the copies in its own configuration: neither is part of the
+	// Agent's environment.
 	Policy         json.RawMessage `json:"policy,omitempty"`
 	GrantExpiresAt *time.Time      `json:"grantExpiresAt,omitempty"`
 }
 
+// DiscoverResponse is what the proxy tells an Agent about the config it
+// holds. The proxy builds it itself, from Connection.Discover: there is no
+// Console call behind it, and it has no member that could carry a live value.
 type DiscoverResponse struct {
 	SchemaVersion      int                  `json:"schemaVersion"`
-	SessionUID         string               `json:"sessionUid"`
 	ConfigGeneration   int                  `json:"configGeneration"`
 	ConfigEnv          map[string]string    `json:"configEnv"`
 	Connections        []DiscoverConnection `json:"connections"`
@@ -819,7 +862,6 @@ type DiscoverResponse struct {
 
 type ContextResponse struct {
 	SchemaVersion int    `json:"schemaVersion"`
-	SessionUID    string `json:"sessionUid"`
 	ServiceType   string `json:"serviceType,omitempty"`
 	Markdown      string `json:"markdown"`
 }
@@ -830,24 +872,9 @@ type CapabilityService = sdkagents.CapabilityService
 type CapabilitiesResponse = sdkagents.CapabilitiesResponse
 
 type RefreshResponse struct {
-	SchemaVersion    int    `json:"schemaVersion"`
-	SessionUID       string `json:"sessionUid"`
-	ConfigGeneration int    `json:"configGeneration"`
-	Refreshed        bool   `json:"refreshed"`
-}
-
-type RotateResponse struct {
-	SchemaVersion     int             `json:"schemaVersion"`
-	SessionUID        string          `json:"sessionUid"`
-	SessionCredential SensitiveString `json:"sessionCredential"`
-	ExpiresAt         time.Time       `json:"expiresAt"`
-	ConfigGeneration  int             `json:"configGeneration"`
-}
-
-type RevokeResponse struct {
-	SchemaVersion int       `json:"schemaVersion"`
-	SessionUID    string    `json:"sessionUid"`
-	RevokedAt     time.Time `json:"revokedAt"`
+	SchemaVersion    int  `json:"schemaVersion"`
+	ConfigGeneration int  `json:"configGeneration"`
+	Refreshed        bool `json:"refreshed"`
 }
 
 // CreateRequestRequest asks a member for something. Action is the requested
@@ -937,16 +964,16 @@ type Event struct {
 	Detail           map[string]any `json:"detail"`
 }
 
-type EventBatchRequest struct {
-	SchemaVersion int     `json:"schemaVersion"`
-	BatchID       string  `json:"batchId"`
-	Events        []Event `json:"events"`
+// EventBatch is one batch of events. On the wire it travels inside the
+// runtime envelope, whose run says which start of the proxy recorded it.
+type EventBatch struct {
+	BatchID string  `json:"batchId"`
+	Events  []Event `json:"events"`
 }
 
 type EventBatchResponse struct {
 	SchemaVersion int    `json:"schemaVersion"`
 	BatchID       string `json:"batchId"`
-	SessionUID    string `json:"sessionUid"`
 	Accepted      int    `json:"accepted"`
 	Duplicates    int    `json:"duplicates"`
 }

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/airuntime"
@@ -20,7 +19,7 @@ import (
 func (s *runtimeState) connectionByID(id string) *binding {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.availabilityLocked(time.Now()) != nil {
+	if s.availabilityLocked() != nil {
 		return nil
 	}
 	for _, b := range s.bindings {
@@ -34,7 +33,7 @@ func (s *runtimeState) connectionByID(id string) *binding {
 func (s *runtimeState) selectProtocolBinding(protocol, username, decoy, grantID string) (protocolBindingSnapshot, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if err := s.availabilityLocked(time.Now()); err != nil {
+	if err := s.availabilityLocked(); err != nil {
 		return protocolBindingSnapshot{}, err
 	}
 	var selected *binding
@@ -47,8 +46,8 @@ func (s *runtimeState) selectProtocolBinding(protocol, username, decoy, grantID 
 		}
 		matched := protocolCredentialsMatch(b.connection, username, decoy)
 		if !matched {
-			// A client bootstrapped from an earlier backend session still
-			// presents that session's decoy; see decoyHistory.
+			// A client bootstrapped before the Connection's decoys changed
+			// still presents the older one; see decoyHistory.
 			for _, previous := range s.decoys.previous(b.connection) {
 				if protocolCredentialsMatch(previous, username, decoy) {
 					matched = true
@@ -98,7 +97,7 @@ type connectionEnvironmentCompiler struct {
 
 func (c *connectionEnvironmentCompiler) compile(state *runtimeState, id string) (connectionEnvironmentResponse, error) {
 	state.mu.RLock()
-	if err := state.availabilityLocked(time.Now()); err != nil {
+	if err := state.availabilityLocked(); err != nil {
 		state.mu.RUnlock()
 		return connectionEnvironmentResponse{}, err
 	}
@@ -154,25 +153,25 @@ func (c *connectionEnvironmentCompiler) compile(state *runtimeState, id string) 
 
 // holdsFor returns the check replaceConfig runs before it reshapes custom
 // Connections in place: the environment compiled for the refreshed
-// configuration must already be satisfied by baseline, the one the session's
-// processes were started with. A session pinned to one Connection also needs
+// configuration must already be satisfied by baseline, the one the proxy's
+// processes were started with. A proxy pinned to one Connection also needs
 // that Connection to stay.
-func (c *connectionEnvironmentCompiler) holdsFor(baseline phaseproxy.ProcessEnvironmentPlan, pinned string) func(*agentapi.SessionConfig) bool {
-	return func(config *agentapi.SessionConfig) bool {
+func (c *connectionEnvironmentCompiler) holdsFor(baseline phaseproxy.ProcessEnvironmentPlan, pinned string) func(*agentapi.RuntimeConfig) bool {
+	return func(config *agentapi.RuntimeConfig) bool {
 		if pinned != "" && !sessionConfigHasConnection(config, pinned) {
 			return false
 		}
-		opened := *c.session.Config
-		opened.ConfigEnv = config.ConfigEnv
-		opened.Connections = config.Connections
+		started := *c.session.Config
+		started.ConfigEnv = config.ConfigEnv
+		started.Connections = config.Connections
 		session := *c.session
-		session.Config = &opened
+		session.Config = &started
 		next, err := session.CompileProcessEnvironment(c.proxyURL, c.base, c.adapters)
 		return err == nil && processEnvironmentHolds(baseline, next)
 	}
 }
 
-func sessionConfigHasConnection(config *agentapi.SessionConfig, id string) bool {
+func sessionConfigHasConnection(config *agentapi.RuntimeConfig, id string) bool {
 	for _, connection := range config.Connections {
 		if connection.ConnectionID == id {
 			return true
@@ -225,7 +224,7 @@ func (h *controlHandler) connectionEnvironment(w http.ResponseWriter, req *http.
 		return
 	}
 	payload, marshalErr := json.Marshal(response)
-	if marshalErr != nil || manifestPayloadContains(payload, append(h.state.manifestPayloadForbiddenSecrets(), h.state.currentBackendCredential().Reveal())) {
+	if marshalErr != nil || manifestPayloadContains(payload, h.state.manifestPayloadForbiddenSecrets()) {
 		writeControlError(w, http.StatusBadGateway, "unsafe_connection_environment", "The Connection environment contained proxy-only material.", false)
 		return
 	}

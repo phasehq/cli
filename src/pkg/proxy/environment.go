@@ -26,8 +26,8 @@ const (
 	ManifestURL  = "http://" + ManifestHost + ManifestPath
 	ControlURL   = "http://" + ManifestHost
 	// ControlIntentHeader, set to "1", marks a control call the CLI itself
-	// makes. The routes that end or change the session require it, so a
-	// client that follows an upstream's redirect to ControlURL cannot reach them.
+	// makes. The route that stops the proxy requires it, so a client that
+	// follows an upstream's redirect to ControlURL cannot reach it.
 	ControlIntentHeader = "X-Phase-Control"
 
 	// TunnelHeader is in the proxy's answer to a CONNECT whose tunnel it serves

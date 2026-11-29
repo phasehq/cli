@@ -10,11 +10,10 @@ import (
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 )
 
-func headerInjectionSession(t *testing.T, credential, decoy string) *airuntime.ProxySession {
+func headerInjectionSession(t *testing.T, decoy string) *airuntime.ProxySession {
 	t.Helper()
 	session := decodeTestSession(t, map[string]any{
-		"schemaVersion": 1, "sessionUid": "session-decoys", "sessionCredential": credential,
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{
 			map[string]any{
@@ -35,14 +34,13 @@ func headerInjectionSession(t *testing.T, credential, decoy string) *airuntime.P
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &airuntime.ProxySession{Config: session, Client: client, CA: ca}
+	return &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
 }
 
-func postgresSession(t *testing.T, credential, decoy string) *airuntime.ProxySession {
+func postgresSession(t *testing.T, decoy string) *airuntime.ProxySession {
 	t.Helper()
 	session := decodeTestSession(t, map[string]any{
-		"schemaVersion": 1, "sessionUid": "session-pg", "sessionCredential": credential,
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{
 			map[string]any{
@@ -64,13 +62,13 @@ func postgresSession(t *testing.T, credential, decoy string) *airuntime.ProxySes
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &airuntime.ProxySession{Config: session, Client: client, CA: ca}
+	return &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
 }
 
 func TestDecoyHistoryRemembersGenerationsPerConnection(t *testing.T) {
 	history := newDecoyHistory()
-	first := headerInjectionSession(t, "backend-one", "decoy-one").Config.Connections[0]
-	second := headerInjectionSession(t, "backend-two", "decoy-two").Config.Connections[0]
+	first := headerInjectionSession(t, "decoy-one").Config.Connections[0]
+	second := headerInjectionSession(t, "decoy-two").Config.Connections[0]
 	history.remember([]agentapi.Connection{first})
 	history.remember([]agentapi.Connection{first})
 	views := history.previous(second)
@@ -104,9 +102,9 @@ func TestDecoyHistoryRemembersGenerationsPerConnection(t *testing.T) {
 
 func TestHTTPInjectionAcceptsPreviouslyIssuedDecoy(t *testing.T) {
 	engine := New()
-	previous := headerInjectionSession(t, "backend-one", "decoy-one")
+	previous := headerInjectionSession(t, "decoy-one")
 	engine.decoyHistory().remember(previous.Config.Connections)
-	current := headerInjectionSession(t, "backend-two", "decoy-two")
+	current := headerInjectionSession(t, "decoy-two")
 	state, err := newRuntimeStateWithCapability(current, "runtime-capability")
 	if err != nil {
 		t.Fatal(err)
@@ -145,9 +143,9 @@ func TestHTTPInjectionAcceptsPreviouslyIssuedDecoy(t *testing.T) {
 
 func TestProtocolBindingSelectionAcceptsPreviouslyIssuedDecoy(t *testing.T) {
 	engine := New()
-	previous := postgresSession(t, "backend-one", "decoy-one")
+	previous := postgresSession(t, "decoy-one")
 	engine.decoyHistory().remember(previous.Config.Connections)
-	current := postgresSession(t, "backend-two", "decoy-two")
+	current := postgresSession(t, "decoy-two")
 	state, err := newRuntimeStateWithCapability(current, "runtime-capability")
 	if err != nil {
 		t.Fatal(err)
@@ -172,18 +170,18 @@ func TestProtocolBindingSelectionAcceptsPreviouslyIssuedDecoy(t *testing.T) {
 	}
 }
 
-func TestEngineKeepsCapabilityAndHistoryAcrossSessions(t *testing.T) {
+func TestEngineKeepsCapabilityAndHistoryAcrossStarts(t *testing.T) {
 	engine := New()
-	first, err := engine.processRuntimeCapability("backend-one")
+	first, err := engine.processRuntimeCapability()
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := engine.processRuntimeCapability("backend-two")
+	second, err := engine.processRuntimeCapability()
 	if err != nil || second.Reveal() != first.Reveal() {
-		t.Fatalf("runtime capability must be stable across sessions: %v", err)
+		t.Fatalf("runtime capability must be stable across starts of the proxy: %v", err)
 	}
 	if engine.decoyHistory() != engine.decoyHistory() {
-		t.Fatal("decoy history must be shared by every session of one Engine")
+		t.Fatal("decoy history must be shared by every start of one Engine")
 	}
 	if (&Engine{}).decoyHistory() == nil {
 		t.Fatal("zero Engine must create its history lazily")

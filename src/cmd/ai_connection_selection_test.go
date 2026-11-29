@@ -24,7 +24,7 @@ func TestExecSelectedConnectionUsesPrivateChildEnvironment(t *testing.T) {
 		}
 		if r.URL.Path == phaseproxy.ManifestPath {
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "session-one",
+				"schemaVersion": 1,
 				"processEnvironment": phaseproxy.ProcessEnvironmentPlan{Set: map[string]string{
 					"PHASE_AI_ENABLED": "1", "PHASE_AI_RESERVED_ENV": "", "HTTP_PROXY": originalProxy, "http_proxy": originalProxy,
 					"HTTPS_PROXY": originalProxy, "https_proxy": originalProxy,

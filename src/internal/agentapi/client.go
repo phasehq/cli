@@ -27,12 +27,11 @@ import (
 	"github.com/phasehq/golang-sdk/v2/phase/network"
 )
 
-var credentialShapedText = regexp.MustCompile(`(?i)(?:pss_(?:user|service|agent):v\d+:[^\s"']+|psx_sess_[A-Za-z0-9_-]+|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|sk-(?:proj-|admin-)?[A-Za-z0-9_-]{16,})`)
+var credentialShapedText = regexp.MustCompile(`(?i)(?:pss_(?:user|service|agent):v\d+:[^\s"']+|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|sk-(?:proj-|admin-)?[A-Za-z0-9_-]{16,})`)
 
 const (
-	SchemaVersion           = 1
-	SessionCredentialHeader = "X-Phase-Session-Credential"
-	maxResponseBytes        = 4 << 20
+	SchemaVersion    = 1
+	maxResponseBytes = 4 << 20
 )
 
 type TokenType string
@@ -75,13 +74,11 @@ type Client struct {
 	httpClient    *http.Client
 	userAgent     string
 	requestClient *sdkagents.Client
-	sessionMu     sync.RWMutex
-	sessionUID    string
-	workflowID    string
 	// agentKey is set only for an Agent token: it is what lets this client
 	// open sealed Connection material. wrappedKeyShare is the server's half,
-	// taken from the latest session payload that carried one.
+	// taken from the latest config payload that carried one.
 	agentKey        *agentKeyShares
+	keyMu           sync.RWMutex
 	wrappedKeyShare SensitiveString
 }
 
@@ -139,9 +136,9 @@ func NewClient(host, durableToken string, httpClient *http.Client) (*Client, err
 		}
 		httpClient = &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	}
-	// Never allow net/http to replay the durable Authorization header or the
-	// per-session #1 to a redirect target. Clone the caller's client so this
-	// hardening does not mutate shared process state.
+	// Never allow net/http to replay the durable Authorization header to a
+	// redirect target. Clone the caller's client so this hardening does not
+	// mutate shared process state.
 	clonedHTTPClient := *httpClient
 	clonedHTTPClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -189,31 +186,6 @@ func agentAPILoopbackHost(host string) bool {
 }
 
 func (c *Client) TokenType() TokenType { return c.tokenType }
-
-func (c *Client) rememberSessionUID(sessionUID string) {
-	if strings.TrimSpace(sessionUID) == "" {
-		return
-	}
-	c.sessionMu.Lock()
-	c.sessionUID = sessionUID
-	c.sessionMu.Unlock()
-}
-
-func (c *Client) sdkRequestSession(credential SensitiveString) (sdkagents.SessionAuth, bool) {
-	if c.requestClient == nil {
-		return sdkagents.SessionAuth{}, false
-	}
-	c.sessionMu.RLock()
-	sessionUID := c.sessionUID
-	c.sessionMu.RUnlock()
-	if sessionUID == "" {
-		return sdkagents.SessionAuth{}, false
-	}
-	return sdkagents.SessionAuth{
-		SessionUID: sessionUID,
-		Credential: sdkagents.SensitiveString(credential.Reveal()),
-	}, true
-}
 
 // ParseDurableToken uses the shared SDK parser for current Agent, Personal
 // Access, and Service Account tokens. The small compatibility branch retains
@@ -275,22 +247,16 @@ func (c *Client) endpoint(segments ...string) string {
 	return u.String()
 }
 
-func (c *Client) do(ctx context.Context, method, endpoint string, requestBody, responseBody any, sessionCredential SensitiveString) error {
-	_, err := c.doWithStatus(ctx, method, endpoint, requestBody, responseBody, sessionCredential)
+func (c *Client) do(ctx context.Context, method, endpoint string, requestBody, responseBody any) error {
+	_, err := c.doRequest(ctx, method, endpoint, requestBody, responseBody, decodeAPIError)
 	return err
 }
 
-// doWithStatus is used only by forwarded routes whose successful HTTP status is
-// part of the Console contract (for example, request creation distinguishes a
-// newly created 201 response from a deduplicated/cooldown 200 response).
-func (c *Client) doWithStatus(ctx context.Context, method, endpoint string, requestBody, responseBody any, sessionCredential SensitiveString) (int, error) {
-	return c.doRequest(ctx, method, endpoint, requestBody, responseBody, sessionCredential, decodeAPIError)
-}
-
-// doRequest is the one hardened transport every Console call goes through:
-// no redirects, the response cap and bounded errors. decodeError turns a non-2xx
-// body into an error that never carries the body itself.
-func (c *Client) doRequest(ctx context.Context, method, endpoint string, requestBody, responseBody any, sessionCredential SensitiveString,
+// doRequest is the one hardened transport this client's own Console calls go
+// through: the token in the Authorization header and nothing else to say who
+// is calling, no redirects, the response cap and bounded errors. decodeError
+// turns a non-2xx body into an error that never carries the body itself.
+func (c *Client) doRequest(ctx context.Context, method, endpoint string, requestBody, responseBody any,
 	decodeError func(int, []byte, http.Header) error) (int, error) {
 	var body io.Reader
 	var requestPayload []byte
@@ -314,9 +280,6 @@ func (c *Client) doRequest(ctx context.Context, method, endpoint string, request
 	}
 	if requestBody != nil {
 		req.Header.Set("Content-Type", "application/json")
-	}
-	if credential := sessionCredential.Reveal(); credential != "" {
-		req.Header.Set(SessionCredentialHeader, credential)
 	}
 
 	resp, err := c.httpClient.Do(req)

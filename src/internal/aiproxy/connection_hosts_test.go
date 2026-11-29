@@ -40,7 +40,7 @@ func TestConnectionsThatChangeWhileASessionRunsAreReported(t *testing.T) {
 	refresh := func(connections ...map[string]any) {
 		t.Helper()
 		generation++
-		console.config = func() map[string]any { return customSessionPayload("", generation, connections...) }
+		console.config = func() map[string]any { return customConfigPayload(generation, connections...) }
 		if _, err := state.refreshConfig(context.Background()); err != nil {
 			t.Fatal(err)
 		}

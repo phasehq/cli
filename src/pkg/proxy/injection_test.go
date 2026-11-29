@@ -130,11 +130,11 @@ func TestReplacePathRegexRequiresCanonicalReplacement(t *testing.T) {
 }
 
 func TestConsoleGoldenContractCamelMaterialInjectsThroughSnakeCaseValueFrom(t *testing.T) {
-	payload, err := os.ReadFile("../../internal/agentapi/testdata/open_session_response.json")
+	payload, err := os.ReadFile("../../internal/agentapi/testdata/runtime_config_response.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var session agentapi.OpenSessionResponse
+	var session agentapi.RuntimeConfig
 	if err := json.Unmarshal(payload, &session); err != nil {
 		t.Fatal(err)
 	}
@@ -232,11 +232,11 @@ func TestAWSSigV4InjectionRejectsInvalidPresentSessionToken(t *testing.T) {
 }
 
 func TestAWSSigV4InjectionPreservesRedactedFailureSubtype(t *testing.T) {
-	payload, err := os.ReadFile("../../internal/agentapi/testdata/open_session_response.json")
+	payload, err := os.ReadFile("../../internal/agentapi/testdata/runtime_config_response.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var session agentapi.OpenSessionResponse
+	var session agentapi.RuntimeConfig
 	if err := json.Unmarshal(payload, &session); err != nil {
 		t.Fatal(err)
 	}

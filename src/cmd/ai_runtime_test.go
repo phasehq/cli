@@ -415,7 +415,7 @@ func TestAIExecAttachesToAuthenticatedActiveHookRuntime(t *testing.T) {
 		switch request.URL.Path {
 		case phaseproxy.ManifestPath:
 			_ = json.NewEncoder(writer).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "session-one",
+				"schemaVersion": 1,
 				"processEnvironment": phaseproxy.ProcessEnvironmentPlan{Set: map[string]string{
 					"PHASE_AI_ENABLED": "1", "PHASE_AI_RESERVED_ENV": "", "HTTP_PROXY": runtimeProxyURL, "http_proxy": runtimeProxyURL,
 					"HTTPS_PROXY": runtimeProxyURL, "https_proxy": runtimeProxyURL,

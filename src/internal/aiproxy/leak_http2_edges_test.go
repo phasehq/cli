@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/phasehq/cli/internal/agentapi"
+	"github.com/phasehq/cli/internal/airuntime"
 	"github.com/phasehq/cli/pkg/censor"
 	"golang.org/x/net/http2"
 )
@@ -308,17 +310,14 @@ func TestHTTP1ChunkedBodyWithNoEndToWaitForIsNotHeld(t *testing.T) {
 	}
 }
 
-// An HTTP/2 tunnel ends with its session, as a raw tunnel does: a stream that
-// is open breaks off at both ends, and no further one is served.
-func TestHTTP2TunnelEndsWithItsSession(t *testing.T) {
+// An HTTP/2 tunnel ends when the proxy stops serving, as a raw tunnel does: a
+// stream that is open breaks off at both ends, and no further one is served.
+func TestHTTP2TunnelEndsWhenTheProxyStopsServing(t *testing.T) {
 	for name, end := range map[string]func(*runtimeState){
-		"revoked": (*runtimeState).markRevoked,
-		// Nothing announces that a session's time is up.
-		"expired": func(state *runtimeState) {
-			state.mu.Lock()
-			state.expiresAt = time.Now()
-			state.mu.Unlock()
+		"access revoked": func(state *runtimeState) {
+			state.settleRefresh(&agentapi.Error{StatusCode: http.StatusUnauthorized, Code: airuntime.AccessRevokedCode})
 		},
+		"a config the Console could not confirm": (*runtimeState).setUnhealthy,
 	} {
 		rig, service := newConnectRig(t, leakModeCensor)
 		client := rig.clientOffering(rig.phaseRoots, false, true)
@@ -340,7 +339,7 @@ func TestHTTP2TunnelEndsWithItsSession(t *testing.T) {
 				t.Fatalf("%s: the stream ended as if it were whole: %v", name, err)
 			}
 		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: the stream outlived its session", name)
+			t.Fatalf("%s: the stream outlived the proxy's service", name)
 		}
 		service.waitFor(t, "the stream break off", func(call *connectCall) bool { return call.header.Get("X-Stream-Id") == name && call.gone })
 		before := service.count()
@@ -349,11 +348,11 @@ func TestHTTP2TunnelEndsWithItsSession(t *testing.T) {
 		if response, err := client.Do(request); err == nil {
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
-				t.Fatalf("%s: a stream was served after the session ended", name)
+				t.Fatalf("%s: a stream was served after the proxy stopped serving", name)
 			}
 		}
 		if service.count() != before {
-			t.Fatalf("%s: a request reached the service after the session ended", name)
+			t.Fatalf("%s: a request reached the service after the proxy stopped serving", name)
 		}
 	}
 }

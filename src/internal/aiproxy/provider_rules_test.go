@@ -78,7 +78,7 @@ func TestProviderRulesOnRefresh(t *testing.T) {
 
 	invalid := awsPolicyConnection(nil)
 	invalid["credentialEnvironment"] = []string{"AWS_ACCESS_KEY_ID,AWS_PROFILE"}
-	session := decodeTestSession(t, customSessionPayload("backend", 1, invalid))
+	session := decodeTestSession(t, customConfigPayload(1, invalid))
 	if _, err := parseBindings(session.Connections); err == nil || !strings.Contains(err.Error(), "credentialEnvironment") {
 		t.Fatalf("an invalid credential environment was accepted: %v", err)
 	}

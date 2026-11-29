@@ -1007,7 +1007,7 @@ func TestHTTP2IsOfferedOnlyWhereTheTableSaysAndNoConnectionCovers(t *testing.T) 
 
 	// A Connection's own host: flagged or not, its tunnel is HTTP/1.1 and its
 	// credential is attached as before.
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-custom", 1,
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-custom")
 	defer state.destroy()
 	bound, _ := newConnectRig(t, leakModeCensor)

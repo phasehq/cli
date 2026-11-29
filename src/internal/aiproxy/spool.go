@@ -19,9 +19,10 @@ import (
 
 const defaultEventSpoolBytes = int64(16 << 20)
 
+// spoolEnvelope is one spooled event with the run that recorded it.
 type spoolEnvelope struct {
 	SchemaVersion int            `json:"schemaVersion"`
-	SessionUID    string         `json:"sessionUid"`
+	Run           string         `json:"run"`
 	Event         agentapi.Event `json:"event"`
 }
 
@@ -30,13 +31,15 @@ type spoolRecord struct {
 	size int64
 }
 
+// eventSpool keeps the events of one run of the proxy on disk until the
+// Console has them. Each run has a folder of its own, named by its label.
 type eventSpool struct {
-	mu         sync.Mutex
-	directory  string
-	sessionUID string
-	maxBytes   int64
-	bytes      int64
-	records    map[string]spoolRecord
+	mu        sync.Mutex
+	directory string
+	run       string
+	maxBytes  int64
+	bytes     int64
+	records   map[string]spoolRecord
 }
 
 func defaultEventSpoolDirectory() (string, error) {
@@ -47,9 +50,9 @@ func defaultEventSpoolDirectory() (string, error) {
 	return filepath.Join(home, ".phase", "ai", "event-spool"), nil
 }
 
-func openEventSpool(baseDirectory, sessionUID string, maxBytes int64) (*eventSpool, error) {
-	if strings.TrimSpace(sessionUID) == "" {
-		return nil, errors.New("Agent event spool requires a session UID")
+func openEventSpool(baseDirectory, run string, maxBytes int64) (*eventSpool, error) {
+	if strings.TrimSpace(run) == "" {
+		return nil, errors.New("Agent event spool requires a run label")
 	}
 	if baseDirectory == "" {
 		var err error
@@ -61,12 +64,12 @@ func openEventSpool(baseDirectory, sessionUID string, maxBytes int64) (*eventSpo
 	if maxBytes <= 0 {
 		maxBytes = defaultEventSpoolBytes
 	}
-	digest := sha256.Sum256([]byte(sessionUID))
+	digest := sha256.Sum256([]byte(run))
 	directory := filepath.Join(baseDirectory, hex.EncodeToString(digest[:16]))
-	// The session's folder is created by the first event that needs spooling
-	// and removed once the spool drains, so a session with nothing to spool
-	// leaves nothing behind.
-	spool := &eventSpool{directory: directory, sessionUID: sessionUID, maxBytes: maxBytes, records: make(map[string]spoolRecord)}
+	// The run's folder is created by the first event that needs spooling and
+	// removed once the spool drains, so a run with nothing to spool leaves
+	// nothing behind.
+	spool := &eventSpool{directory: directory, run: run, maxBytes: maxBytes, records: make(map[string]spoolRecord)}
 	if _, err := spool.loadLocked(); err != nil {
 		return nil, err
 	}
@@ -79,7 +82,7 @@ func (s *eventSpool) Persist(event agentapi.Event) error {
 	if _, ok := s.records[event.EventID]; ok {
 		return nil
 	}
-	payload, err := json.Marshal(spoolEnvelope{SchemaVersion: agentapi.SchemaVersion, SessionUID: s.sessionUID, Event: event})
+	payload, err := json.Marshal(spoolEnvelope{SchemaVersion: agentapi.SchemaVersion, Run: s.run, Event: event})
 	if err != nil {
 		return fmt.Errorf("encode Agent audit event: %w", err)
 	}
@@ -123,7 +126,7 @@ func (s *eventSpool) Persist(event agentapi.Event) error {
 
 // createTemporaryLocked creates the spool folder when needed. The sweep may
 // remove an empty folder at any moment, so a create that finds the folder gone
-// makes it again rather than failing the session.
+// makes it again rather than failing the proxy.
 func (s *eventSpool) createTemporaryLocked() (*os.File, error) {
 	for attempt := 0; ; attempt++ {
 		if err := os.MkdirAll(s.directory, 0o700); err != nil {
@@ -139,7 +142,7 @@ func (s *eventSpool) createTemporaryLocked() (*os.File, error) {
 	}
 }
 
-// removeIfDrainedLocked deletes the session's folder once nothing is spooled.
+// removeIfDrainedLocked deletes the run's folder once nothing is spooled.
 // Remove refuses a folder that still holds anything.
 func (s *eventSpool) removeIfDrainedLocked() {
 	if len(s.records) == 0 {
@@ -190,7 +193,7 @@ func (s *eventSpool) loadLocked() ([]agentapi.Event, error) {
 			return nil, fmt.Errorf("read Agent event spool entry: %w", err)
 		}
 		var envelope spoolEnvelope
-		if err := json.Unmarshal(payload, &envelope); err != nil || envelope.SchemaVersion != agentapi.SchemaVersion || envelope.SessionUID != s.sessionUID || envelope.Event.EventID == "" {
+		if err := json.Unmarshal(payload, &envelope); err != nil || envelope.SchemaVersion != agentapi.SchemaVersion || envelope.Run != s.run || envelope.Event.EventID == "" {
 			return nil, fmt.Errorf("Agent event spool entry %q is invalid", entry.Name())
 		}
 		if _, duplicate := records[envelope.Event.EventID]; duplicate {

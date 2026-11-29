@@ -116,8 +116,8 @@ type hookRuntimeLock struct {
 	Generation string    `json:"generation"`
 	PID        int       `json:"pid,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
-	// RecyclingAt is when the daemon last withdrew its state to reopen its
-	// session; setup may stop it then as during a startup.
+	// RecyclingAt is when the daemon last withdrew its state to start its
+	// proxy again; setup may stop it then as during a startup.
 	RecyclingAt time.Time `json:"recyclingAt,omitempty"`
 }
 
@@ -348,10 +348,10 @@ func runAIRuntimeDaemon(cmd *cobra.Command, args []string) error {
 	var lastPlan phaseproxy.ProcessEnvironmentPlan
 	var lastConnections []aiproxy.EndpointConnection
 
-	// One Engine serves every session cycle of this daemon. It keeps the proxy
+	// One Engine serves every cycle of this daemon. It keeps the proxy
 	// capability and the memory of earlier decoy generations, so a shell or a
 	// long-running process provisioned before a recycle (a Connection or
-	// credential edit in the Console) keeps working through the new session.
+	// credential edit in the Console) keeps working through the next start.
 	engine := hookNewProxyEngine()
 	engine.Stdout = io.Discard
 	engine.Stderr = io.Discard
@@ -404,7 +404,7 @@ func runAIRuntimeDaemon(cmd *cobra.Command, args []string) error {
 
 		err = runtimeInstance.ServeManaged(cycleContext, engine)
 		cycleCancel()
-		recycling := cycleStarted && (errors.Is(err, airuntime.ErrSessionReprovisionRequired) || errors.Is(err, airuntime.ErrSessionExpired))
+		recycling := cycleStarted && errors.Is(err, airuntime.ErrSessionReprovisionRequired)
 		if recycling {
 			_ = updateHookRuntimeLock(lockPath, generation, func(lock *hookRuntimeLock) { lock.RecyclingAt = time.Now().UTC() })
 		}
@@ -433,17 +433,13 @@ func runAIRuntimeDaemon(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 		if disabled && (cycleStarted || !refreshDeadline.IsZero()) {
-			// Disabled while serving or recycling: do not open another session.
+			// Disabled while serving or recycling: do not start the proxy again.
 			stopReason = "shutdown"
 			return nil
 		}
 
 		if recycling {
-			reason := "environment_changed"
-			if errors.Is(err, airuntime.ErrSessionExpired) {
-				reason = "hard_expiry"
-			}
-			appendLifecycleEvent(directory, "session_recycle", reason)
+			appendLifecycleEvent(directory, "session_recycle", "environment_changed")
 			refreshDeadline = time.Now().Add(hookRecycleTimeout)
 			retryAttempt = 0
 			continue
@@ -642,7 +638,7 @@ func loadPhaseRuntimePlanFromProxy(ctx context.Context, rawProxyURL string) (pha
 	}
 	plan := manifest.ProcessEnvironment
 	proxyURL := firstMapValue(plan.Set, "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
-	if manifest.SchemaVersion != agentapi.SchemaVersion || manifest.SessionUID == "" ||
+	if manifest.SchemaVersion != agentapi.SchemaVersion ||
 		plan.Set["PHASE_AI_ENABLED"] != "1" || proxyURL != rawProxyURL {
 		return phaseproxy.ProcessEnvironmentPlan{}, errors.New("Phase Agent environment does not match the managed runtime")
 	}
@@ -755,15 +751,15 @@ func probePhaseProxy(ctx context.Context, rawProxyURL string) error {
 	return nil
 }
 
-// requestHookRuntimeShutdown uses the proxy's process-local capability to
-// revoke the backend Agent session and trigger an orderly local daemon stop.
-// It is the Windows equivalent of interrupting the detached Unix daemon.
+// requestHookRuntimeShutdown uses the proxy's process-local capability to ask
+// the daemon for an orderly stop. Nothing is asked of the Console. It is the
+// Windows equivalent of interrupting the detached Unix daemon.
 func requestHookRuntimeShutdown(ctx context.Context, rawProxyURL string) error {
 	client, err := phaseProxyHTTPClient(rawProxyURL)
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, phaseproxy.ControlURL+"/v1/revoke", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, phaseproxy.ControlURL+"/v1/stop", nil)
 	if err != nil {
 		return err
 	}
@@ -776,9 +772,9 @@ func requestHookRuntimeShutdown(ctx context.Context, rawProxyURL string) error {
 	if response.StatusCode != http.StatusOK {
 		return errors.New("Phase runtime shutdown control was rejected")
 	}
-	var revoked agentapi.RevokeResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&revoked); err != nil ||
-		revoked.SchemaVersion != agentapi.SchemaVersion || revoked.SessionUID == "" || revoked.RevokedAt.IsZero() {
+	var stopped remoteapi.StopResponse
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&stopped); err != nil ||
+		stopped.SchemaVersion != agentapi.SchemaVersion || !stopped.Stopping {
 		return errors.New("Phase runtime shutdown response is invalid")
 	}
 	return nil

@@ -12,16 +12,19 @@ import (
 )
 
 func TestCanonicalFixturesRoundTrip(t *testing.T) {
-	t.Run("open request", func(t *testing.T) {
-		value := fixtureRoundTrip[OpenSessionRequest](t, "open_session_request.json")
+	t.Run("config request", func(t *testing.T) {
+		value := fixtureRoundTrip[RuntimeEnvelope](t, "runtime_config_request.json")
 		if value.Client.InjectionActions[len(value.Client.InjectionActions)-1] != InjectionPGHandshake {
 			t.Fatalf("last injection action = %q, want %q", value.Client.InjectionActions[len(value.Client.InjectionActions)-1], InjectionPGHandshake)
 		}
+		if !validRunLabel(value.Run) || value.WorkflowID == "" || value.HarnessLabel == "" {
+			t.Fatalf("envelope did not decode: %+v", value)
+		}
 	})
-	t.Run("open response", func(t *testing.T) {
-		value := fixtureRoundTrip[OpenSessionResponse](t, "open_session_response.json")
-		if got := value.SessionCredential.Reveal(); got != "psx_sess_REDACTED_REVEAL_ONCE" {
-			t.Fatalf("session credential did not decode")
+	t.Run("config response", func(t *testing.T) {
+		value := fixtureRoundTrip[RuntimeConfigResponse](t, "runtime_config_response.json")
+		if !validRunLabel(value.Run) {
+			t.Fatalf("config response run = %q", value.Run)
 		}
 		if len(value.Connections) != 1 || value.Connections[0].Injection.Action != InjectionAWSSigV4 {
 			t.Fatalf("runtime connection did not decode: %+v", value.Connections)
@@ -45,24 +48,6 @@ func TestCanonicalFixturesRoundTrip(t *testing.T) {
 			t.Fatalf("AWS session-token decoy material = %q", got)
 		}
 	})
-	t.Run("refresh response", func(t *testing.T) {
-		fixtureRoundTrip[RefreshConfigResponse](t, "refresh_session_response.json")
-	})
-	t.Run("discover response", func(t *testing.T) {
-		value := fixtureRoundTrip[DiscoverResponse](t, "discover_response.json")
-		if len(value.Connections) != 1 {
-			t.Fatalf("discover connections = %d, want 1", len(value.Connections))
-		}
-		if err := value.Connections[0].ValidateEnvironmentBindings(); err != nil {
-			t.Fatalf("canonical discover environment bindings rejected: %v", err)
-		}
-		if got := value.Connections[0].ConfigEnv["AWS_DEFAULT_REGION"]; got != "us-east-1" {
-			t.Fatalf("discover connection config environment region = %q", got)
-		}
-		if got := value.Connections[0].AgentEnv["AWS_SESSION_TOKEN"]; got != "phx_aws_session_REDACTED_DECOY" {
-			t.Fatalf("discover AWS session-token environment decoy = %q", got)
-		}
-	})
 	t.Run("capabilities response", func(t *testing.T) {
 		value := fixtureRoundTrip[CapabilitiesResponse](t, "capabilities_response.json")
 		if err := value.Validate(); err != nil {
@@ -73,9 +58,12 @@ func TestCanonicalFixturesRoundTrip(t *testing.T) {
 		}
 	})
 	t.Run("events request", func(t *testing.T) {
-		value := fixtureRoundTrip[EventBatch](t, "events_request.json")
+		value := fixtureRoundTrip[runtimeEventsRequest](t, "events_request.json")
 		if len(value.Events) != 1 || value.Events[0].Port == nil || *value.Events[0].Port != 443 {
 			t.Fatalf("event destination port did not round-trip: %+v", value.Events)
+		}
+		if !validRunLabel(value.Run) || value.BatchID == "" {
+			t.Fatalf("events request did not carry its run and batch: %+v", value)
 		}
 	})
 	t.Run("error response", func(t *testing.T) {
@@ -108,23 +96,26 @@ func TestCheckedInFixturesMatchConsoleCanonicalFixtures(t *testing.T) {
 	}
 }
 
-func TestDiscoverTypesCannotContainRuntimeSecrets(t *testing.T) {
-	responseType := reflect.TypeOf(DiscoverResponse{})
-	if _, exists := responseType.FieldByName("SessionCredential"); exists {
-		t.Fatal("DiscoverResponse must not have SessionCredential")
+// A runtime call is authenticated by the token alone and the Console keeps no
+// row for a run, so no wire type has anything of a session left in it.
+func TestRuntimeTypesCarryNothingOfASession(t *testing.T) {
+	for _, value := range []interface{}{
+		RuntimeEnvelope{}, RuntimeConfigResponse{}, ContextResponse{}, CapabilitiesResponse{}, ShipEventsResponse{},
+	} {
+		valueType := reflect.TypeOf(value)
+		for index := 0; index < valueType.NumField(); index++ {
+			field := valueType.Field(index)
+			name := strings.ToLower(field.Name + " " + field.Tag.Get("json"))
+			if strings.Contains(name, "session") || strings.Contains(name, "expiresat") {
+				t.Errorf("%s still has the field %s", valueType.Name(), field.Name)
+			}
+		}
 	}
-	connectionType := reflect.TypeOf(DiscoverConnection{})
-	if _, exists := connectionType.FieldByName("SecretMaterial"); exists {
-		t.Fatal("DiscoverConnection must not have SecretMaterial")
-	}
-
-	discover := fixtureRoundTrip[DiscoverResponse](t, "discover_response.json")
-	encoded, err := json.Marshal(discover)
-	if err != nil {
-		t.Fatalf("Marshal discover: %v", err)
-	}
-	if bytes.Contains(encoded, []byte("sessionCredential")) || bytes.Contains(encoded, []byte("secretMaterial")) {
-		t.Fatalf("discover encoded forbidden fields: %s", encoded)
+	clientType := reflect.TypeOf((*Client)(nil))
+	for index := 0; index < clientType.NumMethod(); index++ {
+		if name := clientType.Method(index).Name; strings.Contains(name, "Session") || name == "Discover" {
+			t.Errorf("Client still has %s", name)
+		}
 	}
 }
 
@@ -139,12 +130,10 @@ func TestAgentRuntimeDoesNotOwnProducerLeaseManagement(t *testing.T) {
 }
 
 func TestSensitiveMaterialIsRedactedFromFmt(t *testing.T) {
-	const sessionSecret = "session-secret-sentinel"
 	const liveSecret = "live-secret-sentinel"
 	const adapterDecoy = "postgres-decoy-sentinel"
-	response := OpenSessionResponse{
-		SessionUID:        "session-123",
-		SessionCredential: SensitiveString(sessionSecret),
+	response := RuntimeConfigResponse{
+		Run: "run-0123456789abcdef",
 		Connections: []RuntimeConnection{{
 			DecoyMaterial: DecoyMaterial{"password": adapterDecoy},
 			AgentEnv:      AgentEnvironment{"PGPASSWORD": adapterDecoy},
@@ -155,25 +144,12 @@ func TestSensitiveMaterialIsRedactedFromFmt(t *testing.T) {
 			SecretMaterial: SecretMaterial{"password": liveSecret},
 		}},
 	}
-	discover := DiscoverResponse{Connections: []DiscoverConnection{{
-		DecoyMaterial: DecoyMaterial{"password": adapterDecoy},
-		AgentEnv:      AgentEnvironment{"PGPASSWORD": adapterDecoy},
-		EnvironmentBindings: []EnvironmentBinding{{
-			Name: "PGPASSWORD", Action: EnvironmentBindingSet, Source: EnvironmentSourceDecoy,
-			SourceField: "password", Sensitive: true, SystemManaged: true,
-		}},
-	}}}
-
 	for _, formatted := range []string{
 		fmt.Sprintf("%v", response),
 		fmt.Sprintf("%+v", response),
 		fmt.Sprintf("%#v", response),
-		fmt.Sprintf("%+v", discover),
-		fmt.Sprintf("%#v", discover),
-		fmt.Sprintf("%+v", response.SessionAuth()),
 	} {
-		if strings.Contains(formatted, sessionSecret) || strings.Contains(formatted, adapterDecoy) ||
-			strings.Contains(formatted, liveSecret) {
+		if strings.Contains(formatted, adapterDecoy) || strings.Contains(formatted, liveSecret) {
 			t.Fatalf("fmt leaked sensitive material: %s", formatted)
 		}
 		if !strings.Contains(formatted, redactedValue) {
@@ -185,8 +161,7 @@ func TestSensitiveMaterialIsRedactedFromFmt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Marshal response: %v", err)
 	}
-	if !bytes.Contains(encoded, []byte(sessionSecret)) || !bytes.Contains(encoded, []byte(adapterDecoy)) ||
-		!bytes.Contains(encoded, []byte(liveSecret)) {
+	if !bytes.Contains(encoded, []byte(adapterDecoy)) || !bytes.Contains(encoded, []byte(liveSecret)) {
 		t.Fatal("wire JSON must retain material for the typed transport")
 	}
 

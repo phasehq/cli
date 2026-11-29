@@ -10,7 +10,7 @@ import (
 )
 
 // decodeProviderRules decodes the rules the service's manifest sends into the
-// Connection, as a session payload carries them. (providerrulestest imports
+// Connection, as a config payload carries them. (providerrulestest imports
 // this package, so its files are read directly here.)
 func decodeProviderRules(t *testing.T, connection *Connection) {
 	t.Helper()
@@ -23,7 +23,7 @@ func decodeProviderRules(t *testing.T, connection *Connection) {
 	}
 }
 
-func TestProviderRulesDecodeFromTheSessionPayload(t *testing.T) {
+func TestProviderRulesDecodeFromTheConfigPayload(t *testing.T) {
 	aws := Connection{ServiceType: "aws"}
 	decodeProviderRules(t, &aws)
 	if aws.SecretGuard.Unsupported() || len(aws.SecretGuard.Operations["sts"]) == 0 ||
@@ -54,14 +54,14 @@ func TestCredentialEnvironmentNamesAreBounded(t *testing.T) {
 	}
 }
 
-// The canonical session fixture carries the AWS rules the manifest sends, and
+// The canonical config fixture carries the AWS rules the manifest sends, and
 // its AWS Connection is usable.
-func TestCanonicalSessionFixtureCarriesTheAWSProviderRules(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "open_session_response.json"))
+func TestCanonicalConfigFixtureCarriesTheAWSProviderRules(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "runtime_config_response.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var response OpenSessionResponse
+	var response RuntimeConfig
 	if err := json.Unmarshal(raw, &response); err != nil {
 		t.Fatal(err)
 	}

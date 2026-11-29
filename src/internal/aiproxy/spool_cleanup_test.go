@@ -10,7 +10,7 @@ import (
 
 func TestEventSpoolFolderExistsOnlyWhileEventsWait(t *testing.T) {
 	base := t.TempDir()
-	spool, err := openEventSpool(base, "session-cleanup", 0)
+	spool, err := openEventSpool(base, "run-cleanup-0123456789", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

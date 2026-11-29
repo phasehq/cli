@@ -20,7 +20,7 @@ func TestANameThatHoldsTheWithheldValueIsWithheldToo(t *testing.T) {
 	elsewhere["identifiers"] = map[string]string{"account": "acct-" + exposedCustomValue}
 	safe := resolvedCustomConnection("connection-safe", "safe-live-value-0123456789")
 	safe["connectionName"], safe["credentialName"] = "Search", "Search key"
-	_, response := openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("", named, elsewhere, safe))
+	_, response := fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("", named, elsewhere, safe))
 
 	withheld := response.Connections[0]
 	if withheld.MaterialFailure() != MaterialFailureExposed || withheld.ConnectionName != WithheldConnectionName || withheld.CredentialName != WithheldConnectionName {

@@ -15,8 +15,8 @@ import (
 )
 
 // App secrets are read and written through the Console's plaintext secrets
-// API for server-side encrypted apps, with the Agent token alone: no session
-// is needed and no environment key ever reaches this process. The Console
+// API for server-side encrypted apps, with the Agent token alone: no
+// environment key ever reaches this process. The Console
 // checks the Workflow's app Connections on every call, so expiry and
 // revocation take effect on the next one.
 
@@ -81,7 +81,7 @@ func (c *Client) AppAccess(ctx context.Context) (*AppAccessResponse, error) {
 		return nil, errors.New("token is not a Phase Agent token")
 	}
 	var response AppAccessResponse
-	if _, err := c.doRequest(ctx, http.MethodGet, c.endpoint("app-access"), nil, &response, "", decodeAppSecretsError); err != nil {
+	if _, err := c.doRequest(ctx, http.MethodGet, c.endpoint("app-access"), nil, &response, decodeAppSecretsError); err != nil {
 		return nil, err
 	}
 	if response.SchemaVersion != SchemaVersion {
@@ -103,7 +103,7 @@ func (c *Client) ListAppSecrets(ctx context.Context, query AppSecretsQuery) ([]A
 		values.Set("raw", "true")
 	}
 	var secrets []AppSecret
-	if _, err := c.doRequest(ctx, http.MethodGet, c.secretsEndpoint(values), nil, &secrets, "", decodeAppSecretsError); err != nil {
+	if _, err := c.doRequest(ctx, http.MethodGet, c.secretsEndpoint(values), nil, &secrets, decodeAppSecretsError); err != nil {
 		return nil, err
 	}
 	return secrets, nil
@@ -127,7 +127,7 @@ func (c *Client) DeleteAppSecrets(ctx context.Context, appID, env string, ids []
 func (c *Client) writeAppSecrets(ctx context.Context, method, appID, env string, body any) error {
 	// The response echoes the written secrets with their values; nothing
 	// reads it, so it is not decoded.
-	_, err := c.doRequest(ctx, method, c.secretsEndpoint(c.environmentQuery(appID, env)), body, nil, "", decodeAppSecretsError)
+	_, err := c.doRequest(ctx, method, c.secretsEndpoint(c.environmentQuery(appID, env)), body, nil, decodeAppSecretsError)
 	return err
 }
 

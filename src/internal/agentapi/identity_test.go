@@ -6,25 +6,20 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 func identityToken(prefix string) string {
 	return prefix + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
 }
 
-// The session the Console opens says whose it is, and so does its config.
-// The client asks no other route for it, and an older Console's says nothing.
-func TestSessionPayloadNamesItsOrganisationAndPrincipal(t *testing.T) {
+// The config the Console sends says whose it is. The client asks no other
+// route for it, and a config that names nobody says nothing.
+func TestConfigNamesItsOrganisationAndPrincipal(t *testing.T) {
 	var paths []string
 	identity := `,"organisation":{"id":"org-1"},"principal":{"type":"user","id":"member-1"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.Method+" "+r.URL.Path)
-		body := `{"schemaVersion":1,"sessionUid":"session-1","expiresAt":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","configGeneration":1,"configEnv":{},"connections":[]` + identity
-		if r.Method == http.MethodPost {
-			body += `,"sessionCredential":"a-session-capability"`
-		}
-		_, _ = w.Write([]byte(body + "}"))
+		_, _ = w.Write([]byte(`{"schemaVersion":1,"run":"` + testRun + `","configGeneration":1,"configEnv":{},"connections":[]` + identity + "}"))
 	}))
 	defer server.Close()
 	for _, named := range []bool{true, false} {
@@ -37,30 +32,30 @@ func TestSessionPayloadNamesItsOrganisationAndPrincipal(t *testing.T) {
 		if err != nil || client.Host() != server.URL {
 			t.Fatalf("the client's host is %q: %v", client.Host(), err)
 		}
-		opened, err := client.OpenSession(context.Background(), OpenSessionRequest{WorkflowID: "workflow-1"})
+		started, err := client.FetchConfig(context.Background(), testEnvelope("workflow-1"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		config, err := client.RefreshSession(context.Background(), opened.SessionUID, opened.SessionCredential)
+		refreshed, err := client.FetchConfig(context.Background(), testEnvelope("workflow-1"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for where, session := range map[string]SessionConfig{"open": opened.SessionConfig, "config": *config} {
+		for where, config := range map[string]*RuntimeConfig{"start": started, "refresh": refreshed} {
 			if !named {
-				if session.Organisation != nil || session.Principal != nil {
-					t.Fatalf("%s: an older Console's session was given an identity", where)
+				if config.Organisation != nil || config.Principal != nil {
+					t.Fatalf("%s: a config that names nobody was given an identity", where)
 				}
 				continue
 			}
-			if session.Organisation == nil || session.Organisation.ID != "org-1" || session.Principal == nil || *session.Principal != (SessionPrincipal{Type: IdentityUser, ID: "member-1"}) {
-				t.Fatalf("%s: %+v %+v", where, session.Organisation, session.Principal)
+			if config.Organisation == nil || config.Organisation.ID != "org-1" || config.Principal == nil || *config.Principal != (RuntimePrincipal{Type: IdentityUser, ID: "member-1"}) {
+				t.Fatalf("%s: %+v %+v", where, config.Organisation, config.Principal)
 			}
 		}
-		if len(paths) != 2 || paths[0] != "POST /service/public/v1/agents/sessions/" || paths[1] != "GET /service/public/v1/agents/sessions/session-1/config/" {
+		if len(paths) != 2 || paths[0] != "POST /service/public/v1/agents/runtime/config/" || paths[1] != paths[0] {
 			t.Fatalf("the client asked %v", paths)
 		}
 	}
-	// The kinds are a session's principal types, by the token's own kind.
+	// The kinds are a config's principal types, by the token's own kind.
 	for prefix, kind := range map[string]string{"pss_user:v1:": "user", "pss_agent:v1:": "agent", "pss_service:v2:": "service_account", "pss_service:v1:": ""} {
 		client, err := NewClient(server.URL, identityToken(prefix), server.Client())
 		if err != nil || client.TokenType().IdentityKind() != kind {
@@ -75,8 +70,7 @@ func TestClientHostIsWhereItsConsoleIsServed(t *testing.T) {
 	var asked string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked = r.URL.Path
-		_, _ = w.Write([]byte(`{"schemaVersion":1,"sessionUid":"session-1","sessionCredential":"a-session-capability","expiresAt":"` +
-			time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","configGeneration":1,"configEnv":{},"connections":[]}`))
+		_, _ = w.Write([]byte(`{"schemaVersion":1,"run":"` + testRun + `","configGeneration":1,"configEnv":{},"connections":[]}`))
 	}))
 	defer server.Close()
 	for given, served := range map[string]string{
@@ -91,10 +85,10 @@ func TestClientHostIsWhereItsConsoleIsServed(t *testing.T) {
 		if client.Host() != server.URL+served {
 			t.Errorf("given %q, the client's host is %q, want %q", given, client.Host(), server.URL+served)
 		}
-		if _, err := client.OpenSession(context.Background(), OpenSessionRequest{}); err != nil {
+		if _, err := client.FetchConfig(context.Background(), testEnvelope("")); err != nil {
 			t.Fatalf("%q: %v", given, err)
 		}
-		if want := strings.ReplaceAll(served, "%20", " ") + "/service/public/v1/agents/sessions/"; asked != want {
+		if want := strings.ReplaceAll(served, "%20", " ") + "/service/public/v1/agents/runtime/config/"; asked != want {
 			t.Errorf("given %q, the client asked %q: its host %q is not where it asks", given, asked, client.Host())
 		}
 	}

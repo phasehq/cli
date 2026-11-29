@@ -90,7 +90,7 @@ func TestTunnelRefusesARequestTargetThatIsNotAPath(t *testing.T) {
 	connection := packagedHTTPPayload(policy)
 	connection["hosts"] = []any{map[string]any{"match": "exact", "value": host, "port": mustPort(t, port)}}
 	client, shipped := eventConsole(t)
-	payload := customSessionPayload("psx_sess_request_target_0123456789", 1, connection)
+	payload := customConfigPayload(1, connection)
 	running := serveCustomEngine(t, client, decodeTestSession(t, payload), upstream.Client().Transport)
 	defer running.stop()
 

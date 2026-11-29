@@ -264,7 +264,7 @@ func TestPostgresSnapshotRejectsRefreshedCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	initial := postgresRefreshSession(t, client, 1, "old-live-password")
+	initial := postgresProxySession(t, client, 1, "old-live-password")
 	state, err := newRuntimeStateWithCapability(initial, "postgres-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
@@ -280,8 +280,8 @@ func TestPostgresSnapshotRejectsRefreshedCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refreshed := postgresRefreshSession(t, client, 2, "rotated-live-password")
-	if err := state.replaceConfig(&refreshed.Config.SessionConfig); err != nil {
+	refreshed := postgresProxySession(t, client, 2, "rotated-live-password")
+	if err := state.replaceConfig(refreshed.Config); err != nil {
 		t.Fatal(err)
 	}
 	if err := state.validateProtocolBinding(snapshot); err == nil {
@@ -298,14 +298,14 @@ func TestPostgresSnapshotRejectsRefreshedCredential(t *testing.T) {
 	}
 }
 
-func TestProtocolConnectionClosesPromptlyOnSessionRevocation(t *testing.T) {
+func TestProtocolConnectionClosesPromptlyWhenAccessIsRevoked(t *testing.T) {
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }))
 	defer console.Close()
 	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(postgresRefreshSession(t, client, 1, "live-password"), "postgres-runtime-capability")
+	state, err := newRuntimeStateWithCapability(postgresProxySession(t, client, 1, "live-password"), "postgres-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestProtocolConnectionClosesPromptlyOnSessionRevocation(t *testing.T) {
 	adapters := &protocolAdapters{state: state}
 	stop := make(chan struct{})
 	go adapters.watchProtocolRoute(context.Background(), proxySide, "grant-pg", route, 5432, stop)
-	state.markRevoked()
+	state.settleRefresh(&agentapi.Error{StatusCode: http.StatusUnauthorized, Code: airuntime.AccessRevokedCode})
 	_ = clientSide.SetReadDeadline(time.Now().Add(time.Second))
 	var value [1]byte
 	if _, err := clientSide.Read(value[:]); err == nil {
@@ -332,40 +332,57 @@ func TestProtocolConnectionClosesPromptlyOnSessionRevocation(t *testing.T) {
 	close(stop)
 }
 
-func TestProtocolConnectionClosesAtSessionExpiry(t *testing.T) {
+// A protocol connection ends by the clock only for what its Connection says:
+// the credential's expiry or the grant's time limit. Nothing signals a state
+// change then, as when the monitor is held up by a slow refresh. A Connection
+// with neither stays open: the proxy has no time limit of its own.
+func TestProtocolConnectionClosesAtItsConnectionsExpiryAndNeverOnItsOwn(t *testing.T) {
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }))
 	defer console.Close()
 	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(postgresRefreshSession(t, client, 1, "live-password"), "postgres-runtime-capability")
-	if err != nil {
-		t.Fatal(err)
+	watch := func(t *testing.T, limit func(*agentapi.Connection, time.Time)) net.Conn {
+		t.Helper()
+		state, err := newRuntimeStateWithCapability(postgresProxySession(t, client, 1, "live-password"), "postgres-runtime-capability")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(state.destroy)
+		if limit != nil {
+			state.mu.Lock()
+			limit(&state.bindings[0].connection, time.Now().Add(200*time.Millisecond))
+			state.mu.Unlock()
+		}
+		proxySide, clientSide := net.Pipe()
+		stop := make(chan struct{})
+		t.Cleanup(func() { close(stop); _ = clientSide.Close() })
+		go (&protocolAdapters{state: state}).watchProtocolRoute(context.Background(), proxySide, "grant-pg",
+			protocolRoute{protocol: "postgres", host: "database.internal", port: 5432}, 5432, stop)
+		return clientSide
 	}
-	defer state.destroy()
-	// Nothing signals a state change at expiry, as when the monitor is held
-	// up by a slow refresh.
-	state.mu.Lock()
-	state.expiresAt = time.Now().Add(200 * time.Millisecond)
-	state.mu.Unlock()
-	proxySide, clientSide := net.Pipe()
-	defer clientSide.Close()
-	stop := make(chan struct{})
-	defer close(stop)
-	go (&protocolAdapters{state: state}).watchProtocolRoute(context.Background(), proxySide, "grant-pg",
-		protocolRoute{protocol: "postgres", host: "database.internal", port: 5432}, 5432, stop)
-	_ = clientSide.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := clientSide.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("protocol connection outlived session expiry: %v", err)
+	for name, limit := range map[string]func(*agentapi.Connection, time.Time){
+		"the credential's expiry": func(connection *agentapi.Connection, at time.Time) { connection.CredentialExpiresAt = &at },
+		"the grant's time limit":  func(connection *agentapi.Connection, at time.Time) { connection.GrantExpiresAt = &at },
+	} {
+		clientSide := watch(t, limit)
+		_ = clientSide.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := clientSide.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("protocol connection outlived %s: %v", name, err)
+		}
+	}
+	clientSide := watch(t, nil)
+	_ = clientSide.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+	if _, err := clientSide.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("a protocol connection with no expiry of its own was closed: %v", err)
 	}
 }
 
-func postgresRefreshSession(t *testing.T, client *agentapi.Client, generation int, password string) *airuntime.ProxySession {
+func postgresProxySession(t *testing.T, client *agentapi.Client, generation int, password string) *airuntime.ProxySession {
 	t.Helper()
 	session := decodeTestSession(t, map[string]any{
-		"schemaVersion": 1, "sessionUid": "refresh-pg", "sessionCredential": "refresh-capability",
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": generation, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-pg", "connectionId": "pg", "credentialId": "pg-cred", "serviceType": "postgres", "protocol": "postgres",
@@ -380,7 +397,7 @@ func postgresRefreshSession(t *testing.T, client *agentapi.Client, generation in
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &airuntime.ProxySession{Config: session, Client: client, CA: ca}
+	return &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
 }
 
 func TestPGStartupPacketForwardsClientSettingsDeterministically(t *testing.T) {
@@ -487,7 +504,7 @@ func TestPostgresProxyRefusesCredentialChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(postgresRefreshSession(t, client, 1, "live-password"), "postgres-runtime-capability")
+	state, err := newRuntimeStateWithCapability(postgresProxySession(t, client, 1, "live-password"), "postgres-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}

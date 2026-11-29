@@ -101,16 +101,11 @@ func TestEngineServesCustomConnectionsEndToEnd(t *testing.T) {
 			},
 		}
 	}
-	sessionPayload := func(credential string, generation int, billingValue string) map[string]any {
-		payload := map[string]any{
-			"schemaVersion": 1, "sessionUid": "session-e2e",
-			"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+	configPayload := func(generation int, billingValue string) map[string]any {
+		return map[string]any{
+			"schemaVersion": 1, "run": testRun,
 			"configGeneration": generation, "configEnv": map[string]string{}, "connections": connections(billingValue),
 		}
-		if credential != "" {
-			payload["sessionCredential"] = credential
-		}
-		return payload
 	}
 
 	var refreshes atomic.Int32
@@ -118,16 +113,16 @@ func TestEngineServesCustomConnectionsEndToEnd(t *testing.T) {
 	var events strings.Builder
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/events/"):
+		case strings.HasSuffix(r.URL.Path, "/runtime/events/"):
 			body, _ := io.ReadAll(r.Body)
 			eventsMu.Lock()
 			events.Write(body)
 			eventsMu.Unlock()
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = io.WriteString(w, `{"schemaVersion":1,"accepted":1,"duplicates":0}`)
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config/"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runtime/config/"):
 			refreshes.Add(1)
-			_ = json.NewEncoder(w).Encode(sessionPayload("", 2, secondLive))
+			_ = json.NewEncoder(w).Encode(configPayload(2, secondLive))
 		default:
 			t.Errorf("unexpected console route: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -138,7 +133,7 @@ func TestEngineServesCustomConnectionsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := decodeTestSession(t, sessionPayload("psx_sess_custom_e2e_0123456789", 1, firstLive))
+	session := decodeTestSession(t, configPayload(1, firstLive))
 	running := serveCustomEngine(t, client, session, billing.Client().Transport)
 	endpoints, httpClient, stop := running.endpoints, running.client, running.stop
 	defer stop()
@@ -237,7 +232,7 @@ func TestEngineServesCustomConnectionsEndToEnd(t *testing.T) {
 		!strings.Contains(shipped, `"eventId":"`+refusedEvent+`"`) {
 		t.Fatalf("events of the billing Connection = %s", shipped)
 	}
-	for _, sensitive := range []string{firstLive, secondLive, searchLive, billingDecoy, searchDecoy, "psx_sess_custom_e2e_0123456789"} {
+	for _, sensitive := range []string{firstLive, secondLive, searchLive, billingDecoy, searchDecoy} {
 		if strings.Contains(shipped, sensitive) || strings.Contains(body, sensitive) {
 			t.Fatalf("an event or connection read carried %q", sensitive)
 		}
@@ -301,46 +296,30 @@ func TestEngineReshapesCustomConnectionsInPlace(t *testing.T) {
 	metricsConnection := func() map[string]any {
 		return connection("metrics", metricsDecoy, metricsLive, "METRICS_API_KEY", "X-Api-Key", "{value}", metricsHost, metricsPort, "/*")
 	}
-	payload := func(credential string, generation int, connections ...map[string]any) map[string]any {
+	payload := func(generation int, connections ...map[string]any) map[string]any {
 		list := make([]any, 0, len(connections))
 		for _, entry := range connections {
 			list = append(list, entry)
 		}
-		result := map[string]any{
-			"schemaVersion": 1, "sessionUid": "session-reshape",
-			"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		return map[string]any{
+			"schemaVersion": 1, "run": testRun,
 			"configGeneration": generation, "configEnv": map[string]string{}, "connections": list,
 		}
-		if credential != "" {
-			result["sessionCredential"] = credential
-		}
-		return result
 	}
 
 	var current atomic.Pointer[map[string]any]
 	publish := func(generation int, connections ...map[string]any) {
-		config := payload("", generation, connections...)
+		config := payload(generation, connections...)
 		current.Store(&config)
 	}
 	publish(1, reportsConnection(reportsDecoy, "/v1/*"), metricsConnection())
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/events/"):
+		case strings.HasSuffix(r.URL.Path, "/runtime/events/"):
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = io.WriteString(w, `{"schemaVersion":1,"accepted":1,"duplicates":0}`)
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config/"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runtime/config/"):
 			_ = json.NewEncoder(w).Encode(*current.Load())
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/discover/"):
-			// Discover is the config response without the value lane.
-			encoded, _ := json.Marshal(*current.Load())
-			var discover map[string]any
-			_ = json.Unmarshal(encoded, &discover)
-			for _, entry := range discover["connections"].([]any) {
-				delete(entry.(map[string]any), "secretMaterial")
-			}
-			_ = json.NewEncoder(w).Encode(discover)
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-reshape", "revokedAt": time.Now().UTC()})
 		default:
 			t.Errorf("unexpected console route: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -351,7 +330,7 @@ func TestEngineReshapesCustomConnectionsInPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := decodeTestSession(t, payload("psx_sess_reshape_e2e_0123456789", 1, reportsConnection(reportsDecoy, "/v1/*"), metricsConnection()))
+	session := decodeTestSession(t, payload(1, reportsConnection(reportsDecoy, "/v1/*"), metricsConnection()))
 	running := serveCustomEngine(t, client, session, reports.Client().Transport)
 	defer running.stop()
 	// Once a host is no longer bound the client talks to it directly through
@@ -498,7 +477,7 @@ func (r *runningEngine) wait(timeout time.Duration) (error, bool) {
 	}
 }
 
-func serveCustomEngine(t *testing.T, client *agentapi.Client, session *agentapi.OpenSessionResponse, upstream http.RoundTripper) *runningEngine {
+func serveCustomEngine(t *testing.T, client *agentapi.Client, session *agentapi.RuntimeConfig, upstream http.RoundTripper) *runningEngine {
 	t.Helper()
 	ca, certPEM, _, err := phaseproxy.GenerateCA(24 * time.Hour)
 	if err != nil {
@@ -511,7 +490,7 @@ func serveCustomEngine(t *testing.T, client *agentapi.Client, session *agentapi.
 			t.Fatal(err)
 		}
 	}
-	proxySession := &airuntime.ProxySession{Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
+	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
 
 	engine := New()
 	engine.ListenAddress = unusedTestListenAddresses(t, "127.0.0.1")[0]

@@ -459,8 +459,8 @@ func (a Authentication) Format(state fmt.State, _ rune) {
 
 type StringMap map[string]string
 
-// ClientFeature names an optional runtime capability a client advertises when
-// it opens a session. The Console refuses a session whose granted Connections
+// ClientFeature names an optional runtime capability a client advertises with
+// every runtime call. The Console refuses a config whose granted Connections
 // need a feature the client did not list.
 type ClientFeature string
 
@@ -476,7 +476,7 @@ const (
 	// (allow, ask, block) and its time limit before it uses the credential.
 	FeatureAccessPolicy ClientFeature = "access_policy"
 	// FeatureProviderRules: the client takes a Connection's credential
-	// environment and secret guard from the session payload.
+	// environment and secret guard from the config payload.
 	FeatureProviderRules ClientFeature = "provider_rules"
 )
 
@@ -489,44 +489,51 @@ type ClientCapabilities struct {
 	Features                []ClientFeature   `json:"features,omitempty"`
 }
 
-type OpenSessionRequest struct {
-	SchemaVersion  int                `json:"schemaVersion"`
-	WorkflowID     string             `json:"workflowId,omitempty"`
-	IdempotencyKey string             `json:"idempotencyKey,omitempty"`
-	Client         ClientCapabilities `json:"client"`
-	HarnessLabel   string             `json:"harnessLabel,omitempty"`
+// RuntimeEnvelope is what the body of every runtime call carries. The call is
+// authenticated by the Authorization header alone; the envelope says which
+// Workflow it is about, what the client can do and which start of the proxy
+// it belongs to.
+type RuntimeEnvelope struct {
+	SchemaVersion int `json:"schemaVersion"`
+	// WorkflowID is required for a User or Service Account. An Agent token
+	// may leave it out; if given, it must be the token's Workflow.
+	WorkflowID string             `json:"workflowId,omitempty"`
+	Client     ClientCapabilities `json:"client"`
+	// Run is a label the client makes once per proxy start: 8 to 128 URL-safe
+	// characters. It is required for config and events. It authorizes nothing
+	// and the Console keeps no row for it.
+	Run          string `json:"run,omitempty"`
+	HarnessLabel string `json:"harnessLabel,omitempty"`
 }
 
-type OpenSessionResponse struct {
-	SchemaVersion     int                 `json:"schemaVersion"`
-	SessionUID        string              `json:"sessionUid"`
-	SessionCredential SensitiveString     `json:"sessionCredential"`
-	ExpiresAt         time.Time           `json:"expiresAt"`
-	MaxExpiresAt      *time.Time          `json:"maxExpiresAt,omitempty"`
-	ConfigGeneration  uint64              `json:"configGeneration"`
-	ConfigEnv         StringMap           `json:"configEnv"`
-	Connections       []RuntimeConnection `json:"connections"`
-	AgentKey          *AgentKey           `json:"agentKey,omitempty"`
+// RuntimeConfigResponse is the Workflow's configuration as it is now, with
+// the values its Connections release. Run echoes the envelope's label.
+type RuntimeConfigResponse struct {
+	SchemaVersion    int                 `json:"schemaVersion"`
+	Run              string              `json:"run"`
+	ConfigGeneration uint64              `json:"configGeneration"`
+	ConfigEnv        StringMap           `json:"configEnv"`
+	Connections      []RuntimeConnection `json:"connections"`
+	AgentKey         *AgentKey           `json:"agentKey,omitempty"`
 	// ExpiredConnections are grants of this Workflow whose time limit passed
 	// recently, so the client can say what may be renewed.
 	ExpiredConnections []ExpiredConnection `json:"expiredConnections,omitempty"`
 	// AppConnections are the app Connections the Workflow can use, listed
 	// for the Agent only: the proxy never routes or injects anything for them.
 	AppConnections []AppConnection `json:"appConnections,omitempty"`
-	// Organisation and Principal say whose session this is: ids only. A
-	// Console that predates them sends neither.
-	Organisation *SessionOrganisation `json:"organisation,omitempty"`
-	Principal    *SessionPrincipal    `json:"principal,omitempty"`
+	// Organisation and Principal say whose config this is: ids only.
+	Organisation *RuntimeOrganisation `json:"organisation,omitempty"`
+	Principal    *RuntimePrincipal    `json:"principal,omitempty"`
 }
 
-// SessionOrganisation is the organisation a session belongs to.
-type SessionOrganisation struct {
+// RuntimeOrganisation is the organisation a config belongs to.
+type RuntimeOrganisation struct {
 	ID string `json:"id"`
 }
 
-// SessionPrincipal is who opened a session: Type is "agent" or "user", and ID
-// the Agent's id or the organisation member's.
-type SessionPrincipal struct {
+// RuntimePrincipal is who asked for a config: Type is "agent" or "user", and
+// ID the Agent's id or the organisation member's.
+type RuntimePrincipal struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
 }
@@ -548,46 +555,7 @@ type SealedMaterial struct {
 	WrappedKey SensitiveString `json:"wrappedKey"`
 }
 
-// SessionAuth identifies a live session and carries its short-lived #1 value.
-// It is used in addition to, never instead of, the Client's durable Phase
-// Authorization credential.
-type SessionAuth struct {
-	SessionUID string
-	Credential SensitiveString
-}
-
-func (r OpenSessionResponse) SessionAuth() SessionAuth {
-	return SessionAuth{SessionUID: r.SessionUID, Credential: r.SessionCredential}
-}
-
-func (s SessionAuth) String() string {
-	return fmt.Sprintf("SessionAuth{SessionUID:%q Credential:%s}", s.SessionUID, redactedValue)
-}
-func (s SessionAuth) GoString() string { return s.String() }
-func (s SessionAuth) Format(state fmt.State, _ rune) {
-	_, _ = io.WriteString(state, s.String())
-}
-
-// RefreshConfigResponse deliberately has no SessionCredential field. Rotation
-// is the only operation allowed to return a replacement session credential.
-type RefreshConfigResponse struct {
-	SchemaVersion    int                 `json:"schemaVersion"`
-	SessionUID       string              `json:"sessionUid"`
-	ExpiresAt        time.Time           `json:"expiresAt"`
-	MaxExpiresAt     *time.Time          `json:"maxExpiresAt,omitempty"`
-	ConfigGeneration uint64              `json:"configGeneration"`
-	ConfigEnv        StringMap           `json:"configEnv"`
-	Connections      []RuntimeConnection `json:"connections"`
-	AgentKey         *AgentKey           `json:"agentKey,omitempty"`
-	// ExpiredConnections, AppConnections, Organisation and Principal: see
-	// OpenSessionResponse.
-	ExpiredConnections []ExpiredConnection  `json:"expiredConnections,omitempty"`
-	AppConnections     []AppConnection      `json:"appConnections,omitempty"`
-	Organisation       *SessionOrganisation `json:"organisation,omitempty"`
-	Principal          *SessionPrincipal    `json:"principal,omitempty"`
-}
-
-// RuntimeConnection is one granted Connection of a session. A packaged service
+// RuntimeConnection is one granted Connection of a config. A packaged service
 // has a single Injection; a custom HTTP Connection carries Injections instead,
 // which wins when present. Exactly one of SecretMaterial (resolved by the
 // Console) and SealedMaterial (opened by the client) carries the value. Unless
@@ -864,69 +832,8 @@ func (a ConnectionAuthorization) AllowsUse() bool {
 		a.State == ConnectionAuthorizationAllowed
 }
 
-// DiscoverResponse is agent-facing and deliberately uses distinct types from
-// runtime configuration. It cannot carry SessionCredential or SecretMaterial.
-type DiscoverResponse struct {
-	SchemaVersion    int                  `json:"schemaVersion"`
-	SessionUID       string               `json:"sessionUid"`
-	ConfigGeneration uint64               `json:"configGeneration"`
-	ConfigEnv        StringMap            `json:"configEnv"`
-	Connections      []DiscoverConnection `json:"connections"`
-	// ExpiredConnections, AppConnections, Organisation and Principal: see
-	// OpenSessionResponse.
-	ExpiredConnections []ExpiredConnection  `json:"expiredConnections,omitempty"`
-	AppConnections     []AppConnection      `json:"appConnections,omitempty"`
-	Organisation       *SessionOrganisation `json:"organisation,omitempty"`
-	Principal          *SessionPrincipal    `json:"principal,omitempty"`
-}
-
-type DiscoverConnection struct {
-	GrantID             string                  `json:"grantId"`
-	ConnectionID        string                  `json:"connectionId"`
-	ConnectionName      string                  `json:"connectionName,omitempty"`
-	CredentialID        string                  `json:"credentialId"`
-	CredentialName      string                  `json:"credentialName,omitempty"`
-	CredentialProvider  string                  `json:"credentialProvider"`
-	CredentialRevision  string                  `json:"credentialRevision,omitempty"`
-	MaterialGeneration  string                  `json:"materialGeneration,omitempty"`
-	CredentialExpiresAt *time.Time              `json:"credentialExpiresAt,omitempty"`
-	ServiceType         string                  `json:"serviceType"`
-	Protocol            Protocol                `json:"protocol"`
-	Hosts               []HostRule              `json:"hosts"`
-	ConnectionConfig    map[string]interface{}  `json:"connectionConfig,omitempty"`
-	ConfigEnv           StringMap               `json:"configEnv,omitzero"`
-	Injection           *Injection              `json:"injection,omitempty"`
-	Injections          []Injection             `json:"injections,omitempty"`
-	OnRefresh           RefreshBehavior         `json:"onRefresh,omitempty"`
-	Identifiers         StringMap               `json:"identifiers"`
-	DecoyMaterial       DecoyMaterial           `json:"decoyMaterial"`
-	AgentEnv            AgentEnvironment        `json:"agentEnv"`
-	EnvironmentBindings []EnvironmentBinding    `json:"environmentBindings,omitempty"`
-	AllowPlainHTTP      bool                    `json:"allowPlainHttp,omitempty"`
-	Authorization       ConnectionAuthorization `json:"authorization"`
-	Policy              *AccessPolicy           `json:"policy,omitempty"`
-	GrantExpiresAt      *time.Time              `json:"grantExpiresAt,omitempty"`
-}
-
-// ValidateEnvironmentBindings verifies this agent-facing connection's binding
-// metadata and resolved provenance against its v1 per-Connection ConfigEnv.
-func (c DiscoverConnection) ValidateEnvironmentBindings() error {
-	if c.ConfigEnv == nil {
-		return fmt.Errorf("agents: configEnv is required by schema version %d", CurrentSchemaVersion)
-	}
-	return ValidateResolvedEnvironmentBindings(
-		c.EnvironmentBindings,
-		c.Identifiers,
-		c.DecoyMaterial,
-		c.ConnectionConfig,
-		c.AgentEnv,
-		c.ConfigEnv,
-	)
-}
-
 type ContextResponse struct {
 	SchemaVersion int    `json:"schemaVersion,omitempty"`
-	SessionUID    string `json:"sessionUid,omitempty"`
 	ServiceType   string `json:"serviceType,omitempty"`
 	Markdown      string `json:"markdown"`
 }
@@ -1030,7 +937,6 @@ type CapabilitiesResponse struct {
 	SchemaVersion        int                 `json:"schemaVersion"`
 	MatcherSchemaVersion int                 `json:"matcherSchemaVersion"`
 	Kind                 string              `json:"kind"`
-	SessionUID           string              `json:"sessionUid"`
 	Services             []CapabilityService `json:"services"`
 }
 
@@ -1039,7 +945,7 @@ type CapabilitiesResponse struct {
 // closed without preventing ordinary ambient tool use.
 func (r CapabilitiesResponse) Validate() error {
 	if r.SchemaVersion != CurrentSchemaVersion || r.MatcherSchemaVersion != ClientMatcherSchemaVersion ||
-		r.Kind != "phase.ai.capabilities" || strings.TrimSpace(r.SessionUID) == "" {
+		r.Kind != "phase.ai.capabilities" {
 		return fmt.Errorf("agents: capabilities response identity is invalid")
 	}
 	seenServices := make(map[string]struct{}, len(r.Services))
@@ -1135,7 +1041,10 @@ const (
 // time-limited access and is valid only on a request that ends in access;
 // absent, the organisation's default applies.
 type CreateRequestInput struct {
-	SchemaVersion      int             `json:"schemaVersion,omitempty"`
+	SchemaVersion int `json:"schemaVersion,omitempty"`
+	// WorkflowID names the Workflow the request is for. A User or Service
+	// Account must give it; an Agent token may leave it out.
+	WorkflowID         string          `json:"workflowId,omitempty"`
 	ConnectionID       string          `json:"connectionId,omitempty"`
 	CredentialID       string          `json:"credentialId,omitempty"`
 	Kind               RequestKind     `json:"kind"`
@@ -1241,7 +1150,6 @@ type AgentEvent struct {
 type ShipEventsResponse struct {
 	SchemaVersion int    `json:"schemaVersion,omitempty"`
 	BatchID       string `json:"batchId,omitempty"`
-	SessionUID    string `json:"sessionUid,omitempty"`
 	Accepted      int    `json:"accepted,omitempty"`
 	Duplicates    int    `json:"duplicates,omitempty"`
 }

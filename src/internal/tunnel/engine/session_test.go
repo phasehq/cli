@@ -75,7 +75,7 @@ func (r *oneSession) ServeManaged(ctx context.Context, engine airuntime.Engine) 
 	_ = r.inner.ServeManaged(session, engine)
 	cancel()
 	close(r.ended)
-	return airuntime.ErrSessionExpired
+	return airuntime.ErrSessionReprovisionRequired
 }
 
 // When a session stops, the proxy that served it is gone, and with it the address it
@@ -170,5 +170,34 @@ func TestAStoppedSessionLeavesTheRouterNothingToPresent(t *testing.T) {
 	}
 	if _, err := os.Lstat(ProxyStatePath(e.directory)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the proxy's state outlived its session: %v", err)
+	}
+}
+
+// countingRuntime serves with err, and counts how often it was asked to.
+type countingRuntime struct {
+	calls int
+	err   error
+}
+
+func (r *countingRuntime) ServeManaged(context.Context, airuntime.Engine) error {
+	r.calls++
+	return r.err
+}
+
+// When the Console says the proxy's access is revoked, the engine stops for
+// good: it does not start the proxy again, and what it reports is that message.
+func TestRevokedAccessStopsTheEngineWithoutStartingTheProxyAgain(t *testing.T) {
+	runtime := &countingRuntime{err: airuntime.ErrAccessRevoked}
+	e := &engine{cfg: Config{Runtime: runtime, Logf: t.Logf}}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := e.serve(ctx, &sessionEngine{engine: e})
+	if !errors.Is(err, airuntime.ErrAccessRevoked) || runtime.calls != 1 {
+		t.Fatalf("serve returned %v after %d starts", err, runtime.calls)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.lastError != airuntime.ErrAccessRevoked.Error() {
+		t.Fatalf("the engine reports %q", e.lastError)
 	}
 }

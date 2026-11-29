@@ -19,10 +19,9 @@ import (
 )
 
 const (
-	apiPathPrefix                 = "/v1/agents"
-	SessionCredentialHeader       = "X-Phase-Session-Credential"
-	camelCaseHeader               = "X-Use-Camel-Case"
-	maxResponseBytes        int64 = 8 << 20
+	apiPathPrefix          = "/v1/agents"
+	camelCaseHeader        = "X-Use-Camel-Case"
+	maxResponseBytes int64 = 8 << 20
 )
 
 type ClientConfig struct {
@@ -36,9 +35,9 @@ type ClientConfig struct {
 	UserAgent string
 }
 
-// Client is a context-aware Agent runtime API client. It never follows HTTP
-// redirects, preventing the durable Authorization header or #1 credential from
-// being forwarded to another URL.
+// Client is a context-aware Agent runtime API client. Every call is
+// authenticated by the durable Authorization header alone. It never follows
+// HTTP redirects, so that header is never forwarded to another URL.
 type Client struct {
 	baseURL        string
 	httpClient     *http.Client
@@ -145,47 +144,80 @@ func validateCredential(name string, credential SensitiveString) error {
 	return nil
 }
 
-func validateSession(session SessionAuth) error {
-	if session.SessionUID == "" {
-		return fmt.Errorf("agents: session UID is required")
+// validRunLabel mirrors the Console's rule for the run label: 8 to 128
+// URL-safe characters.
+func validRunLabel(run string) bool {
+	if len(run) < 8 || len(run) > 128 {
+		return false
 	}
-	return validateCredential("session credential", session.Credential)
+	for _, character := range run {
+		if (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
+			(character >= '0' && character <= '9') || character == '-' || character == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
-func (c *Client) OpenSession(ctx context.Context, input OpenSessionRequest) (*OpenSessionResponse, error) {
-	if input.SchemaVersion == 0 {
-		input.SchemaVersion = CurrentSchemaVersion
+// prepareEnvelope fills in the schema version and checks what the Console
+// would refuse. The run label is required where requireRun says so.
+func prepareEnvelope(envelope RuntimeEnvelope, requireRun bool) (RuntimeEnvelope, error) {
+	if envelope.SchemaVersion == 0 {
+		envelope.SchemaVersion = CurrentSchemaVersion
 	}
-	var output OpenSessionResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/sessions/", nil, input, &output, http.StatusOK, http.StatusCreated); err != nil {
+	if len(envelope.HarnessLabel) > 128 {
+		return envelope, fmt.Errorf("agents: harness label must be at most 128 characters")
+	}
+	if (envelope.Run != "" || requireRun) && !validRunLabel(envelope.Run) {
+		return envelope, fmt.Errorf("agents: run must be 8 to 128 URL-safe characters")
+	}
+	return envelope, nil
+}
+
+// RuntimeConfig fetches the Workflow's configuration as it is now. A proxy
+// calls it when it starts and on every refresh, with the run label it made
+// for that start; the Console keeps nothing for the run.
+func (c *Client) RuntimeConfig(ctx context.Context, envelope RuntimeEnvelope) (*RuntimeConfigResponse, error) {
+	envelope, err := prepareEnvelope(envelope, true)
+	if err != nil {
 		return nil, err
+	}
+	var output RuntimeConfigResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/runtime/config/", envelope, &output, http.StatusOK); err != nil {
+		return nil, err
+	}
+	if output.Run != envelope.Run {
+		return nil, fmt.Errorf("agents: config response is for another run")
 	}
 	return &output, nil
 }
 
-// Context fetches the advisory, non-authoritative context for a session.
-func (c *Client) Context(ctx context.Context, session SessionAuth) (*ContextResponse, error) {
-	if err := validateSession(session); err != nil {
+// runtimeContextRequest is the envelope with the optional service scope.
+type runtimeContextRequest struct {
+	RuntimeEnvelope
+	ServiceType string `json:"serviceType,omitempty"`
+}
+
+// Context fetches the advisory, non-authoritative context of the Workflow.
+func (c *Client) Context(ctx context.Context, envelope RuntimeEnvelope) (*ContextResponse, error) {
+	envelope, err := prepareEnvelope(envelope, false)
+	if err != nil {
 		return nil, err
 	}
 	var output ContextResponse
-	path := sessionPath(session.SessionUID, "/context/")
-	if err := c.doJSON(ctx, http.MethodGet, path, &session.Credential, nil, &output, http.StatusOK); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/runtime/context/", runtimeContextRequest{RuntimeEnvelope: envelope}, &output, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &output, nil
-}
-
-// GetContext is an explicit-name alias for Context.
-func (c *Client) GetContext(ctx context.Context, session SessionAuth) (*ContextResponse, error) {
-	return c.Context(ctx, session)
 }
 
 // ContextForService fetches advisory context scoped to one dynamically
 // discovered service. An empty service type is rejected; use Context for the
 // unscoped response.
-func (c *Client) ContextForService(ctx context.Context, session SessionAuth, serviceType string) (*ContextResponse, error) {
-	if err := validateSession(session); err != nil {
+func (c *Client) ContextForService(ctx context.Context, envelope RuntimeEnvelope, serviceType string) (*ContextResponse, error) {
+	envelope, err := prepareEnvelope(envelope, false)
+	if err != nil {
 		return nil, err
 	}
 	serviceType = strings.TrimSpace(serviceType)
@@ -194,8 +226,8 @@ func (c *Client) ContextForService(ctx context.Context, session SessionAuth, ser
 	}
 	serviceType = strings.ToLower(serviceType)
 	var output ContextResponse
-	path := sessionPath(session.SessionUID, "/context/") + "?" + url.Values{"serviceType": {serviceType}}.Encode()
-	if err := c.doJSON(ctx, http.MethodGet, path, &session.Credential, nil, &output, http.StatusOK); err != nil {
+	body := runtimeContextRequest{RuntimeEnvelope: envelope, ServiceType: serviceType}
+	if err := c.doJSON(ctx, http.MethodPost, "/runtime/context/", body, &output, http.StatusOK); err != nil {
 		return nil, err
 	}
 	if output.ServiceType != serviceType {
@@ -206,50 +238,30 @@ func (c *Client) ContextForService(ctx context.Context, session SessionAuth, ser
 
 // Capabilities returns credential-free, registry-derived hints describing the
 // services Phase can manage. Selecting managed execution remains explicit.
-func (c *Client) Capabilities(ctx context.Context, session SessionAuth) (*CapabilitiesResponse, error) {
-	if err := validateSession(session); err != nil {
+func (c *Client) Capabilities(ctx context.Context, envelope RuntimeEnvelope) (*CapabilitiesResponse, error) {
+	envelope, err := prepareEnvelope(envelope, false)
+	if err != nil {
 		return nil, err
 	}
 	var output CapabilitiesResponse
-	path := sessionPath(session.SessionUID, "/capabilities/")
-	if err := c.doJSON(ctx, http.MethodGet, path, &session.Credential, nil, &output, http.StatusOK); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/runtime/capabilities/", envelope, &output, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &output, nil
 }
 
-func (c *Client) Discover(ctx context.Context, session SessionAuth) (*DiscoverResponse, error) {
-	if err := validateSession(session); err != nil {
-		return nil, err
-	}
-	var output DiscoverResponse
-	path := sessionPath(session.SessionUID, "/discover/")
-	if err := c.doJSON(ctx, http.MethodGet, path, &session.Credential, nil, &output, http.StatusOK); err != nil {
-		return nil, err
-	}
-	return &output, nil
-}
-
-func (c *Client) RevokeSession(ctx context.Context, session SessionAuth) error {
-	if err := validateSession(session); err != nil {
-		return err
-	}
-	path := sessionPath(session.SessionUID, "/revoke/")
-	return c.doJSON(ctx, http.MethodPost, path, &session.Credential, struct{}{}, nil, http.StatusOK, http.StatusAccepted, http.StatusNoContent)
-}
-
-func (c *Client) CreateRequest(ctx context.Context, session SessionAuth, input CreateRequestInput) (*AgentRequest, error) {
-	response, _, err := c.CreateRequestWithStatus(ctx, session, input)
+// CreateRequest asks a member for something. The caller is the token alone;
+// input.WorkflowID names the Workflow, which a User or Service Account must
+// give and an Agent token may leave out.
+func (c *Client) CreateRequest(ctx context.Context, input CreateRequestInput) (*AgentRequest, error) {
+	response, _, err := c.CreateRequestWithStatus(ctx, input)
 	return response, err
 }
 
 // CreateRequestWithStatus preserves the successful HTTP status so callers can
 // distinguish a newly-created request (201) from a deduplicated or cooldown
 // response (200) without duplicating the Agent API transport.
-func (c *Client) CreateRequestWithStatus(ctx context.Context, session SessionAuth, input CreateRequestInput) (*AgentRequest, int, error) {
-	if err := validateSession(session); err != nil {
-		return nil, 0, err
-	}
+func (c *Client) CreateRequestWithStatus(ctx context.Context, input CreateRequestInput) (*AgentRequest, int, error) {
 	if !ValidRequestTitle(input.Title) {
 		return nil, 0, fmt.Errorf("agents: request title must be at most 120 characters of plain text")
 	}
@@ -260,7 +272,7 @@ func (c *Client) CreateRequestWithStatus(ctx context.Context, session SessionAut
 		if err := validateActionRequestInput(input); err != nil {
 			return nil, 0, err
 		}
-		return c.postRequest(ctx, session, input)
+		return c.postRequest(ctx, input)
 	}
 	if input.Kind != RequestSetup && input.Kind != RequestCredentialUpdate {
 		return nil, 0, fmt.Errorf("agents: request kind must be setup or credential_update")
@@ -290,16 +302,16 @@ func (c *Client) CreateRequestWithStatus(ctx context.Context, session SessionAut
 			return nil, 0, fmt.Errorf("agents: service type is valid only for a setup request")
 		}
 	}
-	return c.postRequest(ctx, session, input)
+	return c.postRequest(ctx, input)
 }
 
-func (c *Client) postRequest(ctx context.Context, session SessionAuth, input CreateRequestInput) (*AgentRequest, int, error) {
+func (c *Client) postRequest(ctx context.Context, input CreateRequestInput) (*AgentRequest, int, error) {
 	if input.SchemaVersion == 0 {
 		input.SchemaVersion = CurrentSchemaVersion
 	}
 	var output AgentRequest
 	path := "/requests/"
-	statusCode, err := c.doJSONWithStatus(ctx, http.MethodPost, path, &session.Credential, input, &output, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	statusCode, err := c.doJSONWithStatus(ctx, http.MethodPost, path, input, &output, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 	if err != nil {
 		return nil, statusCode, err
 	}
@@ -342,16 +354,15 @@ func validRequestServiceType(value string) bool {
 	return true
 }
 
-func (c *Client) PollRequest(ctx context.Context, session SessionAuth, requestID string) (*AgentRequest, error) {
-	if err := validateSession(session); err != nil {
-		return nil, err
-	}
+// PollRequest reads one request by its ID. Its Workflow is the request's own,
+// and the Console checks that the caller may act on it.
+func (c *Client) PollRequest(ctx context.Context, requestID string) (*AgentRequest, error) {
 	if requestID == "" {
 		return nil, fmt.Errorf("agents: request ID is required")
 	}
 	var output AgentRequest
 	path := "/requests/" + url.PathEscape(requestID) + "/"
-	if err := c.doJSON(ctx, http.MethodGet, path, &session.Credential, nil, &output, http.StatusOK); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &output, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &output, nil
@@ -361,17 +372,14 @@ func (c *Client) PollRequest(ctx context.Context, session SessionAuth, requestID
 // authenticated Workflow. An empty workflowID lets an Agent token select its
 // own Workflow; User and Service Account callers supply the intended Workflow.
 // It neither acquires source material nor changes any request's state.
-func (c *Client) ListPendingRequests(ctx context.Context, session SessionAuth, workflowID string) (*ListRequestsResponse, error) {
-	if err := validateSession(session); err != nil {
-		return nil, err
-	}
+func (c *Client) ListPendingRequests(ctx context.Context, workflowID string) (*ListRequestsResponse, error) {
 	path := "/requests/"
 	if workflowID != "" {
-		query := url.Values{"workflow_id": []string{workflowID}}
+		query := url.Values{"workflowId": []string{workflowID}}
 		path += "?" + query.Encode()
 	}
 	var output ListRequestsResponse
-	if err := c.doJSON(ctx, http.MethodGet, path, &session.Credential, nil, &output, http.StatusOK); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &output, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &output, nil
@@ -380,50 +388,48 @@ func (c *Client) ListPendingRequests(ctx context.Context, session SessionAuth, w
 // CancelRequest explicitly cancels a pending request. Cancellation is
 // idempotent at the server; cancellation racing fulfillment returns the
 // server's single recorded outcome. Cancelling a poll alone never calls this.
-func (c *Client) CancelRequest(ctx context.Context, session SessionAuth, requestID string) (*AgentRequest, error) {
-	if err := validateSession(session); err != nil {
-		return nil, err
-	}
+func (c *Client) CancelRequest(ctx context.Context, requestID string) (*AgentRequest, error) {
 	if strings.TrimSpace(requestID) == "" {
 		return nil, fmt.Errorf("agents: request ID is required")
 	}
 	var output AgentRequest
 	path := "/requests/" + url.PathEscape(requestID) + "/cancel/"
-	if err := c.doJSON(ctx, http.MethodPost, path, &session.Credential, struct{}{}, &output, http.StatusOK); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, struct{}{}, &output, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &output, nil
 }
 
-func (c *Client) ShipEvents(ctx context.Context, session SessionAuth, batch EventBatch) (*ShipEventsResponse, error) {
-	if err := validateSession(session); err != nil {
+// runtimeEventsRequest is the envelope with one batch of events.
+type runtimeEventsRequest struct {
+	RuntimeEnvelope
+	BatchID string       `json:"batchId"`
+	Events  []AgentEvent `json:"events"`
+}
+
+// ShipEvents sends one batch of events for the run the envelope names.
+func (c *Client) ShipEvents(ctx context.Context, envelope RuntimeEnvelope, batch EventBatch) (*ShipEventsResponse, error) {
+	envelope, err := prepareEnvelope(envelope, true)
+	if err != nil {
 		return nil, err
-	}
-	if batch.SchemaVersion == 0 {
-		batch.SchemaVersion = CurrentSchemaVersion
 	}
 	var output ShipEventsResponse
-	path := sessionPath(session.SessionUID, "/events/")
-	if err := c.doJSON(ctx, http.MethodPost, path, &session.Credential, batch, &output, http.StatusOK, http.StatusAccepted, http.StatusNoContent); err != nil {
+	body := runtimeEventsRequest{RuntimeEnvelope: envelope, BatchID: batch.BatchID, Events: batch.Events}
+	if err := c.doJSON(ctx, http.MethodPost, "/runtime/events/", body, &output, http.StatusOK, http.StatusAccepted, http.StatusNoContent); err != nil {
 		return nil, err
 	}
 	return &output, nil
-}
-
-func sessionPath(sessionUID, suffix string) string {
-	return "/sessions/" + url.PathEscape(sessionUID) + suffix
 }
 
 func (c *Client) doJSON(
 	ctx context.Context,
 	method string,
 	path string,
-	sessionCredential *SensitiveString,
 	input interface{},
 	output interface{},
 	acceptedStatuses ...int,
 ) error {
-	_, err := c.doJSONWithStatus(ctx, method, path, sessionCredential, input, output, acceptedStatuses...)
+	_, err := c.doJSONWithStatus(ctx, method, path, input, output, acceptedStatuses...)
 	return err
 }
 
@@ -431,7 +437,6 @@ func (c *Client) doJSONWithStatus(
 	ctx context.Context,
 	method string,
 	path string,
-	sessionCredential *SensitiveString,
 	input interface{},
 	output interface{},
 	acceptedStatuses ...int,
@@ -466,9 +471,6 @@ func (c *Client) doJSONWithStatus(
 	}
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
-	}
-	if sessionCredential != nil {
-		req.Header.Set(SessionCredentialHeader, sessionCredential.Reveal())
 	}
 
 	resp, err := c.httpClient.Do(req)

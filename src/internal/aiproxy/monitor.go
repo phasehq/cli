@@ -3,14 +3,14 @@ package aiproxy
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
 	"time"
 
-	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/airuntime"
 )
 
+// monitor refreshes the proxy's config until the proxy stops. Time alone
+// never ends it: there is no expiry to wait for. It returns when the context
+// ends, or once a refresh was final for the proxy (see settleRefresh).
 func (e *Engine) monitor(ctx context.Context, state *runtimeState) {
 	interval := e.RefreshInterval
 	if interval <= 0 {
@@ -19,26 +19,14 @@ func (e *Engine) monitor(ctx context.Context, state *runtimeState) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		expiresIn := time.Until(state.expiration())
-		if expiresIn <= 0 {
-			state.fail(fmt.Errorf("%w: reopen the foreground proxy with a new backend session and decoys", airuntime.ErrSessionExpired))
-			return
-		}
-		expiryTimer := time.NewTimer(expiresIn)
 		select {
 		case <-ctx.Done():
-			expiryTimer.Stop()
-			return
-		case <-expiryTimer.C:
-			state.fail(fmt.Errorf("%w: reopen the foreground proxy with a new backend session and decoys", airuntime.ErrSessionExpired))
 			return
 		case <-ticker.C:
-			expiryTimer.Stop()
 			if refreshFromMonitor(ctx, state, true) {
 				return
 			}
 		case <-state.refreshRequests:
-			expiryTimer.Stop()
 			if refreshFromMonitor(ctx, state, false) {
 				return
 			}
@@ -47,38 +35,38 @@ func (e *Engine) monitor(ctx context.Context, state *runtimeState) {
 }
 
 // refreshFromMonitor applies one config refresh and reports whether the
-// monitor must stop. Only the periodic refresh decides session health on a
-// transient failure: an extra refresh that cannot reach the Console leaves the
-// session as the last periodic refresh found it.
+// monitor must stop. Only the periodic refresh decides the proxy's health on
+// a transient failure: an extra refresh that cannot reach the Console leaves
+// the proxy as the last periodic refresh found it.
 func refreshFromMonitor(ctx context.Context, state *runtimeState, periodic bool) bool {
 	_, err := state.refreshConfig(ctx)
 	if err == nil {
 		return false
 	}
-	rejected, terminal := errors.Is(err, errRefreshedConfigRejected), terminalSessionError(err)
-	if periodic || rejected || terminal {
+	if state.settleRefresh(err) {
+		return true
+	}
+	if periodic {
 		state.setUnhealthy()
-	}
-	if rejected {
-		state.fail(err)
-		return true
-	}
-	if terminal {
-		cause := errors.New("Agent session was revoked during refresh")
-		var apiErr *agentapi.Error
-		if errors.As(err, &apiErr) && apiErr.Code == "agent_session_expired" {
-			cause = fmt.Errorf("%w: backend reported hard expiry", airuntime.ErrSessionExpired)
-		}
-		state.fail(cause)
-		return true
 	}
 	return false
 }
 
-func terminalSessionError(err error) bool {
-	var apiErr *agentapi.Error
-	if !errors.As(err, &apiErr) {
-		return false
+// settleRefresh ends the proxy when a failed config fetch is final, and
+// reports whether it was. Two failures are: the Console says this caller's
+// access is revoked (HTTP 401, or the code agent_access_revoked), and the
+// Console's config was one the proxy cannot serve. Anything else is
+// transient, and what it means for the proxy's health is the caller's to say.
+func (s *runtimeState) settleRefresh(err error) bool {
+	switch {
+	case airuntime.AccessRevoked(err):
+		s.setUnhealthy()
+		s.fail(airuntime.ErrAccessRevoked)
+		return true
+	case errors.Is(err, errRefreshedConfigRejected):
+		s.setUnhealthy()
+		s.fail(err)
+		return true
 	}
-	return apiErr.StatusCode == http.StatusUnauthorized || apiErr.Code == "agent_session_revoked" || apiErr.Code == "agent_session_expired"
+	return false
 }

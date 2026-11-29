@@ -121,7 +121,7 @@ func TestUnreadablePolicyMakesTheConnectionUnavailable(t *testing.T) {
 		var connection Connection
 		payload := `{"connectionId":"connection-1","serviceType":"http","protocol":"http","policy":` + document + `}`
 		if err := json.Unmarshal([]byte(payload), &connection); err != nil {
-			t.Errorf("%s: the session payload was refused outright: %v", name, err)
+			t.Errorf("%s: the config payload was refused outright: %v", name, err)
 			continue
 		}
 		if !connection.Policy.Unsupported() || connection.AccessPolicyFailure() != AccessPolicyUnsupported ||
@@ -134,11 +134,11 @@ func TestUnreadablePolicyMakesTheConnectionUnavailable(t *testing.T) {
 // Keys this client does not know are ignored everywhere but inside a policy's
 // rules: beside the policy's own members, on a Connection, in the payload.
 func TestUnknownKeysOutsideThePolicyRulesAreIgnored(t *testing.T) {
-	payload := `{"schemaVersion":1,"sessionUid":"session-1","configGeneration":2,"configEnv":{},"auditTrail":{"since":"2026-11-01"},"connections":[` +
+	payload := `{"schemaVersion":1,"run":"run-0123456789abcdef","configGeneration":2,"configEnv":{},"auditTrail":{"since":"2026-11-01"},"connections":[` +
 		`{"connectionId":"connection-1","serviceType":"http","protocol":"http",` +
 		`"operationClasses":[{"match":{"methods":["POST"]},"class":"read"}],"actionClasses":{"scheme":"aws_actions","version":7},"riskScore":3,` +
 		`"policy":{"version":1,"default":"ask","rules":[{"class":"delete","effect":"block"}],"note":"set by ops","reviewAt":"2027-01-01T00:00:00Z"}}]}`
-	var config SessionConfig
+	var config RuntimeConfig
 	if err := json.Unmarshal([]byte(payload), &config); err != nil {
 		t.Fatal(err)
 	}
@@ -171,10 +171,10 @@ func TestUnreadableTemporaryAllowIsDroppedNotFatal(t *testing.T) {
 	}
 }
 
-func TestSessionConfigCarriesExpiredConnections(t *testing.T) {
-	payload := `{"schemaVersion":1,"sessionUid":"session-1","configGeneration":2,"configEnv":{},"connections":[],` +
+func TestConfigCarriesExpiredConnections(t *testing.T) {
+	payload := `{"schemaVersion":1,"run":"run-0123456789abcdef","configGeneration":2,"configEnv":{},"connections":[],` +
 		`"expiredConnections":[{"connectionId":"connection-old","connectionName":"Staging AWS","serviceType":"aws","expiredAt":"2026-11-13T10:00:00Z"}]}`
-	var config SessionConfig
+	var config RuntimeConfig
 	if err := json.Unmarshal([]byte(payload), &config); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestSessionConfigCarriesExpiredConnections(t *testing.T) {
 		t.Fatalf("expired connections = %+v", config.ExpiredConnections)
 	}
 	var discover DiscoverResponse
-	if err := json.Unmarshal([]byte(`{"schemaVersion":1,"sessionUid":"session-1","configGeneration":2,"configEnv":{},"connections":[{"connectionId":"c","policy":`+policyPayload+`,"grantExpiresAt":"2026-11-15T10:00:00Z"}],`+
+	if err := json.Unmarshal([]byte(`{"schemaVersion":1,"configGeneration":2,"configEnv":{},"connections":[{"connectionId":"c","policy":`+policyPayload+`,"grantExpiresAt":"2026-11-15T10:00:00Z"}],`+
 		`"expiredConnections":[{"connectionId":"connection-old","serviceType":"aws","expiredAt":"2026-11-13T10:00:00Z"}]}`), &discover); err != nil {
 		t.Fatal(err)
 	}
@@ -218,10 +218,10 @@ func TestPresetHostsAreReadAsRulesOrNames(t *testing.T) {
 	}
 }
 
-func TestRegistryIsReadWithTheDurableTokenAndNoSessionCredential(t *testing.T) {
-	var path, authorization, sessionCredential string
+func TestRegistryIsReadWithTheDurableToken(t *testing.T) {
+	var path, authorization string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path, authorization, sessionCredential = r.URL.Path, r.Header.Get("Authorization"), r.Header.Get(SessionCredentialHeader)
+		path, authorization = r.URL.Path, r.Header.Get("Authorization")
 		_, _ = w.Write([]byte(`{"schemaVersion":1,"presets":[{"id":"stripe","name":"Stripe","hosts":["api.stripe.com"]}]}`))
 	}))
 	defer server.Close()
@@ -233,8 +233,8 @@ func TestRegistryIsReadWithTheDurableTokenAndNoSessionCredential(t *testing.T) {
 	if err != nil || len(registry.Presets) != 1 || registry.Presets[0].ID != "stripe" {
 		t.Fatalf("registry = %+v err=%v", registry, err)
 	}
-	if path != "/service/public/v1/agents/registry/" || !strings.HasPrefix(authorization, "Bearer Agent ") || sessionCredential != "" {
-		t.Fatalf("registry request: path=%q authorization set=%t session credential=%q", path, authorization != "", sessionCredential)
+	if path != "/service/public/v1/agents/registry/" || !strings.HasPrefix(authorization, "Bearer Agent ") {
+		t.Fatalf("registry request: path=%q authorization set=%t", path, authorization != "")
 	}
 }
 

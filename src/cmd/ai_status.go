@@ -133,11 +133,11 @@ func renderAIStatus(ctx context.Context) string {
 				out.WriteString("Leaks:       " + leakProtectionSummary(*proxyStatus.LeakProtection) + "\n")
 			}
 			if refreshedAt, reason := lastSessionRefresh(directory, time.Now(), 24*time.Hour); !refreshedAt.IsZero() {
-				why := "scheduled renewal"
+				line := "Refreshed:   " + refreshedAt.UTC().Format("2006-01-02 15:04:05Z")
 				if reason == "environment_changed" {
-					why = "Connections or credentials changed in the Console"
+					line += " (Connections or credentials changed in the Console)"
 				}
-				out.WriteString("Refreshed:   " + refreshedAt.UTC().Format("2006-01-02 15:04:05Z") + " (" + why + ")\n")
+				out.WriteString(line + "\n")
 			}
 		case health.starting:
 			out.WriteString("Proxy:       starting\n")

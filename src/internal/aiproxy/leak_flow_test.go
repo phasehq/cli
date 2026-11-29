@@ -1267,8 +1267,8 @@ func TestEngineNamesItsClientsAfterTheToolOfItsSession(t *testing.T) {
 	var eventsMu sync.Mutex
 	var shipped []agentapi.Event
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/events/") {
-			var batch agentapi.EventBatchRequest
+		if strings.HasSuffix(r.URL.Path, "/runtime/events/") {
+			var batch agentapi.EventBatch
 			_ = json.NewDecoder(r.Body).Decode(&batch)
 			eventsMu.Lock()
 			shipped = append(shipped, batch.Events...)
@@ -1282,7 +1282,7 @@ func TestEngineNamesItsClientsAfterTheToolOfItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := emptyProxySession(t, client, "psx_sess_test_capability_0123456789")
+	session := emptyProxySession(t, client)
 	phaseCA, phasePEM, _, err := phaseproxy.GenerateCA(time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -1442,7 +1442,7 @@ func TestEngineNamesItsClientsAfterTheToolOfItsSession(t *testing.T) {
 // the proxy environment, and for a tunnel's flow only when the host is
 // listed for its tool.
 func TestAConnectionsHostIsReadForItsFlowOnly(t *testing.T) {
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-custom", 1,
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-custom")
 	defer state.destroy()
 	guard := newTestLeakGuard(t, leakModeCensor)

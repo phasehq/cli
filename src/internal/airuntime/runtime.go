@@ -2,15 +2,12 @@ package airuntime
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/pkg/ai"
@@ -20,13 +17,30 @@ import (
 	"github.com/phasehq/cli/pkg/version"
 )
 
-var ErrProxyEngineNotReady = errors.New("the Phase AI proxy engine is not available in this build; session and credential APIs are ready, but no traffic will be proxied")
+var ErrProxyEngineNotReady = errors.New("the Phase AI proxy engine is not available in this build; the Console calls are ready, but no traffic will be proxied")
 
 var (
-	ErrSessionExpired             = errors.New("the Phase AI session reached hard expiry")
 	ErrSessionReprovisionRequired = errors.New("the Phase AI session must be re-provisioned")
 	ErrAuthenticationRequired     = errors.New("Phase login is invalid or no longer active; authenticate with a current token using phase auth --mode token")
+	// ErrAccessRevoked ends a running proxy for good: the Console answered a
+	// config fetch with HTTP 401 or the code agent_access_revoked. Nothing
+	// retries it; a person has to restore the access or sign in again.
+	ErrAccessRevoked = errors.New("Phase stopped the Phase AI proxy because its access was revoked: the Agent or its Workflow was disabled or deleted, the token was deleted or has expired, or the login is no longer valid. Check the Agent in the Phase Console, or sign in again with phase auth, then start again")
 )
+
+// AccessRevokedCode is the Console's error code for a caller whose access is
+// gone. It always comes with HTTP 401, and either one is final.
+const AccessRevokedCode = "agent_access_revoked"
+
+// AccessRevoked reports whether the Console's answer says this caller's
+// access is gone: HTTP 401, or the code agent_access_revoked.
+func AccessRevoked(err error) bool {
+	var apiErr *agentapi.Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.StatusCode == http.StatusUnauthorized || apiErr.Code == AccessRevokedCode
+}
 
 type Engine interface {
 	Ready() error
@@ -57,21 +71,26 @@ type Runtime struct {
 	HarnessLabel string
 	CAStore      proxy.CAStore
 
-	// nameless says the first session opened named nobody: see identify.
+	// nameless says the first config fetched named nobody: see identify.
 	identified sync.Once
 	nameless   bool
 }
 
+// ProxySession is one start of the proxy: the config the Console sent for it,
+// and the envelope every later Console call of that start carries.
 type ProxySession struct {
-	Config  *agentapi.OpenSessionResponse
-	Client  *agentapi.Client
-	CA      *proxy.CA
-	CAPaths proxy.CAPaths
+	Config *agentapi.RuntimeConfig
+	// Envelope names the Workflow, this client and the run. The Console keeps
+	// nothing for the run: the proxy sends the envelope with each call.
+	Envelope agentapi.RuntimeEnvelope
+	Client   *agentapi.Client
+	CA       *proxy.CA
+	CAPaths  proxy.CAPaths
 	// Inventory is where the proxy keeps its leak protection inventory
 	// across restarts: beside the CA. Nil keeps it in memory.
 	Inventory *proxy.InventoryStore
-	// Identity is whose session this is, as the Console's answer that opened
-	// it said: the tenant and the login, never a token. Zero when it did not.
+	// Identity is whose proxy this is, as the config the Console sent for its
+	// start said: the tenant and the login, never a token. Zero when it did not.
 	Identity proxy.InventoryIdentity
 	// HarnessLabel names the one AI tool this session's proxy serves, as
 	// phase ai run and phase ai exec resolve it. It is empty for a proxy that
@@ -89,7 +108,7 @@ func New(workflowOverride string) (*Runtime, error) {
 		return nil, errors.New("Phase AI mode is disabled; a user must run phase ai enable")
 	}
 	// One look at the login for the whole start: the host and the token are
-	// one account's, and who that is comes from the session the Console opens.
+	// one account's, and who that is comes from the config the Console sends.
 	login, err := activeLogin()
 	if err != nil {
 		return nil, ErrAuthenticationRequired
@@ -113,23 +132,23 @@ func New(workflowOverride string) (*Runtime, error) {
 // activeLogin reads the login the runtime starts with; tests replace it.
 var activeLogin = keyring.ActiveLogin
 
-// sessionIdentity is whose session the Console says it opened: the session's
+// configIdentity is whose config the Console says it sent: the config's
 // organisation and principal, at the client's host. Zero when it names neither.
-func sessionIdentity(client *agentapi.Client, session *agentapi.OpenSessionResponse) proxy.InventoryIdentity {
-	if client == nil || session == nil || session.Organisation == nil || session.Principal == nil {
+func configIdentity(client *agentapi.Client, config *agentapi.RuntimeConfig) proxy.InventoryIdentity {
+	if client == nil || config == nil || config.Organisation == nil || config.Principal == nil {
 		return proxy.InventoryIdentity{}
 	}
 	// A principal of another kind than the token's is not this client's login.
-	if session.Principal.Type != client.TokenType().IdentityKind() {
+	if config.Principal.Type != client.TokenType().IdentityKind() {
 		return proxy.InventoryIdentity{}
 	}
-	return proxy.NewInventoryIdentity(client.Host(), session.Organisation.ID, session.Principal.Type, session.Principal.ID)
+	return proxy.NewInventoryIdentity(client.Host(), config.Organisation.ID, config.Principal.Type, config.Principal.ID)
 }
 
-// identify is sessionIdentity for this runtime's proxy, which serves one
-// identity for its life: once a first session named nobody, every later one does.
-func (r *Runtime) identify(session *agentapi.OpenSessionResponse) proxy.InventoryIdentity {
-	identity := sessionIdentity(r.Client, session)
+// identify is configIdentity for this runtime's proxy, which serves one
+// identity for its life: once a first config named nobody, every later one does.
+func (r *Runtime) identify(config *agentapi.RuntimeConfig) proxy.InventoryIdentity {
+	identity := configIdentity(r.Client, config)
 	r.identified.Do(func() { r.nameless = !identity.Known() })
 	if r.nameless {
 		return proxy.InventoryIdentity{}
@@ -142,7 +161,7 @@ func (r *Runtime) identify(session *agentapi.OpenSessionResponse) proxy.Inventor
 // does: an Agent token, or a user login with a Workflow.
 func NewForUp(workflowOverride string) (*Runtime, error) {
 	// One look at the login, as New takes it: the host and the token are one
-	// account's, and who that is comes from the session the Console opens.
+	// account's, and who that is comes from the config the Console sends.
 	login, err := activeLogin()
 	if err != nil {
 		return nil, ErrAuthenticationRequired
@@ -176,29 +195,33 @@ func clientForSavedLogin(host, token string) (*agentapi.Client, error) {
 	return client, nil
 }
 
-func (r *Runtime) open(ctx context.Context, capabilities EngineCapabilities) (*agentapi.OpenSessionResponse, error) {
+// start makes the envelope of one start of the proxy, with a run label of its
+// own, and fetches the first config with it. The same envelope goes with
+// every later Console call of that start; nothing is opened at the Console,
+// so nothing is closed there when the proxy stops.
+func (r *Runtime) start(ctx context.Context, capabilities EngineCapabilities) (*agentapi.RuntimeConfig, agentapi.RuntimeEnvelope, error) {
 	if r.Client == nil {
-		return nil, errors.New("Phase AI runtime client is unavailable")
+		return nil, agentapi.RuntimeEnvelope{}, errors.New("Phase AI runtime client is unavailable")
 	}
 	if r.Client.TokenType() == agentapi.TokenService {
-		return nil, errors.New("Phase Service tokens cannot use phase ai; use a User or Agent token")
+		return nil, agentapi.RuntimeEnvelope{}, errors.New("Phase Service tokens cannot use phase ai; use a User or Agent token")
 	}
 	if r.Client.TokenType() != agentapi.TokenAgent && r.WorkflowID == "" {
-		return nil, errors.New("an Agent Workflow is required; pass --workflow or set one with phase ai enable --workflow")
+		return nil, agentapi.RuntimeEnvelope{}, errors.New("an Agent Workflow is required; pass --workflow or set one with phase ai enable --workflow")
 	}
-	idempotencyKey, err := randomID("proxy-start-")
+	run, err := agentapi.NewRunLabel()
 	if err != nil {
-		return nil, err
+		return nil, agentapi.RuntimeEnvelope{}, err
 	}
 	harnessLabel := r.HarnessLabel
 	if harnessLabel == "" {
 		harnessLabel = ai.DetectAIAgent()
 	}
-	session, err := r.Client.OpenSession(ctx, agentapi.OpenSessionRequest{
-		SchemaVersion:  agentapi.SchemaVersion,
-		WorkflowID:     r.WorkflowID,
-		IdempotencyKey: idempotencyKey,
-		HarnessLabel:   harnessLabel,
+	envelope := agentapi.RuntimeEnvelope{
+		SchemaVersion: agentapi.SchemaVersion,
+		WorkflowID:    r.WorkflowID,
+		Run:           run,
+		HarnessLabel:  harnessLabel,
 		Client: agentapi.ClientCapabilities{
 			Name:                    "phase-cli",
 			Version:                 version.Version,
@@ -207,19 +230,19 @@ func (r *Runtime) open(ctx context.Context, capabilities EngineCapabilities) (*a
 			InjectionActions:        append([]string(nil), capabilities.InjectionActions...),
 			Features:                advertisedFeatures(capabilities.Features, r.Client),
 		},
-	})
-	if err != nil {
-		var apiErr *agentapi.Error
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
-			return nil, ErrAuthenticationRequired
-		}
-		return nil, err
 	}
-	return session, nil
+	config, err := r.Client.FetchConfig(ctx, envelope)
+	if err != nil {
+		if AccessRevoked(err) {
+			return nil, agentapi.RuntimeEnvelope{}, ErrAuthenticationRequired
+		}
+		return nil, agentapi.RuntimeEnvelope{}, err
+	}
+	return config, envelope, nil
 }
 
-// advertisedFeatures is what the client tells the Console it can do for this
-// session. Opening sealed material needs the Agent key, which can be rebuilt
+// advertisedFeatures is what the client tells the Console it can do with
+// every runtime call. Opening sealed material needs the Agent key, which can be rebuilt
 // only from an Agent token, so a User or Service Account login never lists it
 // and keeps receiving values the Console resolved.
 func advertisedFeatures(engineFeatures []string, client *agentapi.Client) []string {
@@ -233,12 +256,12 @@ func advertisedFeatures(engineFeatures []string, client *agentapi.Client) []stri
 	return features
 }
 
-// ServeManaged runs one backend session without translating lifecycle errors
-// into foreground-harness restart guidance. Hook-owned daemons use this entry
-// point to drain one proxy engine completely before opening a
-// successor session in the same supervising process. Run and Exec retain
-// their terminal semantics because their child environments are immutable
-// after launch.
+// ServeManaged runs one start of the proxy without translating lifecycle
+// errors into foreground-harness restart guidance. Hook-owned daemons use this
+// entry point to drain one proxy engine completely before starting a
+// successor in the same supervising process. Run and Exec retain their
+// terminal semantics because their child environments are immutable after
+// launch.
 func (r *Runtime) ServeManaged(ctx context.Context, engine Engine) error {
 	return r.withSession(ctx, engine, nil)
 }
@@ -251,13 +274,13 @@ func (r *Runtime) Run(ctx context.Context, engine Engine, command []string) erro
 		r.HarnessLabel = ai.DetectAIAgentCommand(command)
 	}
 	err := r.withSession(ctx, engine, command)
-	if errors.Is(err, ErrSessionExpired) || errors.Is(err, ErrSessionReprovisionRequired) {
-		return fmt.Errorf("%w; the managed child was terminated because its backend session and decoy environment cannot be replaced atomically; run phase ai run again", err)
+	if errors.Is(err, ErrSessionReprovisionRequired) {
+		return fmt.Errorf("%w; the managed child was terminated because the environment it was started with cannot be replaced while it runs; run phase ai run again", err)
 	}
 	return err
 }
 
-// Exec runs one command through a transient Phase AI session. Unlike Run, it
+// Exec runs one command through a transient start of the proxy. Unlike Run, it
 // does not classify or prepare the command as an Agent harness; attribution is
 // inherited only from the invoking harness environment.
 func (r *Runtime) Exec(ctx context.Context, engine Engine, command []string) error {
@@ -268,8 +291,8 @@ func (r *Runtime) Exec(ctx context.Context, engine Engine, command []string) err
 		r.HarnessLabel = ai.DetectAIAgent()
 	}
 	err := r.withSession(ctx, engine, command)
-	if errors.Is(err, ErrSessionExpired) || errors.Is(err, ErrSessionReprovisionRequired) {
-		return fmt.Errorf("%w; the one-off command was terminated because its backend session and decoy environment cannot be replaced atomically; run phase ai exec again", err)
+	if errors.Is(err, ErrSessionReprovisionRequired) {
+		return fmt.Errorf("%w; the one-off command was terminated because the environment it was started with cannot be replaced while it runs; run phase ai exec again", err)
 	}
 	return err
 }
@@ -278,27 +301,22 @@ func (r *Runtime) withSession(ctx context.Context, engine Engine, command []stri
 	if engine == nil {
 		engine = UnavailableEngine{}
 	}
-	// Readiness is deliberately checked before opening a session. An unavailable
+	// Readiness is deliberately checked before fetching a config. An unavailable
 	// engine must not resolve live credentials it cannot safely proxy.
 	if err := engine.Ready(); err != nil {
 		return err
 	}
-	session, err := r.open(ctx, engine.Capabilities())
+	config, envelope, err := r.start(ctx, engine.Capabilities())
 	if err != nil {
 		return err
 	}
 	defer func() {
-		for i := range session.Connections {
-			session.Connections[i].SecretMaterial.Destroy()
+		for i := range config.Connections {
+			config.Connections[i].SecretMaterial.Destroy()
 		}
 	}()
-	defer func() {
-		revokeContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_, _ = r.Client.RevokeSession(revokeContext, session.SessionUID, session.SessionCredential) // best effort
-	}()
-	if err := agentapi.ValidateAgentVisibleEnvironment(session.ConfigEnv, session.Connections); err != nil {
-		return fmt.Errorf("reject unsafe Agent session environment: %w", err)
+	if err := agentapi.ValidateAgentVisibleEnvironment(config.ConfigEnv, config.Connections); err != nil {
+		return fmt.Errorf("reject unsafe Agent environment: %w", err)
 	}
 
 	caStore := r.CAStore
@@ -306,9 +324,9 @@ func (r *Runtime) withSession(ctx context.Context, engine Engine, command []stri
 	if err != nil {
 		return err
 	}
-	// The inventory is the session's tenant's: the proxy opens no other.
-	identity := r.identify(session)
-	proxySession := &ProxySession{Config: session, Client: r.Client, CA: ca, CAPaths: paths,
+	// The inventory is the config's tenant's: the proxy opens no other.
+	identity := r.identify(config)
+	proxySession := &ProxySession{Config: config, Envelope: envelope, Client: r.Client, CA: ca, CAPaths: paths,
 		Inventory: &proxy.InventoryStore{Directory: caStore.Directory, Keyring: caStore.Keyring, Tenant: identity.Tenant}, Identity: identity}
 	if command == nil {
 		return engine.Serve(ctx, proxySession)
@@ -318,7 +336,7 @@ func (r *Runtime) withSession(ctx context.Context, engine Engine, command []stri
 	return engine.Run(ctx, proxySession, command)
 }
 
-// CompileProcessEnvironment is the single session-to-process compiler used by
+// CompileProcessEnvironment is the single config-to-process compiler used by
 // phase ai run, phase ai exec and the hook daemons. It resolves only Phase-owned changes;
 // ApplyProcessEnvironment is the separate child-launch boundary which retains
 // unrelated inherited variables.
@@ -343,7 +361,7 @@ func (s *ProxySession) CompileProcessEnvironment(proxyURL string, base []string,
 }
 
 // ProviderProcessEnvironment is the value/unset portion sourced from the
-// Console. The proxy keeps it to verify that a later discover response still
+// Console. The proxy keeps it to verify that a refreshed config still
 // describes the exact environment compiled at process launch.
 func (s *ProxySession) ProviderProcessEnvironment() (proxy.ProcessEnvironmentPlan, error) {
 	inputs, err := s.environmentInputs()
@@ -363,7 +381,7 @@ type processEnvironmentInputs struct {
 	agentEnv  map[string]string
 	// credentialEnvironment is the union of every Connection's
 	// credentialEnvironment, including a Connection that is not the default
-	// identity of its service: its provider's variables are still the session's.
+	// identity of its service: its provider's variables are still the proxy's.
 	credentialEnvironment []string
 	scopedTrustKeys       []string
 	environmentBindings   []proxy.EnvironmentBinding
@@ -532,12 +550,4 @@ func contestedCustomEnvironmentNames(connections []agentapi.Connection) conteste
 		}
 	}
 	return contested
-}
-
-func randomID(prefix string) (string, error) {
-	random := make([]byte, 16)
-	if _, err := rand.Read(random); err != nil {
-		return "", fmt.Errorf("generate Agent idempotency key: %w", err)
-	}
-	return prefix + hex.EncodeToString(random), nil
 }

@@ -97,7 +97,7 @@ func TestOneSessionHTTPAndPostgres(t *testing.T) {
 	var eventBodiesMu sync.Mutex
 	var eventBodies [][]byte
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/events/") {
+		if strings.HasSuffix(r.URL.Path, "/runtime/events/") {
 			body, _ := io.ReadAll(r.Body)
 			eventBodiesMu.Lock()
 			eventBodies = append(eventBodies, body)
@@ -114,7 +114,7 @@ func TestOneSessionHTTPAndPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := decodeTestSession(t, map[string]any{
-		"schemaVersion": 1, "sessionUid": "one-session", "sessionCredential": capability, "expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(), "configGeneration": 1, "configEnv": map[string]string{},
+		"schemaVersion": 1, "run": testRun, "configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{
 			map[string]any{
 				"grantId": "grant-aws", "connectionId": "aws", "credentialId": "aws-cred", "serviceType": "aws", "protocol": "http",
@@ -165,7 +165,7 @@ func TestOneSessionHTTPAndPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() {
-		done <- engine.Serve(ctx, &airuntime.ProxySession{Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}})
+		done <- engine.Serve(ctx, &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}})
 	}()
 	var endpoints Endpoints
 	select {
@@ -287,7 +287,7 @@ func TestOneSessionHTTPAndPostgres(t *testing.T) {
 	batches := append([][]byte(nil), eventBodies...)
 	eventBodiesMu.Unlock()
 	for _, body := range batches {
-		var batch agentapi.EventBatchRequest
+		var batch agentapi.EventBatch
 		if err := json.Unmarshal(body, &batch); err != nil {
 			t.Fatal(err)
 		}

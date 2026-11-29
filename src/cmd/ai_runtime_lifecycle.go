@@ -11,15 +11,15 @@ import (
 	"time"
 )
 
-// refreshNoticeWindow bounds how long after a session recycle the hook
-// keeps telling the Agent that its proxy session was refreshed.
+// refreshNoticeWindow bounds how long after a recycle the hook keeps telling
+// the Agent that its proxy session was refreshed.
 const refreshNoticeWindow = 3 * time.Minute
 
 // lastSessionRefresh reads the tail of the lifecycle log and returns when
-// the running daemon last reopened its session and why: "environment_changed"
-// when the Workflow's Connections or credentials changed in the Console,
-// "hard_expiry" for a scheduled renewal. A zero time means no recycle within
-// the window, a daemon restart since, or an unreadable log.
+// the running daemon last started its proxy again and why: "environment_changed"
+// when the Workflow's Connections or credentials changed in the Console, the
+// only reason there is; empty when the log does not say. A zero time means no
+// recycle within the window, a daemon restart since, or an unreadable log.
 func lastSessionRefresh(directory string, now time.Time, window time.Duration) (time.Time, string) {
 	file, err := os.Open(filepath.Join(directory, lifecycleLogFile))
 	if err != nil {
@@ -80,7 +80,7 @@ func sessionRefreshNotice(refreshedAt time.Time, reason string) string {
 	if reason == "environment_changed" {
 		return " The proxy session was refreshed at " + when + " because this Workflow's Connections or credentials changed in the Console: retry a Phase-managed command that failed around then as is; processes started earlier keep working."
 	}
-	return " The proxy session was renewed at " + when + "; processes started earlier keep working."
+	return " The proxy session was refreshed at " + when + "; processes started earlier keep working."
 }
 
 var errRuntimeAuthenticationRequired = errors.New("Phase AI authentication is invalid or no longer active")
@@ -98,7 +98,7 @@ func validLifecycleRecord(event, reason string) bool {
 	case "daemon_rejected":
 		return reason == "ownership"
 	case "session_recycle":
-		return reason == "environment_changed" || reason == "hard_expiry"
+		return reason == "environment_changed"
 	case "session_retry":
 		return reason == "backend_unavailable"
 	case "startup_failed":

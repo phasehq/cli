@@ -605,7 +605,7 @@ func TestStatusReportsLeakProtection(t *testing.T) {
 // value the proxy adds is never scanned, and the rewritten body is what is
 // forwarded with it.
 func TestLeakInspectionRunsBeforeInjectionOnABoundHost(t *testing.T) {
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-custom", 1,
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-custom")
 	defer state.destroy()
 	guard := newTestLeakGuard(t, leakModeCensor)

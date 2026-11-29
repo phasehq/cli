@@ -12,17 +12,17 @@ import (
 )
 
 // A member's note on a request is read by the Agent. One that holds a live
-// credential value, or the session's own credential, is withheld; the
-// request's outcome still arrives, and any other note arrives as written.
+// credential value, or the proxy's own password, is withheld; the request's
+// outcome still arrives, and any other note arrives as written.
 func TestResolutionNoteIsScreenedForLiveValues(t *testing.T) {
-	const backendCredential = "backend-note-screen-capability"
+	const proxyPassword = "runtime-note-screen-capability"
 	for name, c := range map[string]struct {
 		note     string
 		withheld bool
 	}{
 		"a plain note":               {"Use the existing deploy bot account instead.", false},
 		"a live credential value":    {"The password is pg-live, use that.", true},
-		"the session's credential":   {"session " + backendCredential, true},
+		"the proxy's password":       {"password " + proxyPassword, true},
 		"the decoy, which is public": {"the placeholder is pg-decoy", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -47,14 +47,14 @@ func TestResolutionNoteIsScreenedForLiveValues(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			state := controlRuntimeState(t, client, controlAccessSessionPayload(backendCredential, 1), "runtime-note-screen-capability")
+			state := controlRuntimeState(t, client, controlAccessConfigPayload(1), proxyPassword)
 			defer state.destroy()
 			proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
 			for _, request := range []*http.Request{
 				httptest.NewRequest(http.MethodGet, phaseproxy.ControlURL+"/v1/requests/request-1", nil),
 				httptest.NewRequest(http.MethodPost, phaseproxy.ControlURL+"/v1/requests/request-1/cancel", strings.NewReader("{}")),
 			} {
-				setProxyCapability(request, "runtime-note-screen-capability")
+				setProxyCapability(request, proxyPassword)
 				request.Header.Set("Content-Type", "application/json")
 				recorder := httptest.NewRecorder()
 				proxy.ServeHTTP(recorder, request)
@@ -70,7 +70,7 @@ func TestResolutionNoteIsScreenedForLiveValues(t *testing.T) {
 				if answer.ResolutionNote != want {
 					t.Fatalf("%s %s: the note arrived as %q, want %q", request.Method, request.URL.Path, answer.ResolutionNote, want)
 				}
-				if c.withheld && (strings.Contains(recorder.Body.String(), "pg-live") || strings.Contains(recorder.Body.String(), backendCredential)) {
+				if c.withheld && (strings.Contains(recorder.Body.String(), "pg-live") || strings.Contains(recorder.Body.String(), proxyPassword)) {
 					t.Fatalf("%s %s: the answer holds the value: %s", request.Method, request.URL.Path, recorder.Body.String())
 				}
 			}
@@ -99,7 +99,7 @@ func TestResolutionNoteOfAnApprovalNeedingANewSessionIsWithheld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := controlRuntimeState(t, client, controlAccessSessionPayload("backend-note-approval", 1), "runtime-note-approval")
+	state := controlRuntimeState(t, client, controlAccessConfigPayload(1), "runtime-note-approval")
 	defer state.destroy()
 	proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
 	request := httptest.NewRequest(http.MethodGet, phaseproxy.ControlURL+"/v1/requests/request-1", nil)

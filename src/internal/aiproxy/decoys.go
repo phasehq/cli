@@ -10,14 +10,15 @@ import (
 )
 
 // maxDecoyHistoryPerConnection bounds how many Agent-visible credential
-// generations one proxy process remembers per Connection. Each backend session
-// mints fresh decoys, so this is the number of session recycles a client may
-// sleep through before it has to be re-bootstrapped.
+// generations one proxy process remembers per Connection: the number of times
+// a Connection's decoys may change before a client that slept through them
+// has to be re-bootstrapped.
 const maxDecoyHistoryPerConnection = 512
 
 // decoyHistory remembers every Agent-visible identifier and decoy set this
-// proxy process has handed out, per Connection. The Console mints decoys per
-// backend session, so a proxy process that outlives its sessions keeps serving clients
+// proxy process has handed out, per Connection. The Console keeps a grant's
+// decoys for the life of the grant, and a Connection granted again gets new
+// ones. A proxy process that lives through such a change keeps serving clients
 // whose environment still carries an older generation: the request is
 // translated to the live credential of the same Connection at injection time.
 //

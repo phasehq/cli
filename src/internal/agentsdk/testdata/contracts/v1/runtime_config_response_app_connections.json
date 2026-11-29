@@ -1,7 +1,6 @@
 {
   "schemaVersion": 1,
-  "sessionUid": "session-123",
-  "expiresAt": "2026-11-17T11:00:00Z",
+  "run": "run-01J00000000000000000000000",
   "configGeneration": 3,
   "configEnv": {},
   "connections": [],

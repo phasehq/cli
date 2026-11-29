@@ -1,9 +1,6 @@
 {
   "schemaVersion": 1,
-  "sessionUid": "session-123",
-  "sessionCredential": "psx_sess_REDACTED_REVEAL_ONCE",
-  "expiresAt": "2026-07-12T10:00:00Z",
-  "maxExpiresAt": "2026-07-13T09:00:00Z",
+  "run": "run-01J00000000000000000000000",
   "configGeneration": 1,
   "configEnv": {
     "AWS_REGION": "us-east-1",
@@ -44,6 +41,7 @@
         "serviceFrom": "host",
         "regionFrom": "host"
       },
+      "onRefresh": "none",
       "identifiers": {
         "accessKeyId": "AKIAPHASEDECOY000000"
       },

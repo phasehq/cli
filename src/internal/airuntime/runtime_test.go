@@ -13,14 +13,73 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/pkg/proxy"
 	gokeyring "github.com/zalando/go-keyring"
 )
 
-func TestUnavailableEngineFailsBeforeOpeningSession(t *testing.T) {
+// testConsole is the Console as the runtime may use it when it starts: POST
+// runtime/config/ and nothing else. It answers with what config returns,
+// under the run the call carried, and keeps every envelope it was sent. A
+// call to any other route fails the test: nothing is opened at the Console
+// when the proxy starts, and nothing is closed there when it stops.
+type testConsole struct {
+	*httptest.Server
+	mu        sync.Mutex
+	envelopes []agentapi.RuntimeEnvelope
+}
+
+func newTestConsole(t *testing.T, config func() map[string]any) *testConsole {
+	t.Helper()
+	console := &testConsole{}
+	console.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/v1/agents/runtime/config/") {
+			t.Errorf("the runtime called %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var envelope agentapi.RuntimeEnvelope
+		if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
+			t.Errorf("decode the config call: %v", err)
+		}
+		console.mu.Lock()
+		console.envelopes = append(console.envelopes, envelope)
+		console.mu.Unlock()
+		payload := config()
+		payload["schemaVersion"], payload["run"] = 1, envelope.Run
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	t.Cleanup(console.Close)
+	return console
+}
+
+// sent is every envelope the Console was sent, in order.
+func (c *testConsole) sent() []agentapi.RuntimeEnvelope {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]agentapi.RuntimeEnvelope(nil), c.envelopes...)
+}
+
+// runtime is a runtime for a person's login against this Console.
+func (c *testConsole) runtime(t *testing.T) *Runtime {
+	t.Helper()
+	client, err := agentapi.NewClient(c.URL, testToken("pss_user:v1:"), c.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Runtime{
+		Client: client, WorkflowID: "workflow-1",
+		CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}},
+	}
+}
+
+// emptyConfig is a config with nothing granted.
+func emptyConfig() map[string]any {
+	return map[string]any{"configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{}}
+}
+
+func TestUnavailableEngineFailsBeforeFetchingAConfig(t *testing.T) {
 	runtime := &Runtime{Client: nil, WorkflowID: "workflow-123"}
 	err := runtime.ServeManaged(context.Background(), UnavailableEngine{})
 	if !errors.Is(err, ErrProxyEngineNotReady) {
@@ -33,13 +92,12 @@ func TestUnavailableEngineFailsBeforeOpeningSession(t *testing.T) {
 }
 
 func TestRuntimeRejectsLegacyServiceToken(t *testing.T) {
-	token := "pss_service:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
-	client, err := agentapi.NewClient("https://console.phase.dev", token, http.DefaultClient)
+	client, err := agentapi.NewClient("https://console.phase.dev", testToken("pss_service:v1:"), http.DefaultClient)
 	if err != nil {
 		t.Fatal(err)
 	}
 	runtime := &Runtime{Client: client, WorkflowID: "workflow-1"}
-	if _, err := runtime.open(context.Background(), EngineCapabilities{}); err == nil || !strings.Contains(err.Error(), "Phase Service tokens") {
+	if _, _, err := runtime.start(context.Background(), EngineCapabilities{}); err == nil || !strings.Contains(err.Error(), "Phase Service tokens") {
 		t.Fatalf("legacy Service token error = %v", err)
 	}
 }
@@ -53,72 +111,97 @@ func TestSavedLoginRejectsObsoleteAgentTokenAsAuthenticationRequired(t *testing.
 }
 
 func TestSavedLoginRejectsInvalidHostAsAuthenticationRequired(t *testing.T) {
-	token := "pss_agent:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
-	_, err := clientForSavedLogin("not-a-url", token)
+	_, err := clientForSavedLogin("not-a-url", testToken("pss_agent:v1:"))
 	if !errors.Is(err, ErrAuthenticationRequired) {
 		t.Fatalf("invalid saved host error = %v, want ErrAuthenticationRequired", err)
 	}
 }
 
-func TestRuntimeClassifiesSessionAuthenticationFailure(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/sessions/") {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":"Token expired or deleted"}`))
-			return
-		}
-		http.NotFound(w, request)
-	}))
-	defer server.Close()
+// A start the Console refuses with HTTP 401, whatever its body says, is a
+// login to renew: there is no proxy yet for it to end.
+func TestRuntimeClassifiesAuthenticationFailureAtStart(t *testing.T) {
+	for name, body := range map[string]string{
+		"a bare refusal":       `{"error":"Token expired or deleted"}`,
+		"access that is gone":  `{"error":{"code":"agent_access_revoked","message":"Token expired or deleted","retryable":false}}`,
+		"an unreadable answer": `Token expired or deleted`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/runtime/config/") {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(body))
+					return
+				}
+				http.NotFound(w, request)
+			}))
+			defer server.Close()
 
-	token := "pss_user:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
-	client, err := agentapi.NewClient(server.URL, token, server.Client())
-	if err != nil {
-		t.Fatal(err)
+			client, err := agentapi.NewClient(server.URL, testToken("pss_user:v1:"), server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime := &Runtime{Client: client, WorkflowID: "workflow-1"}
+			err = runtime.Exec(context.Background(), countingServeEngine{calls: &atomic.Int32{}}, []string{"provider-command"})
+			if !errors.Is(err, ErrAuthenticationRequired) {
+				t.Fatalf("authentication error = %v, want ErrAuthenticationRequired", err)
+			}
+			for _, unwanted := range []string{"ai enable", "restart", "Token expired or deleted"} {
+				if strings.Contains(err.Error(), unwanted) {
+					t.Fatalf("authentication error contains %q: %v", unwanted, err)
+				}
+			}
+		})
 	}
-	runtime := &Runtime{Client: client, WorkflowID: "workflow-1"}
-	err = runtime.Exec(context.Background(), countingServeEngine{calls: &atomic.Int32{}}, []string{"provider-command"})
-	if !errors.Is(err, ErrAuthenticationRequired) {
-		t.Fatalf("authentication error = %v, want ErrAuthenticationRequired", err)
+}
+
+// What tells a running proxy its access is gone: HTTP 401, or the Console's
+// code for it under any status. Nothing else does.
+func TestAccessRevokedIsHTTP401OrTheConsolesCode(t *testing.T) {
+	for name, test := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"401 with the code":      {&agentapi.Error{StatusCode: http.StatusUnauthorized, Code: AccessRevokedCode}, true},
+		"401 without a code":     {&agentapi.Error{StatusCode: http.StatusUnauthorized}, true},
+		"the code under 403":     {&agentapi.Error{StatusCode: http.StatusForbidden, Code: AccessRevokedCode}, true},
+		"wrapped":                {fmt.Errorf("refresh: %w", &agentapi.Error{StatusCode: http.StatusUnauthorized}), true},
+		"workflow forbidden":     {&agentapi.Error{StatusCode: http.StatusForbidden, Code: "agent_workflow_forbidden"}, false},
+		"config changed, retry":  {&agentapi.Error{StatusCode: http.StatusConflict, Code: "agent_config_changed", Retryable: true}, false},
+		"the Console is down":    {&agentapi.Error{StatusCode: http.StatusBadGateway}, false},
+		"rate limited":           {&agentapi.Error{StatusCode: http.StatusTooManyRequests, Retryable: true}, false},
+		"no answer at all":       {errors.New("Agent runtime request failed: connection refused"), false},
+		"the context was ended":  {context.Canceled, false},
+		"nothing went wrong":     {nil, false},
+		"another lifecycle stop": {ErrSessionReprovisionRequired, false},
+	} {
+		if got := AccessRevoked(test.err); got != test.want {
+			t.Errorf("%s: AccessRevoked = %t, want %t", name, got, test.want)
+		}
 	}
-	for _, unwanted := range []string{"ai enable", "restart", "Token expired or deleted"} {
-		if strings.Contains(err.Error(), unwanted) {
-			t.Fatalf("authentication error contains %q: %v", unwanted, err)
+	for _, unwanted := range []string{"session", "401", "agent_access_revoked"} {
+		if strings.Contains(ErrAccessRevoked.Error(), unwanted) {
+			t.Errorf("the message a person reads holds %q: %v", unwanted, ErrAccessRevoked)
 		}
 	}
 }
 
-func TestRuntimeRejectsUnsafeOpenSessionBeforeEngineHandoff(t *testing.T) {
-	const live = "live-open-session-credential"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/sessions/") {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "unsafe-session", "sessionCredential": "unsafe-backend-capability",
-				"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
-				"configGeneration": 1, "configEnv": map[string]string{"UNSAFE": "prefix-" + live},
-				"connections": []any{map[string]any{
-					"identifiers":    map[string]string{"account": "safe-account"},
-					"secretMaterial": map[string]string{"access_token": live}, "agentEnv": map[string]string{},
-				}},
-			})
-			return
+func TestRuntimeRejectsUnsafeConfigBeforeEngineHandoff(t *testing.T) {
+	const live = "live-config-credential-value"
+	console := newTestConsole(t, func() map[string]any {
+		return map[string]any{
+			"configGeneration": 1, "configEnv": map[string]string{"UNSAFE": "prefix-" + live},
+			"connections": []any{map[string]any{
+				"identifiers":    map[string]string{"account": "safe-account"},
+				"secretMaterial": map[string]string{"access_token": live}, "agentEnv": map[string]string{},
+			}},
 		}
-		if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/revoke/") {
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "unsafe-session", "revokedAt": time.Now().UTC()})
-			return
-		}
-		http.NotFound(w, request)
-	}))
-	defer server.Close()
-	client, err := agentapi.NewClient(server.URL, "pss_user:v1:"+strings.Repeat("a", 64)+":"+strings.Repeat("b", 64)+":"+strings.Repeat("c", 64)+":"+strings.Repeat("d", 64), server.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	var calls atomic.Int32
-	runtime := &Runtime{Client: client, WorkflowID: "workflow-1"}
-	err = runtime.ServeManaged(context.Background(), countingServeEngine{calls: &calls})
+	runtime := console.runtime(t)
+	runtime.CAStore = proxy.CAStore{}
+	err := runtime.ServeManaged(context.Background(), countingServeEngine{calls: &calls})
 	if err == nil || calls.Load() != 0 || strings.Contains(err.Error(), live) {
-		t.Fatalf("unsafe open session handoff: calls=%d err=%v", calls.Load(), err)
+		t.Fatalf("unsafe config handoff: calls=%d err=%v", calls.Load(), err)
 	}
 }
 
@@ -134,87 +217,67 @@ func (engine countingServeEngine) Serve(context.Context, *ProxySession) error {
 }
 func (countingServeEngine) Run(context.Context, *ProxySession, []string) error { return nil }
 
-// A managed serve drains exactly one session: on hard expiry it returns the
-// lifecycle error to its supervisor instead of reopening a session behind the
-// harness's back.
-func TestManagedServeReturnsExpiryWithoutReopeningSession(t *testing.T) {
-	var opens atomic.Int32
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/") {
-			index := opens.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": fmt.Sprintf("session-%d", index),
-				"sessionCredential": fmt.Sprintf("capability-%d", index),
-				"expiresAt":         time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
-				"configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{},
-			})
-			return
+// One start of the proxy is one config fetch, under a run label made for that
+// start. The engine is handed the envelope the fetch carried, to send with
+// every later call, and a second start has a label of its own. Nothing else
+// is asked of the Console, at the start or when the proxy stops.
+func TestEachStartFetchesOneConfigUnderARunLabelOfItsOwn(t *testing.T) {
+	console := newTestConsole(t, emptyConfig)
+	runtime := console.runtime(t)
+	runtime.HarnessLabel = "claude-code"
+	engine := &recordingEngine{}
+	for range 2 {
+		if err := runtime.ServeManaged(context.Background(), engine); err != nil {
+			t.Fatal(err)
 		}
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke/") {
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "revoked", "revokedAt": time.Now().UTC()})
-			return
+	}
+	sent := console.sent()
+	if len(sent) != 2 || len(engine.sessions) != 2 {
+		t.Fatalf("config fetches=%d, starts=%d, want 2 each", len(sent), len(engine.sessions))
+	}
+	for index, envelope := range sent {
+		if envelope.SchemaVersion != agentapi.SchemaVersion || envelope.WorkflowID != "workflow-1" || envelope.HarnessLabel != "claude-code" ||
+			envelope.Client.Name != "phase-cli" || len(envelope.Client.SupportedSchemaVersions) != 1 ||
+			!reflect.DeepEqual(envelope.Client.Protocols, []string{"http"}) || !reflect.DeepEqual(envelope.Client.InjectionActions, []string{"set_header"}) {
+			t.Fatalf("envelope %d = %+v", index, envelope)
 		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer console.Close()
-	token := "pss_user:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
-	client, err := agentapi.NewClient(console.URL, token, console.Client())
-	if err != nil {
-		t.Fatal(err)
+		if len(envelope.Run) < 8 || len(envelope.Run) > 128 || strings.Trim(envelope.Run, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+			t.Fatalf("run label %q is not 8 to 128 URL-safe characters", envelope.Run)
+		}
+		handed := engine.sessions[index]
+		if !reflect.DeepEqual(handed.envelope, envelope) || handed.configRun != envelope.Run {
+			t.Fatalf("start %d: the engine was handed %+v with a config for %q", index, handed.envelope, handed.configRun)
+		}
 	}
-	engine := &expiryOnceEngine{}
-	runtime := &Runtime{
-		Client: client, WorkflowID: "workflow-1",
-		CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}},
-	}
-	err = runtime.ServeManaged(context.Background(), engine)
-	if !errors.Is(err, ErrSessionExpired) {
-		t.Fatalf("managed serve expiry error = %v", err)
-	}
-	if opens.Load() != 1 {
-		t.Fatalf("opened sessions=%d, want 1", opens.Load())
-	}
-	engine.mu.Lock()
-	defer engine.mu.Unlock()
-	if len(engine.credentials) != 1 {
-		t.Fatalf("serve silently replaced the external harness capability: %v", engine.credentials)
+	if sent[0].Run == sent[1].Run {
+		t.Fatalf("two starts share the run label %q", sent[0].Run)
 	}
 }
 
-func TestServeManagedReturnsRawReprovisionSentinelAfterOneSession(t *testing.T) {
-	var opens atomic.Int32
-	var revokes atomic.Int32
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/"):
-			opens.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "managed-session",
-				"sessionCredential": "managed-session-capability",
-				"expiresAt":         time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
-				"configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{},
-			})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke/"):
-			revokes.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "managed-session", "revokedAt": time.Now().UTC(),
-			})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer console.Close()
-	token := "pss_user:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
-	client, err := agentapi.NewClient(console.URL, token, console.Client())
-	if err != nil {
-		t.Fatal(err)
+// A managed serve is one start: when the Console says the proxy's access is
+// revoked, it returns that to its supervisor as it is, final, and asks the
+// Console for nothing more.
+func TestManagedServeReturnsRevokedAccessWithoutStartingAgain(t *testing.T) {
+	console := newTestConsole(t, emptyConfig)
+	engine := &recordingEngine{err: fmt.Errorf("refresh: %w", ErrAccessRevoked)}
+	err := console.runtime(t).ServeManaged(context.Background(), engine)
+	if !errors.Is(err, ErrAccessRevoked) || errors.Is(err, ErrSessionReprovisionRequired) || errors.Is(err, ErrAuthenticationRequired) {
+		t.Fatalf("managed serve error = %v", err)
 	}
-	runtime := &Runtime{
-		Client: client, WorkflowID: "workflow-1",
-		CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}},
+	if fetches := len(console.sent()); fetches != 1 || len(engine.sessions) != 1 {
+		t.Fatalf("config fetches=%d starts=%d, want 1 each", fetches, len(engine.sessions))
 	}
+	// A foreground run reports it as it is too: nothing about starting again.
+	err = console.runtime(t).Run(context.Background(), &runErrorEngine{err: ErrAccessRevoked}, []string{"/usr/local/bin/claude"})
+	if err != ErrAccessRevoked {
+		t.Fatalf("run error = %v, want the revoked access message alone", err)
+	}
+}
+
+func TestServeManagedReturnsRawReprovisionSentinelAfterOneStart(t *testing.T) {
+	console := newTestConsole(t, emptyConfig)
 	want := fmt.Errorf("managed proxy requested recycle: %w", ErrSessionReprovisionRequired)
-	got := runtime.ServeManaged(context.Background(), fixedServeErrorEngine{err: want})
+	got := console.runtime(t).ServeManaged(context.Background(), fixedServeErrorEngine{err: want})
 	if got != want || !errors.Is(got, ErrSessionReprovisionRequired) {
 		t.Fatalf("ServeManaged error = %v, want unchanged wrapped sentinel %v", got, want)
 	}
@@ -223,122 +286,38 @@ func TestServeManagedReturnsRawReprovisionSentinelAfterOneSession(t *testing.T) 
 			t.Fatalf("ServeManaged added foreground restart guidance %q: %v", forbidden, got)
 		}
 	}
-	if opens.Load() != 1 || revokes.Load() != 1 {
-		t.Fatalf("managed lifecycle opens=%d revokes=%d, want one each", opens.Load(), revokes.Load())
+	if fetches := len(console.sent()); fetches != 1 {
+		t.Fatalf("config fetches=%d, want 1", fetches)
 	}
 }
 
 func TestRunReportsHarnessFromChildExecutable(t *testing.T) {
-	var harnessLabel string
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/"):
-			var request agentapi.OpenSessionRequest
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode open-session request: %v", err)
-			}
-			harnessLabel = request.HarnessLabel
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "session-child-harness",
-				"sessionCredential": "capability-child-harness",
-				"expiresAt":         time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
-				"configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{},
-			})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-child-harness", "revokedAt": time.Now().UTC()})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer console.Close()
+	console := newTestConsole(t, emptyConfig)
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("CODEX", "1")
-	token := "pss_user:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
-	client, err := agentapi.NewClient(console.URL, token, console.Client())
-	if err != nil {
+	if err := console.runtime(t).Run(context.Background(), &recordingEngine{}, []string{"/usr/local/bin/claude"}); err != nil {
 		t.Fatal(err)
 	}
-	runtime := &Runtime{
-		Client: client, WorkflowID: "workflow-1",
-		CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}},
-	}
-	if err := runtime.Run(context.Background(), &expiryOnceEngine{}, []string{"/usr/local/bin/claude"}); err != nil {
-		t.Fatal(err)
-	}
-	if harnessLabel != "claude-code" {
-		t.Fatalf("open-session harnessLabel = %q, want claude-code", harnessLabel)
+	if sent := console.sent(); len(sent) != 1 || sent[0].HarnessLabel != "claude-code" {
+		t.Fatalf("config call harnessLabel = %+v, want claude-code", sent)
 	}
 }
 
 func TestExecReportsInvokingHarnessInsteadOfChildExecutable(t *testing.T) {
-	var harnessLabel string
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/"):
-			var request agentapi.OpenSessionRequest
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode open-session request: %v", err)
-			}
-			harnessLabel = request.HarnessLabel
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "session-exec-harness",
-				"sessionCredential": "capability-exec-harness",
-				"expiresAt":         time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
-				"configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{},
-			})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-exec-harness", "revokedAt": time.Now().UTC()})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer console.Close()
+	console := newTestConsole(t, emptyConfig)
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("CODEX", "1")
-	token := "pss_user:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
-	client, err := agentapi.NewClient(console.URL, token, console.Client())
-	if err != nil {
+	if err := console.runtime(t).Exec(context.Background(), &recordingEngine{}, []string{"/usr/local/bin/claude"}); err != nil {
 		t.Fatal(err)
 	}
-	runtime := &Runtime{
-		Client: client, WorkflowID: "workflow-1",
-		CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}},
-	}
-	if err := runtime.Exec(context.Background(), &expiryOnceEngine{}, []string{"/usr/local/bin/claude"}); err != nil {
-		t.Fatal(err)
-	}
-	if harnessLabel != "codex" {
-		t.Fatalf("open-session harnessLabel = %q, want codex", harnessLabel)
+	if sent := console.sent(); len(sent) != 1 || sent[0].HarnessLabel != "codex" {
+		t.Fatalf("config call harnessLabel = %+v, want codex", sent)
 	}
 }
 
 func TestExecReturnsTransientChildExitCodeUnwrapped(t *testing.T) {
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "session-exit-code",
-				"sessionCredential": "capability-exit-code",
-				"expiresAt":         time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
-				"configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{},
-			})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-exit-code", "revokedAt": time.Now().UTC()})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer console.Close()
-	token := "pss_user:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
-	client, err := agentapi.NewClient(console.URL, token, console.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime := &Runtime{
-		Client: client, WorkflowID: "workflow-1",
-		CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}},
-	}
-	err = runtime.Exec(context.Background(), exitCodeEngine{code: 42}, []string{"provider-command"})
+	console := newTestConsole(t, emptyConfig)
+	err := console.runtime(t).Exec(context.Background(), exitCodeEngine{code: 42}, []string{"provider-command"})
 	var exitError interface{ ExitCode() int }
 	if !errors.As(err, &exitError) || exitError.ExitCode() != 42 {
 		t.Fatalf("transient exec error = %v", err)
@@ -361,26 +340,37 @@ type testExitError struct{ code int }
 func (e testExitError) Error() string { return "exit status" }
 func (e testExitError) ExitCode() int { return e.code }
 
-type expiryOnceEngine struct {
-	mu          sync.Mutex
-	credentials []string
+// recordingEngine keeps what each start handed it, and serves with err.
+type recordingEngine struct {
+	mu       sync.Mutex
+	sessions []startedWith
+	err      error
 }
 
-func (*expiryOnceEngine) Ready() error { return nil }
-func (*expiryOnceEngine) Capabilities() EngineCapabilities {
+type startedWith struct {
+	envelope  agentapi.RuntimeEnvelope
+	configRun string
+}
+
+func (*recordingEngine) Ready() error { return nil }
+func (*recordingEngine) Capabilities() EngineCapabilities {
 	return EngineCapabilities{Protocols: []string{"http"}, InjectionActions: []string{"set_header"}}
 }
-func (e *expiryOnceEngine) Serve(_ context.Context, session *ProxySession) error {
+func (e *recordingEngine) Serve(_ context.Context, session *ProxySession) error {
 	e.mu.Lock()
-	e.credentials = append(e.credentials, session.Config.SessionCredential.Reveal())
-	count := len(e.credentials)
-	e.mu.Unlock()
-	if count == 1 {
-		return fmt.Errorf("%w: test expiry", ErrSessionExpired)
-	}
-	return nil
+	defer e.mu.Unlock()
+	e.sessions = append(e.sessions, startedWith{envelope: session.Envelope, configRun: session.Config.Run})
+	return e.err
 }
-func (*expiryOnceEngine) Run(context.Context, *ProxySession, []string) error { return nil }
+func (*recordingEngine) Run(context.Context, *ProxySession, []string) error { return nil }
+
+// runErrorEngine runs its command with err.
+type runErrorEngine struct{ err error }
+
+func (*runErrorEngine) Ready() error                                         { return nil }
+func (*runErrorEngine) Capabilities() EngineCapabilities                     { return EngineCapabilities{} }
+func (*runErrorEngine) Serve(context.Context, *ProxySession) error           { return nil }
+func (e *runErrorEngine) Run(context.Context, *ProxySession, []string) error { return e.err }
 
 type fixedServeErrorEngine struct{ err error }
 
@@ -391,18 +381,18 @@ func (fixedServeErrorEngine) Capabilities() EngineCapabilities {
 func (engine fixedServeErrorEngine) Serve(context.Context, *ProxySession) error  { return engine.err }
 func (fixedServeErrorEngine) Run(context.Context, *ProxySession, []string) error { return nil }
 
-func TestCanonicalOpenFixtureCompilesProviderProcessEnvironment(t *testing.T) {
-	payload, err := os.ReadFile("../agentapi/testdata/open_session_response.json")
+func TestCanonicalConfigFixtureCompilesProviderProcessEnvironment(t *testing.T) {
+	payload, err := os.ReadFile("../agentapi/testdata/runtime_config_response.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var response agentapi.OpenSessionResponse
+	var response agentapi.RuntimeConfig
 	if err := json.Unmarshal(payload, &response); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := (&ProxySession{Config: &response}).ProviderProcessEnvironment()
 	if err != nil {
-		t.Fatalf("canonical open-session environment contract is not executable: %v", err)
+		t.Fatalf("canonical config environment contract is not executable: %v", err)
 	}
 	for key, want := range map[string]string{
 		"AWS_ACCESS_KEY_ID":     "AKIAPHASEDECOY000000",
@@ -428,7 +418,7 @@ func TestCanonicalOpenFixtureCompilesProviderProcessEnvironment(t *testing.T) {
 // nothing, and the session's environment still compiles: its credential names
 // stay reserved and its clients still trust the proxy, which refuses its calls.
 func TestNewerEnvironmentBindingExportsNothingForItsConnection(t *testing.T) {
-	payload, err := os.ReadFile("../agentapi/testdata/open_session_response.json")
+	payload, err := os.ReadFile("../agentapi/testdata/runtime_config_response.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +432,7 @@ func TestNewerEnvironmentBindingExportsNothingForItsConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var response agentapi.OpenSessionResponse
+	var response agentapi.RuntimeConfig
 	if err := json.Unmarshal(newer, &response); err != nil {
 		t.Fatalf("a newer binding failed the session: %v", err)
 	}
@@ -476,7 +466,7 @@ func TestNewerEnvironmentBindingExportsNothingForItsConnection(t *testing.T) {
 // A Connection whose injection names a whenAbsent newer than this CLI exports
 // nothing either, and the session's environment still compiles.
 func TestNewerWhenAbsentExportsNothingForItsConnection(t *testing.T) {
-	payload, err := os.ReadFile("../agentapi/testdata/open_session_response.json")
+	payload, err := os.ReadFile("../agentapi/testdata/runtime_config_response.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +479,7 @@ func TestNewerWhenAbsentExportsNothingForItsConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var response agentapi.OpenSessionResponse
+	var response agentapi.RuntimeConfig
 	if err := json.Unmarshal(newer, &response); err != nil {
 		t.Fatal(err)
 	}
@@ -516,12 +506,12 @@ func TestNewerWhenAbsentExportsNothingForItsConnection(t *testing.T) {
 
 // The launch environment exports the session's provider credential names for
 // phase run, and the AWS SDKs' trust variable for the SigV4 Connection.
-func TestCanonicalOpenFixtureExportsReservedNamesAndScopedTrust(t *testing.T) {
-	payload, err := os.ReadFile("../agentapi/testdata/open_session_response.json")
+func TestCanonicalConfigFixtureExportsReservedNamesAndScopedTrust(t *testing.T) {
+	payload, err := os.ReadFile("../agentapi/testdata/runtime_config_response.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var response agentapi.OpenSessionResponse
+	var response agentapi.RuntimeConfig
 	if err := json.Unmarshal(payload, &response); err != nil {
 		t.Fatal(err)
 	}
@@ -554,11 +544,11 @@ func TestCanonicalOpenFixtureExportsReservedNamesAndScopedTrust(t *testing.T) {
 // leak protection off the proxy: the entry is dropped, as one that covers a
 // Connection's host is, and every other entry stays.
 func TestInheritedNoProxyCannotExemptHostsTheProxyReads(t *testing.T) {
-	payload, err := os.ReadFile("../agentapi/testdata/open_session_response.json")
+	payload, err := os.ReadFile("../agentapi/testdata/runtime_config_response.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var response agentapi.OpenSessionResponse
+	var response agentapi.RuntimeConfig
 	if err := json.Unmarshal(payload, &response); err != nil {
 		t.Fatal(err)
 	}
@@ -609,9 +599,9 @@ func TestProxySessionRejectsLiveMaterialInAgentVisibleEnvironment(t *testing.T) 
 		if err := json.Unmarshal(environment, &connection.AgentEnv); err != nil {
 			t.Fatal(err)
 		}
-		return &ProxySession{Config: &agentapi.OpenSessionResponse{SessionConfig: agentapi.SessionConfig{
+		return &ProxySession{Config: &agentapi.RuntimeConfig{
 			ConfigEnv: map[string]string{}, Connections: []agentapi.Connection{connection},
-		}}}
+		}}
 	}
 	tests := map[string]func(*ProxySession){
 		"session config env": func(session *ProxySession) { session.Config.ConfigEnv["LEAK"] = "prefix-" + live },
@@ -682,18 +672,17 @@ func (listInjectionEngine) Capabilities() EngineCapabilities {
 
 // sealed_material is advertised only by a login the Agent key can be rebuilt
 // from. Every other login keeps receiving values the Console resolved.
-func TestOpenAdvertisesSealedMaterialOnlyWithAnAgentToken(t *testing.T) {
-	keyShares := ":" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
+func TestStartAdvertisesSealedMaterialOnlyWithAnAgentToken(t *testing.T) {
 	tests := []struct {
 		name     string
 		token    string
 		engine   Engine
 		features string
 	}{
-		{name: "Agent token", token: "pss_agent:v1" + keyShares, engine: listInjectionEngine{}, features: `["injection_list","when_absent","sealed_material"]`},
-		{name: "Personal Access Token", token: "pss_user:v1" + keyShares, engine: listInjectionEngine{}, features: `["injection_list","when_absent"]`},
-		{name: "Service Account token", token: "pss_service:v2" + keyShares, engine: listInjectionEngine{}, features: `["injection_list","when_absent"]`},
-		{name: "engine without features", token: "pss_agent:v1" + keyShares, engine: countingServeEngine{}, features: `[]`},
+		{name: "Agent token", token: testToken("pss_agent:v1:"), engine: listInjectionEngine{}, features: `["injection_list","when_absent","sealed_material"]`},
+		{name: "Personal Access Token", token: testToken("pss_user:v1:"), engine: listInjectionEngine{}, features: `["injection_list","when_absent"]`},
+		{name: "Service Account token", token: testToken("pss_service:v2:"), engine: listInjectionEngine{}, features: `["injection_list","when_absent"]`},
+		{name: "engine without features", token: testToken("pss_agent:v1:"), engine: countingServeEngine{}, features: `[]`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -703,6 +692,7 @@ func TestOpenAdvertisesSealedMaterialOnlyWithAnAgentToken(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				var body struct {
+					Run    string          `json:"run"`
 					Client json.RawMessage `json:"client"`
 				}
 				if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
@@ -711,7 +701,7 @@ func TestOpenAdvertisesSealedMaterialOnlyWithAnAgentToken(t *testing.T) {
 				if err := json.Unmarshal(body.Client, &client); err != nil {
 					t.Error(err)
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-features"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "run": body.Run})
 			}))
 			defer server.Close()
 			apiClient, err := agentapi.NewClient(server.URL, test.token, server.Client())
@@ -719,7 +709,10 @@ func TestOpenAdvertisesSealedMaterialOnlyWithAnAgentToken(t *testing.T) {
 				t.Fatal(err)
 			}
 			runtime := &Runtime{Client: apiClient, WorkflowID: "workflow-1"}
-			if _, err := runtime.open(context.Background(), test.engine.Capabilities()); err != nil {
+			if apiClient.TokenType() == agentapi.TokenAgent {
+				runtime.WorkflowID = ""
+			}
+			if _, _, err := runtime.start(context.Background(), test.engine.Capabilities()); err != nil {
 				t.Fatal(err)
 			}
 			if string(client.Features) != test.features {
@@ -792,9 +785,9 @@ func identifierConnection(t *testing.T, id, serviceType, source, environmentName
 // different values, or export in different ways, still stops the session.
 func TestConnectionsThatExportTheSameNameAndValueAgree(t *testing.T) {
 	plan := func(connections ...agentapi.Connection) (proxy.ProcessEnvironmentPlan, error) {
-		session := &ProxySession{Config: &agentapi.OpenSessionResponse{SessionConfig: agentapi.SessionConfig{
+		session := &ProxySession{Config: &agentapi.RuntimeConfig{
 			ConfigEnv: map[string]string{}, Connections: connections,
-		}}}
+		}}
 		return session.ProviderProcessEnvironment()
 	}
 	for name, serviceTypes := range map[string][2]string{
@@ -829,9 +822,9 @@ func TestConnectionsThatExportTheSameNameAndValueAgree(t *testing.T) {
 func TestCustomConnectionsEachExportTheirEnvironment(t *testing.T) {
 	plan := func(connections ...agentapi.Connection) map[string]string {
 		t.Helper()
-		session := &ProxySession{Config: &agentapi.OpenSessionResponse{SessionConfig: agentapi.SessionConfig{
+		session := &ProxySession{Config: &agentapi.RuntimeConfig{
 			ConfigEnv: map[string]string{}, Connections: connections,
-		}}}
+		}}
 		environment, err := session.ProviderProcessEnvironment()
 		if err != nil {
 			t.Fatal(err)
@@ -872,17 +865,13 @@ func (engine capturingServeEngine) Serve(_ context.Context, session *ProxySessio
 }
 
 // A custom Connection's value that collides with something the Agent can see
-// costs that Connection its material, not the Workflow its session. A
-// packaged value in the same position still stops the session before the
+// costs that Connection its material, not the Workflow its proxy. A
+// packaged value in the same position still stops the start before the
 // engine is reached.
 func TestRuntimeServesWhenOnlyACustomValueIsExposed(t *testing.T) {
 	const collidingValue = "member-entered-value-01"
-	sessionWith := func(connections ...any) map[string]any {
-		return map[string]any{
-			"schemaVersion": 1, "sessionUid": "session-exposed", "sessionCredential": "backend-capability",
-			"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
-			"configGeneration": 1, "configEnv": map[string]string{}, "connections": connections,
-		}
+	configWith := func(connections ...any) map[string]any {
+		return map[string]any{"configGeneration": 1, "configEnv": map[string]string{}, "connections": connections}
 	}
 	custom := map[string]any{
 		"grantId": "grant-custom", "connectionId": "connection-custom", "credentialId": "connection-custom",
@@ -907,28 +896,13 @@ func TestRuntimeServesWhenOnlyACustomValueIsExposed(t *testing.T) {
 	}
 	serve := func(t *testing.T, payload map[string]any, served func(*ProxySession)) (error, int32) {
 		t.Helper()
-		console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/") {
-				_ = json.NewEncoder(w).Encode(payload)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-exposed", "revokedAt": time.Now().UTC()})
-		}))
-		defer console.Close()
-		client, err := agentapi.NewClient(console.URL, "pss_user:v1:"+strings.Repeat("a", 64)+":"+strings.Repeat("b", 64)+":"+strings.Repeat("c", 64)+":"+strings.Repeat("d", 64), console.Client())
-		if err != nil {
-			t.Fatal(err)
-		}
+		console := newTestConsole(t, func() map[string]any { return payload })
 		var calls atomic.Int32
-		runtime := &Runtime{
-			Client: client, WorkflowID: "workflow-1",
-			CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}},
-		}
-		err = runtime.ServeManaged(context.Background(), capturingServeEngine{countingServeEngine: countingServeEngine{calls: &calls}, served: served})
+		err := console.runtime(t).ServeManaged(context.Background(), capturingServeEngine{countingServeEngine: countingServeEngine{calls: &calls}, served: served})
 		return err, calls.Load()
 	}
 
-	err, calls := serve(t, sessionWith(custom, packaged), func(session *ProxySession) {
+	err, calls := serve(t, configWith(custom, packaged), func(session *ProxySession) {
 		exposed, intact := session.Config.Connections[0], session.Config.Connections[1]
 		if exposed.MaterialFailure() != agentapi.MaterialFailureExposed || len(exposed.SecretMaterial.Clone()) != 0 {
 			t.Errorf("the exposed custom value reached the engine: %q", exposed.MaterialFailure())
@@ -941,7 +915,7 @@ func TestRuntimeServesWhenOnlyACustomValueIsExposed(t *testing.T) {
 		}
 	})
 	if err != nil || calls != 1 {
-		t.Fatalf("a custom value collision ended the session: calls=%d err=%v", calls, err)
+		t.Fatalf("a custom value collision ended the start: calls=%d err=%v", calls, err)
 	}
 
 	leaking := map[string]any{}
@@ -949,13 +923,13 @@ func TestRuntimeServesWhenOnlyACustomValueIsExposed(t *testing.T) {
 		leaking[key] = value
 	}
 	leaking["identifiers"] = map[string]string{"username": "db-user", "note": "contains pg-live-0123456789"}
-	err, calls = serve(t, sessionWith(leaking), func(*ProxySession) {})
+	err, calls = serve(t, configWith(leaking), func(*ProxySession) {})
 	if !errors.Is(err, agentapi.ErrUnsafeAgentVisibleEnvironment) || calls != 0 || strings.Contains(err.Error(), "pg-live-0123456789") {
 		t.Fatalf("a packaged value collision reached the engine: calls=%d err=%v", calls, err)
 	}
 }
 
-// labelEngine keeps the harness label of each session it is handed.
+// labelEngine keeps the harness label each start hands it.
 type labelEngine struct {
 	mu     sync.Mutex
 	labels []string
@@ -980,37 +954,13 @@ func (e *labelEngine) Run(_ context.Context, session *ProxySession, _ []string) 
 // it can name its clients' flows as that tool's. A proxy that serves whatever
 // reaches it is told nothing, whatever harness happened to start it.
 func TestTheEngineIsToldTheHarnessOnlyWhenItServesOne(t *testing.T) {
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schemaVersion": 1, "sessionUid": "session-label", "sessionCredential": "capability-label",
-				"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
-				"configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{},
-			})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-label", "revokedAt": time.Now().UTC()})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer console.Close()
+	console := newTestConsole(t, emptyConfig)
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("CURSOR_AGENT", "")
 	t.Setenv("OPENCODE", "")
 	t.Setenv("AGENT", "")
 	t.Setenv("CODEX", "1")
-	token := "pss_user:v1:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
-	client, err := agentapi.NewClient(console.URL, token, console.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	newRuntime := func() *Runtime {
-		return &Runtime{
-			Client: client, WorkflowID: "workflow-1",
-			CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}},
-		}
-	}
+	newRuntime := func() *Runtime { return console.runtime(t) }
 	engine := &labelEngine{}
 	// phase ai run -- claude: the child is the harness.
 	if err := newRuntime().Run(context.Background(), engine, []string{"/usr/local/bin/claude"}); err != nil {

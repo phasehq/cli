@@ -287,7 +287,7 @@ func TestWrappedHarnessGuardsLeaveManifestFetchToExactlyOnceWrapperBoundary(t *t
 				case "/.well-known/agents":
 					manifestCalls.Add(1)
 					_ = json.NewEncoder(writer).Encode(map[string]any{
-						"schemaVersion": 1, "sessionUid": "session-one",
+						"schemaVersion": 1,
 						"processEnvironment": map[string]any{
 							"set": map[string]string{"PHASE_AI_ENABLED": "1", "PHASE_AI_RESERVED_ENV": "", "HTTP_PROXY": proxyURL},
 						},
@@ -385,7 +385,7 @@ func TestWrappedHarnessSessionStartsAreLazyAndDoNotTouchRuntime(t *testing.T) {
 				case "/.well-known/agents":
 					manifestCalls.Add(1)
 					_ = json.NewEncoder(writer).Encode(map[string]any{
-						"schemaVersion": 1, "sessionUid": "session-one",
+						"schemaVersion": 1,
 						"processEnvironment": map[string]any{
 							"set": map[string]string{"PHASE_AI_ENABLED": "1", "PHASE_AI_RESERVED_ENV": "", "HTTP_PROXY": proxyURL},
 						},
@@ -921,7 +921,6 @@ func runHarnessExecTest(t *testing.T, leaseID, shellCommand string) (string, err
 func manifestSuccessResponse(proxyURL string) remoteapi.ManifestResponse {
 	return remoteapi.ManifestResponse{
 		SchemaVersion: agentapi.SchemaVersion,
-		SessionUID:    "session-refreshed",
 		ProcessEnvironment: phaseproxy.ProcessEnvironmentPlan{Set: map[string]string{
 			"PHASE_AI_ENABLED": "1", "PHASE_AI_RESERVED_ENV": "", "HTTPS_PROXY": proxyURL, "HTTP_PROXY": proxyURL,
 		}},

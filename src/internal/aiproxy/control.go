@@ -129,18 +129,14 @@ func (h *controlHandler) serveRoutes(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		h.pollRequest(w, req, requestID)
-	case req.Method == http.MethodPost && (path == "/v1/revoke" || path == "/v1/rotate"):
-		// These take no body, so a client that follows an upstream's redirect
+	case req.Method == http.MethodPost && path == "/v1/stop":
+		// It takes no body, so a client that follows an upstream's redirect
 		// could send one; the CLI's own callers mark theirs.
 		if req.Header.Get(phaseproxy.ControlIntentHeader) != "1" {
 			writeControlError(w, http.StatusForbidden, "control_intent_required", "This Phase AI control route accepts only the Phase CLI's own calls.", false)
 			return
 		}
-		if path == "/v1/revoke" {
-			h.revoke(w, req)
-		} else {
-			h.rotate(w, req)
-		}
+		h.stop(w, req)
 	case req.Method == http.MethodPost && path == "/v1/refresh":
 		h.refresh(w, req)
 	default:
@@ -166,18 +162,17 @@ func publicControlLinks() remoteapi.ControlLinks {
 }
 
 func (h *controlHandler) capabilities(w http.ResponseWriter, req *http.Request) {
-	credential := h.state.currentBackendCredential()
-	response, err := h.state.client.Capabilities(req.Context(), h.state.sessionUID, credential)
+	response, err := h.state.client.Capabilities(req.Context(), h.state.envelope)
 	if err != nil {
 		h.writeForward(w, nil, err)
 		return
 	}
-	if response == nil || response.SessionUID != h.state.sessionUID || response.Validate() != nil {
+	if response == nil || response.Validate() != nil {
 		writeControlError(w, http.StatusBadGateway, "unsafe_agent_capabilities_response", "The Phase control plane returned invalid Agent capabilities.", false)
 		return
 	}
 	payload, err := json.Marshal(response)
-	if err != nil || manifestPayloadContains(payload, append(h.state.manifestForbiddenSecrets(), credential.Reveal())) {
+	if err != nil || manifestPayloadContains(payload, h.state.manifestForbiddenSecrets()) {
 		writeControlError(w, http.StatusBadGateway, "unsafe_agent_capabilities_response", "The Phase control plane returned unsafe Agent capabilities.", false)
 		return
 	}
@@ -201,15 +196,15 @@ func (h *controlHandler) context(w http.ResponseWriter, req *http.Request) {
 		writeControlError(w, http.StatusBadRequest, "invalid_context_query", "Context accepts at most one valid serviceType query parameter.", false)
 		return
 	}
-	response, err := h.state.client.ContextForService(req.Context(), h.state.sessionUID, h.state.currentBackendCredential(), serviceType)
+	response, err := h.state.client.Context(req.Context(), h.state.envelope, serviceType)
 	if err != nil {
 		h.writeForward(w, nil, err)
 		return
 	}
-	if response == nil || response.SchemaVersion != agentapi.SchemaVersion || response.SessionUID != h.state.sessionUID ||
+	if response == nil || response.SchemaVersion != agentapi.SchemaVersion ||
 		(serviceType != "" && response.ServiceType != strings.ToLower(serviceType)) ||
 		(serviceType == "" && response.ServiceType != "") ||
-		containsAny(response.Markdown, append(h.state.manifestForbiddenSecrets(), h.state.currentBackendCredential().Reveal())) {
+		containsAny(response.Markdown, h.state.manifestForbiddenSecrets()) {
 		writeControlError(w, http.StatusBadGateway, "unsafe_agent_context_response", "The Phase control plane returned unsafe Agent context.", false)
 		return
 	}
@@ -231,17 +226,20 @@ func controlContextServiceType(req *http.Request) (string, error) {
 	return serviceType, nil
 }
 
+// discover answers from the config the proxy holds, once it has fetched it
+// again: there is no Console call of its own behind it. The answer carries no
+// live value; it is still checked for one before it leaves.
 func (h *controlHandler) discover(w http.ResponseWriter, req *http.Request) {
-	credential := h.state.currentBackendCredential()
-	response, err := h.state.client.Discover(req.Context(), h.state.sessionUID, credential)
-	if err != nil {
+	if _, err := h.state.refreshConfig(req.Context()); err != nil {
 		h.writeForward(w, nil, err)
+		// Only what is final ends the proxy here: its health on a transient
+		// failure is the periodic refresh's to decide.
+		h.state.settleRefresh(err)
 		return
 	}
-	if response == nil || response.SchemaVersion != agentapi.SchemaVersion || response.SessionUID != h.state.sessionUID ||
-		sanitizeManifestDiscover(response, credential.Reveal(), h.state.manifestForbiddenSecrets()) != nil ||
-		h.state.applyTrustedDiscoverAuthorization(response) != nil {
-		writeControlError(w, http.StatusBadGateway, "unsafe_agent_discover_response", "The Phase control plane returned unsafe Agent discovery data.", false)
+	response, err := h.state.discover()
+	if err != nil || sanitizeManifestDiscover(response, h.state.manifestForbiddenSecrets()) != nil {
+		writeControlError(w, http.StatusBadGateway, "unsafe_agent_discover_response", "The Phase proxy holds Agent discovery data it cannot show safely.", false)
 		return
 	}
 	h.writeForward(w, response, nil)
@@ -259,8 +257,7 @@ func (h *controlHandler) refresh(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	h.writeForward(w, agentapi.RefreshResponse{
-		SchemaVersion: agentapi.SchemaVersion, SessionUID: h.state.sessionUID,
-		ConfigGeneration: config.ConfigGeneration, Refreshed: true,
+		SchemaVersion: agentapi.SchemaVersion, ConfigGeneration: config.ConfigGeneration, Refreshed: true,
 	}, nil)
 }
 
@@ -293,7 +290,7 @@ func (h *controlHandler) createRequest(w http.ResponseWriter, req *http.Request)
 		writeControlError(w, http.StatusBadRequest, "invalid_control_request", "Use setup with serviceType or credential_update with connectionId and credentialId; credentialProvider, credentialName, markdown, and an optional dedupKey are required. Or send an action of a known type with version 1 under its request kind; an action never carries a secret value. durationSeconds, when sent, is a positive whole number on a request that ends in access.", false)
 		return
 	}
-	response, statusCode, err := h.state.client.CreateRequestWithStatus(req.Context(), request, h.state.currentBackendCredential())
+	response, statusCode, err := h.state.client.CreateRequestWithStatus(req.Context(), h.state.envelope.WorkflowID, request)
 	if err == nil {
 		response, err = h.finishRequest(req, response, wait)
 	}
@@ -314,7 +311,7 @@ func (h *controlHandler) createRequest(w http.ResponseWriter, req *http.Request)
 const withheldResolutionNote = "Phase withheld this note because it held a credential value."
 
 // screenResolutionNote keeps a member's note on a request from the Agent when
-// it holds a live credential value or the session's own credential, the same
+// it holds a live credential value or the proxy's own password, the same
 // values the answers of /v1/context and /v1/capabilities are screened for.
 // Only the note is withheld: the request's outcome still reaches the Agent.
 // It runs after an approval's refresh, so a value that approval just made
@@ -323,7 +320,7 @@ func (h *controlHandler) screenResolutionNote(response *agentapi.RequestResponse
 	if response == nil || response.ResolutionNote == "" {
 		return
 	}
-	if containsAny(response.ResolutionNote, append(h.state.manifestForbiddenSecrets(), h.state.currentBackendCredential().Reveal())) {
+	if containsAny(response.ResolutionNote, h.state.manifestForbiddenSecrets()) {
 		response.ResolutionNote = withheldResolutionNote
 		return
 	}
@@ -420,7 +417,7 @@ func (h *controlHandler) pollRequest(w http.ResponseWriter, req *http.Request, r
 	var response *agentapi.RequestResponse
 	if wait > 0 {
 		waitContext, cancelWait := context.WithTimeout(req.Context(), wait)
-		response, err = h.state.client.PollRequest(waitContext, requestID, h.state.currentBackendCredential())
+		response, err = h.state.client.PollRequest(waitContext, requestID)
 		if err != nil && req.Context().Err() == nil && errors.Is(waitContext.Err(), context.DeadlineExceeded) {
 			response = &agentapi.RequestResponse{ID: requestID, Status: "pending"}
 			err = nil
@@ -437,7 +434,7 @@ func (h *controlHandler) pollRequest(w http.ResponseWriter, req *http.Request, r
 		}
 		cancelWait()
 	} else {
-		response, err = h.state.client.PollRequest(req.Context(), requestID, h.state.currentBackendCredential())
+		response, err = h.state.client.PollRequest(req.Context(), requestID)
 		if err == nil && response.ID != requestID {
 			err = errors.New("Phase returned the wrong Agent request")
 		}
@@ -511,7 +508,7 @@ func (h *controlHandler) finishRequestWithin(req *http.Request, response *agenta
 			if waitContext.Err() != nil {
 				break
 			}
-			polled, err := h.state.client.PollRequest(waitContext, requestID, h.state.currentBackendCredential())
+			polled, err := h.state.client.PollRequest(waitContext, requestID)
 			if err != nil {
 				if req.Context().Err() != nil {
 					return nil, req.Context().Err()
@@ -658,7 +655,7 @@ func (h *controlHandler) finishRequestWithin(req *http.Request, response *agenta
 	return response, nil
 }
 
-func sessionConfigHasTarget(config *agentapi.SessionConfig, grantID, connectionID, credentialID string) bool {
+func sessionConfigHasTarget(config *agentapi.RuntimeConfig, grantID, connectionID, credentialID string) bool {
 	if config == nil {
 		return false
 	}
@@ -673,8 +670,8 @@ func sessionConfigHasTarget(config *agentapi.SessionConfig, grantID, connectionI
 // applyRequestRuntimeAction runs only after the approved response has been
 // encoded. A newly fulfilled credential changes Agent-visible decoys and
 // provider environment, so the current engine cannot be mutated safely. A
-// hook-owned supervisor drains that engine and opens a fresh backend session
-// in the same daemon; foreground run/serve retain their restart-required error.
+// hook-owned supervisor drains that engine and starts the proxy again in the
+// same daemon; foreground run/serve retain their restart-required error.
 func (h *controlHandler) applyRequestRuntimeAction(response *agentapi.RequestResponse, forwardErr error) {
 	if forwardErr != nil || response == nil ||
 		response.RuntimeAction != agentapi.RequestRuntimeActionRestartRequired {
@@ -755,9 +752,11 @@ func explicitLoopbackHost(host string) bool {
 	return err == nil && address.Unmap().IsLoopback()
 }
 
+// handleConfigRefreshFailure settles a refresh the proxy needed and did not
+// get: one that is final ends the proxy (settleRefresh), and any other leaves
+// it unhealthy until a refresh succeeds.
 func (h *controlHandler) handleConfigRefreshFailure(err error) {
-	if errors.Is(err, errRefreshedConfigRejected) {
-		h.state.fail(err)
+	if h.state.settleRefresh(err) {
 		return
 	}
 	h.state.setUnhealthy()
@@ -782,44 +781,24 @@ func controlWait(req *http.Request) (time.Duration, error) {
 	return time.Duration(seconds) * time.Second, nil
 }
 
-func (h *controlHandler) revoke(w http.ResponseWriter, req *http.Request) {
+// errStoppedByControl is why the proxy stopped when the CLI asked it to
+// through POST /v1/stop.
+var errStoppedByControl = errors.New("the Phase AI proxy was stopped through its local control API")
+
+// stop ends this proxy. It is how the CLI stops its own background proxy
+// where it cannot signal the process. Nothing is asked of the Console: there
+// is nothing there to close.
+func (h *controlHandler) stop(w http.ResponseWriter, req *http.Request) {
 	if req.ContentLength > 0 {
-		writeControlError(w, http.StatusBadRequest, "unexpected_request_body", "Revoke does not accept a request body.", false)
+		writeControlError(w, http.StatusBadRequest, "unexpected_request_body", "Stop does not accept a request body.", false)
 		return
 	}
-	response, err := h.state.client.RevokeSession(req.Context(), h.state.sessionUID, h.state.currentBackendCredential())
-	if err != nil {
-		h.writeForward(w, nil, err)
-		return
-	}
-	h.writeForward(w, response, nil)
-	h.state.markRevoked()
+	h.writeForward(w, remoteapi.StopResponse{SchemaVersion: agentapi.SchemaVersion, Stopping: true}, nil)
+	h.state.setUnhealthy()
 	go func() {
 		time.Sleep(10 * time.Millisecond)
-		h.state.fail(errors.New("Agent session revoked through local control API"))
+		h.state.fail(errStoppedByControl)
 	}()
-}
-
-func (h *controlHandler) rotate(w http.ResponseWriter, req *http.Request) {
-	if req.ContentLength > 0 {
-		writeControlError(w, http.StatusBadRequest, "unexpected_request_body", "Rotate does not accept a request body.", false)
-		return
-	}
-	response, err := h.state.client.RotateSessionCredential(req.Context(), h.state.sessionUID, h.state.currentBackendCredential())
-	if err != nil {
-		h.writeForward(w, nil, err)
-		return
-	}
-	// Backend session credential #1 is proxy-only. Rotation updates the proxy's
-	// credential without changing or revealing the process-local capability.
-	h.state.setBackendCredential(response.SessionCredential)
-	h.writeForward(w, map[string]any{
-		"schemaVersion":    response.SchemaVersion,
-		"sessionUid":       response.SessionUID,
-		"expiresAt":        response.ExpiresAt,
-		"configGeneration": response.ConfigGeneration,
-		"rotated":          true,
-	}, nil)
 }
 
 func controlJSONContentType(req *http.Request) bool {
@@ -922,7 +901,7 @@ func isAccessChangeRequest(kind string) bool {
 }
 
 func (h *controlHandler) listRequests(w http.ResponseWriter, req *http.Request) {
-	response, err := h.state.client.ListPendingRequests(req.Context(), h.state.currentBackendCredential())
+	response, err := h.state.client.ListPendingRequests(req.Context(), h.state.envelope.WorkflowID)
 	if err == nil {
 		if response == nil || response.SchemaVersion != agentapi.SchemaVersion {
 			writeControlError(w, http.StatusBadGateway, "invalid_request_list", "The request list is invalid.", false)
@@ -945,7 +924,7 @@ func (h *controlHandler) cancelRequest(w http.ResponseWriter, req *http.Request,
 		writeControlError(w, http.StatusBadRequest, "invalid_control_request", "Cancellation accepts an empty object and a request ID.", false)
 		return
 	}
-	response, err := h.state.client.CancelRequest(req.Context(), id, h.state.currentBackendCredential())
+	response, err := h.state.client.CancelRequest(req.Context(), id)
 	if err == nil {
 		if response == nil || response.ID != id {
 			writeControlError(w, http.StatusBadGateway, "invalid_control_response", "The cancellation result is invalid.", false)

@@ -32,7 +32,7 @@ func packagedPostgresConnection() map[string]any {
 }
 
 // A value a member typed for a custom Connection may collide with something
-// the Agent can see. That Connection loses its material; the session and every
+// the Agent can see. That Connection loses its material; the config and every
 // other Connection are untouched.
 func TestExposedCustomValueWithholdsOnlyThatConnection(t *testing.T) {
 	tests := map[string]func(payload map[string]any, exposed, sibling, packaged map[string]any){
@@ -55,7 +55,7 @@ func TestExposedCustomValueWithholdsOnlyThatConnection(t *testing.T) {
 		"inside a packaged Connection's config variable": func(_ map[string]any, _, _, packaged map[string]any) {
 			packaged["configEnv"] = map[string]string{"PGAPPNAME": "app-" + exposedCustomValue}
 		},
-		"inside the session's environment": func(payload map[string]any, _, _, _ map[string]any) {
+		"inside the config's environment": func(payload map[string]any, _, _, _ map[string]any) {
 			payload["configEnv"] = map[string]string{"DEPLOYMENT": "eu-" + exposedCustomValue}
 		},
 	}
@@ -64,9 +64,9 @@ func TestExposedCustomValueWithholdsOnlyThatConnection(t *testing.T) {
 			exposed := resolvedCustomConnection("connection-exposed", exposedCustomValue)
 			sibling := resolvedCustomConnection("connection-sibling", "sibling-live-value-0123456789")
 			packaged := packagedPostgresConnection()
-			payload := sessionPayload("", exposed, sibling, packaged)
+			payload := configPayload("", exposed, sibling, packaged)
 			expose(payload, exposed, sibling, packaged)
-			_, response := openThroughConsole(t, testToken("pss_user", 1, ""), payload)
+			_, response := fetchThroughConsole(t, testToken("pss_user", 1, ""), payload)
 
 			withheld := response.Connections[0]
 			if !withheld.MaterialUnavailable() || withheld.MaterialFailure() != MaterialFailureExposed || len(withheld.SecretMaterial.Clone()) != 0 {
@@ -79,7 +79,7 @@ func TestExposedCustomValueWithholdsOnlyThatConnection(t *testing.T) {
 				t.Fatal("a packaged Connection was affected")
 			}
 			if err := ValidateAgentVisibleEnvironment(response.ConfigEnv, response.Connections); err != nil {
-				t.Fatalf("the session would still be refused: %v", err)
+				t.Fatalf("the config would still be refused: %v", err)
 			}
 			for _, value := range ProxyOnlyCredentialValues(response.Connections) {
 				if value == exposedCustomValue {
@@ -90,7 +90,7 @@ func TestExposedCustomValueWithholdsOnlyThatConnection(t *testing.T) {
 	}
 
 	// Nothing overlaps: nothing is withheld.
-	_, untouched := openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("",
+	_, untouched := fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("",
 		resolvedCustomConnection("connection-exposed", exposedCustomValue), packagedPostgresConnection()))
 	if untouched.Connections[0].MaterialUnavailable() {
 		t.Fatalf("a safe value was withheld: %s", untouched.Connections[0].MaterialFailure())
@@ -104,20 +104,16 @@ func TestExposedCustomValueIsWithheldOnBothLanesAndOnRefresh(t *testing.T) {
 		connection["identifiers"] = map[string]string{"account": "acct-" + exposedCustomValue}
 		return connection
 	}
-	var refreshed map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if strings.HasSuffix(request.URL.Path, "/config/") {
-			_ = json.NewEncoder(w).Encode(refreshed)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(sessionPayload(agent.wrappedKeyShare, sealedConnection(exposedCustomValue), packagedPostgresConnection()))
+	served := configPayload(agent.wrappedKeyShare, sealedConnection(exposedCustomValue), packagedPostgresConnection())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(served)
 	}))
 	defer server.Close()
 	client, err := NewClient(server.URL, agent.token, server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened, err := client.OpenSession(context.Background(), OpenSessionRequest{IdempotencyKey: "proxy-start-exposed"})
+	opened, err := client.FetchConfig(context.Background(), testEnvelope(""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,16 +123,16 @@ func TestExposedCustomValueIsWithheldOnBothLanesAndOnRefresh(t *testing.T) {
 	}
 
 	// A member enters a value that does not collide, then one that does.
-	refreshed = sessionPayload("", sealedConnection("a-value-nothing-else-contains-01"), packagedPostgresConnection())
-	config, err := client.RefreshSession(context.Background(), "session-sealed", "backend-capability")
+	served = configPayload("", sealedConnection("a-value-nothing-else-contains-01"), packagedPostgresConnection())
+	config, err := client.FetchConfig(context.Background(), testEnvelope(""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if live, _ := config.Connections[0].SecretMaterial.Get("token"); live != "a-value-nothing-else-contains-01" || config.Connections[0].MaterialUnavailable() {
 		t.Fatalf("a safe value was withheld on refresh: %q", config.Connections[0].MaterialFailure())
 	}
-	refreshed = sessionPayload("", sealedConnection(exposedCustomValue), packagedPostgresConnection())
-	config, err = client.RefreshSession(context.Background(), "session-sealed", "backend-capability")
+	served = configPayload("", sealedConnection(exposedCustomValue), packagedPostgresConnection())
+	config, err = client.FetchConfig(context.Background(), testEnvelope(""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,8 +143,8 @@ func TestExposedCustomValueIsWithheldOnBothLanesAndOnRefresh(t *testing.T) {
 }
 
 // Packaged services keep the rule they always had: a live value inside an
-// Agent-visible value refuses the whole session, at open and on refresh.
-func TestPackagedValueInsideAgentVisibleValueStillRefusesTheSession(t *testing.T) {
+// Agent-visible value refuses the whole config, at start and on refresh.
+func TestPackagedValueInsideAgentVisibleValueStillRefusesTheConfig(t *testing.T) {
 	aws := func() map[string]any {
 		return map[string]any{
 			"grantId": "grant-aws", "connectionId": "connection-aws", "credentialId": "credential-aws",
@@ -172,14 +168,14 @@ func TestPackagedValueInsideAgentVisibleValueStillRefusesTheSession(t *testing.T
 			custom["identifiers"] = map[string]string{"account": "acct-aws-live-secret-0123456789"}
 			return []map[string]any{custom, aws()}
 		},
-		"AWS secret inside the session's environment": func() []map[string]any {
+		"AWS secret inside the config's environment": func() []map[string]any {
 			return []map[string]any{resolvedCustomConnection("connection-custom", "custom-live-value-0123456789"), aws()}
 		},
 	}
 	for name, connections := range tests {
 		t.Run(name, func(t *testing.T) {
-			payload := sessionPayload("", connections()...)
-			if strings.HasSuffix(name, "session's environment") {
+			payload := configPayload("", connections()...)
+			if strings.HasSuffix(name, "config's environment") {
 				payload["configEnv"] = map[string]string{"NOTE": "aws-live-secret-0123456789"}
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -190,21 +186,21 @@ func TestPackagedValueInsideAgentVisibleValueStillRefusesTheSession(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			opened, err := client.OpenSession(context.Background(), OpenSessionRequest{WorkflowID: "workflow-1", IdempotencyKey: "proxy-start-packaged"})
+			started, err := client.FetchConfig(context.Background(), testEnvelope("workflow-1"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			refreshed, err := client.RefreshSession(context.Background(), "session-sealed", "backend-capability")
+			refreshed, err := client.FetchConfig(context.Background(), testEnvelope("workflow-1"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			for stage, config := range map[string]*SessionConfig{"open": &opened.SessionConfig, "refresh": refreshed} {
+			for stage, config := range map[string]*RuntimeConfig{"start": started, "refresh": refreshed} {
 				if err := ValidateAgentVisibleEnvironment(config.ConfigEnv, config.Connections); !errors.Is(err, ErrUnsafeAgentVisibleEnvironment) {
-					t.Fatalf("%s: the session was not refused: %v", stage, err)
+					t.Fatalf("%s: the config was not refused: %v", stage, err)
 				}
 				for _, connection := range config.Connections {
 					if connection.MaterialUnavailable() || len(connection.SecretMaterial.Clone()) == 0 {
-						t.Fatalf("%s: %s was withheld instead of refusing the session", stage, connection.ConnectionID)
+						t.Fatalf("%s: %s was withheld instead of refusing the config", stage, connection.ConnectionID)
 					}
 				}
 			}

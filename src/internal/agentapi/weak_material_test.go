@@ -11,7 +11,7 @@ func TestShortCustomValueIsWithheld(t *testing.T) {
 	for _, short := range []string{"1", "1234", "token", "secret", "1234567"} {
 		weak := resolvedCustomConnection("connection-weak", short)
 		sibling := resolvedCustomConnection("connection-sibling", "sibling-live-value-0123456789")
-		_, response := openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("", weak, sibling, packagedPostgresConnection()))
+		_, response := fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("", weak, sibling, packagedPostgresConnection()))
 
 		withheld := response.Connections[0]
 		if withheld.MaterialFailure() != MaterialFailureExposed || len(withheld.SecretMaterial.Clone()) != 0 {
@@ -28,7 +28,7 @@ func TestShortCustomValueIsWithheld(t *testing.T) {
 	}
 
 	// Eight bytes is the least a Connection may hold.
-	_, kept := openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("", resolvedCustomConnection("connection-weak", "k7Qm2ZpX")))
+	_, kept := fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("", resolvedCustomConnection("connection-weak", "k7Qm2ZpX")))
 	if live, _ := kept.Connections[0].SecretMaterial.Get("token"); live != "k7Qm2ZpX" || kept.Connections[0].MaterialUnavailable() {
 		t.Fatalf("a value of eight bytes was withheld: %q", kept.Connections[0].MaterialFailure())
 	}
@@ -36,7 +36,7 @@ func TestShortCustomValueIsWithheld(t *testing.T) {
 	// Any one value of the Connection that is too short withholds it whole.
 	mixed := resolvedCustomConnection("connection-weak", "long-enough-value-0123456789")
 	mixed["secretMaterial"] = map[string]string{"token": "long-enough-value-0123456789", "pin": "4821"}
-	_, response := openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("", mixed))
+	_, response := fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("", mixed))
 	if response.Connections[0].MaterialFailure() != MaterialFailureExposed || len(response.Connections[0].SecretMaterial.Clone()) != 0 {
 		t.Fatalf("a Connection with one short value kept its material: %q", response.Connections[0].MaterialFailure())
 	}
@@ -44,7 +44,7 @@ func TestShortCustomValueIsWithheld(t *testing.T) {
 	// The rule is for values a member chose: a packaged service is not touched.
 	packaged := packagedPostgresConnection()
 	packaged["secretMaterial"] = map[string]string{"username": "db-user", "password": "pg-live"}
-	_, response = openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("", packaged))
+	_, response = fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("", packaged))
 	if response.Connections[0].MaterialUnavailable() {
 		t.Fatalf("a packaged Connection was withheld: %q", response.Connections[0].MaterialFailure())
 	}
@@ -54,7 +54,7 @@ func TestShortCustomValueIsWithheld(t *testing.T) {
 func TestShortSealedValueIsWithheld(t *testing.T) {
 	agent := newAgentKeyFixture(t)
 	connection := customConnectionPayload(sealValue(t, agent.publicKey, sealedPlaintext(map[string]string{"token": "4821"})))
-	_, response := openThroughConsole(t, agent.token, sessionPayload(agent.wrappedKeyShare, connection))
+	_, response := fetchThroughConsole(t, agent.token, configPayload(agent.wrappedKeyShare, connection))
 	if response.Connections[0].MaterialFailure() != MaterialFailureExposed || len(response.Connections[0].SecretMaterial.Clone()) != 0 {
 		t.Fatalf("a short sealed value was kept: %q", response.Connections[0].MaterialFailure())
 	}
@@ -90,7 +90,7 @@ func TestCustomValueFoundInItsOwnDescriptionIsWithheld(t *testing.T) {
 			described := resolvedCustomConnection("connection-described", exposedCustomValue)
 			describe(described)
 			sibling := resolvedCustomConnection("connection-sibling", "sibling-live-value-0123456789")
-			_, response := openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("", described, sibling))
+			_, response := fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("", described, sibling))
 			if response.Connections[0].MaterialFailure() != MaterialFailureExposed || len(response.Connections[0].SecretMaterial.Clone()) != 0 {
 				t.Fatalf("failure=%q material=%d", response.Connections[0].MaterialFailure(), len(response.Connections[0].SecretMaterial.Clone()))
 			}
@@ -104,7 +104,7 @@ func TestCustomValueFoundInItsOwnDescriptionIsWithheld(t *testing.T) {
 	quoted := `member "quoted" value`
 	escaped := resolvedCustomConnection("connection-described", quoted)
 	escaped["connectionConfig"] = map[string]any{"specVersion": 1, "note": "it is " + quoted}
-	_, response := openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("", escaped))
+	_, response := fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("", escaped))
 	if response.Connections[0].MaterialFailure() != MaterialFailureExposed {
 		t.Fatalf("a value needing a JSON escape was kept: %q", response.Connections[0].MaterialFailure())
 	}
@@ -114,7 +114,7 @@ func TestCustomValueFoundInItsOwnDescriptionIsWithheld(t *testing.T) {
 	plain := resolvedCustomConnection("connection-described", exposedCustomValue)
 	other := resolvedCustomConnection("connection-sibling", "sibling-live-value-0123456789")
 	other["connectionName"] = "Sibling (" + exposedCustomValue + ")"
-	_, response = openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("", plain, other))
+	_, response = fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("", plain, other))
 	if response.Connections[0].MaterialUnavailable() || response.Connections[1].MaterialUnavailable() {
 		t.Fatalf("a value was withheld for what another Connection is called: %q", response.Connections[0].MaterialFailure())
 	}

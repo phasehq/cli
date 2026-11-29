@@ -26,7 +26,7 @@ func TestDenialAuditSpoolRetriesAcrossProxyRestart(t *testing.T) {
 	var eventIDs []string
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		var batch agentapi.EventBatchRequest
+		var batch agentapi.EventBatch
 		_ = json.Unmarshal(body, &batch)
 		mu.Lock()
 		for _, event := range batch.Events {
@@ -54,7 +54,7 @@ func TestDenialAuditSpoolRetriesAcrossProxyRestart(t *testing.T) {
 		ProxyDecision: "block", Outcome: "denied", Reason: "matched_connection_route",
 	}
 
-	stateOne, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), "spool-runtime-capability")
+	stateOne, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "spool-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,12 +82,12 @@ func TestDenialAuditSpoolRetriesAcrossProxyRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stringContainsAny(string(payload), "spool-capability", durableTestToken()) {
+	if stringContainsAny(string(payload), "spool-runtime-capability", durableTestToken()) {
 		t.Fatalf("spool leaked credential: %s", payload)
 	}
 
 	unavailable.Store(false)
-	stateTwo, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), "spool-runtime-capability")
+	stateTwo, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "spool-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,19 +114,148 @@ func TestDenialAuditSpoolRetriesAcrossProxyRestart(t *testing.T) {
 	}
 }
 
+// Events go to the Console with the envelope of the run that recorded them,
+// and wait on disk in a folder of that run's own: a proxy that starts later,
+// under another label, neither sends nor disturbs what an earlier run left.
+func TestEventsCarryTheirRunAndAreSpooledPerRun(t *testing.T) {
+	type sent struct {
+		route string
+		body  map[string]any
+	}
+	var unavailable atomic.Bool
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var batches []sent
+	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for name := range r.Header {
+			if strings.Contains(strings.ToLower(name), "session") {
+				t.Errorf("the events call sent the header %s", name)
+			}
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		batches = append(batches, sent{route: r.Method + " " + r.URL.Path, body: body})
+		mu.Unlock()
+		calls.Add(1)
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"schemaVersion":1,"batchId":"batch","accepted":1,"duplicates":0}`))
+	}))
+	defer console.Close()
+	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoolDirectory := t.TempDir()
+	start := func(run string) (*runtimeState, *eventBuffer) {
+		t.Helper()
+		session := emptyProxySession(t, client)
+		session.Envelope.Run, session.Config.Run = run, run
+		session.Envelope.HarnessLabel = "claude-code"
+		session.Envelope.Client = agentapi.ClientCapabilities{Name: "phase-cli", Version: "test", SupportedSchemaVersions: []int{1}}
+		state, err := newRuntimeStateWithCapability(session, "run-spool-capability")
+		if err != nil {
+			t.Fatal(err)
+		}
+		buffer, err := newEventBuffer(state, 10*time.Millisecond, spoolDirectory, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state, buffer
+	}
+	denial := func(id string) agentapi.Event {
+		return agentapi.Event{
+			EventID: id, CreatedAt: time.Now().UTC(), GrantID: "grant-1", EventType: "request", Protocol: "http",
+			Method: http.MethodGet, Host: "api.example.test", ProxyDecision: "block", Outcome: "denied", Reason: "matched_connection_route",
+		}
+	}
+
+	// The first run cannot reach the Console: its denial waits on disk.
+	unavailable.Store(true)
+	stateOne, bufferOne := start("run-of-the-first-start")
+	bufferOne.Emit(denial("event-of-the-first-run"))
+	waitForAtomic(t, &calls, 1)
+	if err := bufferOne.Stop(); err == nil {
+		t.Fatal("a run that could not send its last events stopped without saying so")
+	}
+	stateOne.destroy()
+	if files := spoolJSONFiles(t, spoolDirectory); len(files) != 1 {
+		t.Fatalf("the first run left %d spooled events, want 1", len(files))
+	}
+
+	// A later start sends its own events, under its own label, and leaves the
+	// first run's where they are.
+	unavailable.Store(false)
+	mu.Lock()
+	batches = nil
+	mu.Unlock()
+	before := calls.Load()
+	stateTwo, bufferTwo := start("run-of-a-later-start")
+	bufferTwo.Emit(denial("event-of-the-later-run"))
+	waitForAtomic(t, &calls, before+1)
+	if err := bufferTwo.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	stateTwo.destroy()
+	mu.Lock()
+	later := append([]sent(nil), batches...)
+	batches = nil
+	mu.Unlock()
+	for _, batch := range later {
+		client, _ := batch.body["client"].(map[string]any)
+		events, _ := batch.body["events"].([]any)
+		batchID, _ := batch.body["batchId"].(string)
+		if batch.route != "POST /service/public/v1/agents/runtime/events/" || batch.body["schemaVersion"] != float64(1) ||
+			batch.body["run"] != "run-of-a-later-start" || batch.body["workflowId"] != "workflow-test" || batch.body["harnessLabel"] != "claude-code" ||
+			client["name"] != "phase-cli" || !strings.HasPrefix(batchID, "batch-") || len(events) != 1 ||
+			events[0].(map[string]any)["eventId"] != "event-of-the-later-run" {
+			t.Fatalf("events call = %s %v", batch.route, batch.body)
+		}
+		for member := range batch.body {
+			if strings.Contains(strings.ToLower(member), "session") {
+				t.Fatalf("events call carries %q", member)
+			}
+		}
+	}
+	if len(later) == 0 {
+		t.Fatal("the later run sent nothing")
+	}
+	if files := spoolJSONFiles(t, spoolDirectory); len(files) != 1 {
+		t.Fatalf("after the later run %d events are spooled, want the first run's one", len(files))
+	}
+
+	// Only the run that recorded an event sends it: the same label finds it.
+	before = calls.Load()
+	stateAgain, bufferAgain := start("run-of-the-first-start")
+	waitForAtomic(t, &calls, before+1)
+	if err := bufferAgain.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	stateAgain.destroy()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(batches) == 0 || batches[0].body["run"] != "run-of-the-first-start" ||
+		batches[0].body["events"].([]any)[0].(map[string]any)["eventId"] != "event-of-the-first-run" {
+		t.Fatalf("the first run's event was sent as %v", batches)
+	}
+	if files := spoolJSONFiles(t, spoolDirectory); len(files) != 0 {
+		t.Fatalf("a delivered event stayed spooled: %d files", len(files))
+	}
+}
+
 func TestLockdownUnboundCONNECTEmitsDurableEventWithPort(t *testing.T) {
-	const (
-		backendCapability = "backend-connect-capability"
-		runtimeCapability = "runtime-connect-capability"
-	)
-	batches := make(chan agentapi.EventBatchRequest, 1)
+	const runtimeCapability = "runtime-connect-capability"
+	batches := make(chan agentapi.EventBatch, 1)
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A lockdown refusal also reads the preset list in the background.
-		if !strings.HasSuffix(r.URL.Path, "/events/") {
+		if !strings.HasSuffix(r.URL.Path, "/runtime/events/") {
 			http.NotFound(w, r)
 			return
 		}
-		var batch agentapi.EventBatchRequest
+		var batch agentapi.EventBatch
 		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
 			t.Errorf("decode event batch: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -141,7 +270,7 @@ func TestLockdownUnboundCONNECTEmitsDurableEventWithPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, backendCapability), runtimeCapability)
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), runtimeCapability)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +313,7 @@ func TestLockdownUnboundCONNECTEmitsDurableEventWithPort(t *testing.T) {
 		if marshalErr != nil {
 			t.Fatal(marshalErr)
 		}
-		if stringContainsAny(string(encoded), backendCapability, runtimeCapability, durableTestToken()) {
+		if stringContainsAny(string(encoded), runtimeCapability, durableTestToken()) {
 			t.Fatalf("CONNECT denial event leaked credentials: %s", encoded)
 		}
 	case <-time.After(time.Second):
@@ -259,7 +388,7 @@ func TestRequestFieldsOfADenialAreRedactedInsteadOfStoppingTheProxy(t *testing.T
 	var calls atomic.Int32
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		var batch agentapi.EventBatchRequest
+		var batch agentapi.EventBatch
 		_ = json.Unmarshal(body, &batch)
 		mu.Lock()
 		received = append(received, batch.Events...)
@@ -273,7 +402,7 @@ func TestRequestFieldsOfADenialAreRedactedInsteadOfStoppingTheProxy(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), "spool-runtime-capability")
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "spool-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +418,7 @@ func TestRequestFieldsOfADenialAreRedactedInsteadOfStoppingTheProxy(t *testing.T
 	// take the proxy down.
 	buffer.Emit(agentapi.Event{
 		EventID: "event-denial", CreatedAt: time.Now().UTC(), EventType: "request", Protocol: "http",
-		Method: "G\x00ET", Host: "psx_sess_forged_host", Path: "/AKIA0123456789ABCDEF/spool-capability",
+		Method: "G\x00ET", Host: "ghp_forgedhost0123456789abcdef", Path: "/AKIA0123456789ABCDEF/spool-capability",
 		ProxyDecision: "block", Outcome: "denied", Reason: "lockdown_unbound_host",
 	})
 	waitForAtomic(t, &calls, 1)
@@ -346,7 +475,7 @@ func TestRedactRequestFieldsMirrorsConsoleFieldRules(t *testing.T) {
 			want: agentapi.Event{Method: "UNKNOWN"[:0] + "GET", Host: "redacted.invalid", Path: "/redacted"},
 		},
 		"credential-shaped and secret-bearing fields": {
-			in:   agentapi.Event{Method: "GET", Host: "psx_sess_forged", Path: "/AKIA0123456789ABCDEF/live-secret-value"},
+			in:   agentapi.Event{Method: "GET", Host: "ghp_forged0123456789abcdefghij", Path: "/AKIA0123456789ABCDEF/live-secret-value"},
 			want: agentapi.Event{Method: "GET", Host: "redacted.invalid", Path: "/redacted"},
 		},
 		"over-long path": {
@@ -370,8 +499,7 @@ func TestPublicPostgresUsernameDoesNotFailAuditRedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := controlRuntimeState(t, client, map[string]any{
-		"schemaVersion": 1, "sessionUid": "public-username", "sessionCredential": "public-username-capability",
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-pg", "connectionId": "pg", "credentialId": "pg-cred", "serviceType": "postgres", "protocol": "postgres",
@@ -412,7 +540,7 @@ func TestPublicPostgresUsernameDoesNotFailAuditRedaction(t *testing.T) {
 func repeatBuffer(t *testing.T) (*eventBuffer, *testClock, func() []agentapi.Event) {
 	t.Helper()
 	client, shipped := eventConsole(t)
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "repeat-capability"), "repeat-runtime-capability")
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "repeat-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +736,7 @@ func TestARepeatedRefusalIsSpooledOnceAndItsCountSurvivesTheSpool(t *testing.T) 
 			_, _ = w.Write([]byte(`{"error":{"code":"temporary","message":"retry","retryable":true,"details":{}}}`))
 			return
 		}
-		var batch agentapi.EventBatchRequest
+		var batch agentapi.EventBatch
 		_ = json.NewDecoder(r.Body).Decode(&batch)
 		mu.Lock()
 		for _, event := range batch.Events {
@@ -624,7 +752,7 @@ func TestARepeatedRefusalIsSpooledOnceAndItsCountSurvivesTheSpool(t *testing.T) 
 		t.Fatal(err)
 	}
 	spoolDirectory := t.TempDir()
-	stateOne, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), "spool-runtime-capability")
+	stateOne, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "spool-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +794,7 @@ func TestARepeatedRefusalIsSpooledOnceAndItsCountSurvivesTheSpool(t *testing.T) 
 	stateOne.destroy()
 
 	unavailable.Store(false)
-	stateTwo, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), "spool-runtime-capability")
+	stateTwo, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "spool-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,7 +909,7 @@ func TestRememberedKindsOfCallAreBounded(t *testing.T) {
 // kind is recorded, and counts the dropped ones.
 func TestADroppedEventDoesNotStandForItsKind(t *testing.T) {
 	client, _ := eventConsole(t)
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "queue-capability"), "queue-runtime-capability")
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "queue-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -820,7 +948,7 @@ func TestADroppedEventDoesNotStandForItsKind(t *testing.T) {
 func TestARefusalOfAKindAlreadyRecordedNamesTheRecordedEvent(t *testing.T) {
 	const runtimeCapability = "runtime-repeat-capability"
 	client, shipped := eventConsole(t)
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "backend-repeat-capability"), runtimeCapability)
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), runtimeCapability)
 	if err != nil {
 		t.Fatal(err)
 	}

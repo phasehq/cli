@@ -2,8 +2,8 @@ package agentapi
 
 import "strings"
 
-// The kinds of login the Console tells apart, named as a session's principal
-// type names them: a session and a command then say the same of one login.
+// The kinds of login the Console tells apart, named as a config's principal
+// type names them: a proxy and a command then say the same of one login.
 const (
 	IdentityUser           = "user"
 	IdentityServiceAccount = "service_account"

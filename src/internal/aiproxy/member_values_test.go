@@ -33,7 +33,7 @@ func secondCustomConnection(live string) map[string]any {
 func TestAMemberChosenValueDoesNotEndTheSessionOnADenial(t *testing.T) {
 	for _, live := range []string{"credential", "connection", "set_header", "request", "http", "denied"} {
 		client, shipped := eventConsole(t)
-		state := controlRuntimeState(t, client, customSessionPayload("backend-member-value", 1, customConnectionPayload(customDecoyToken, live)), "runtime-member-value")
+		state := controlRuntimeState(t, client, customConfigPayload(1, customConnectionPayload(customDecoyToken, live)), "runtime-member-value")
 		events, err := newEventBuffer(state, time.Hour, t.TempDir(), 1<<20)
 		if err != nil {
 			t.Fatal(err)
@@ -74,7 +74,7 @@ func TestAMemberChosenValueDoesNotEndTheSessionOnADenial(t *testing.T) {
 // fails an event it turns up in.
 func TestEventChecksStillCoverAgentTextAndIssuedSecrets(t *testing.T) {
 	const live = "member-chosen-value"
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-event-checks", 1, customConnectionPayload(customDecoyToken, live)), "runtime-event-checks")
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1, customConnectionPayload(customDecoyToken, live)), "runtime-event-checks")
 	defer state.destroy()
 	events, err := newEventBuffer(state, time.Hour, t.TempDir(), 1<<20)
 	if err != nil {
@@ -87,13 +87,13 @@ func TestEventChecksStillCoverAgentTextAndIssuedSecrets(t *testing.T) {
 		t.Fatal("an ordinary event was refused")
 	}
 	for name, mutate := range map[string]func(*agentapi.Event){
-		"a live value in the path":           func(e *agentapi.Event) { e.Path = "/v1/" + live },
-		"a live value in the host":           func(e *agentapi.Event) { e.Host = live + ".example.test" },
-		"a live value in the method":         func(e *agentapi.Event) { e.Method = live },
-		"a decoy in the reason":              func(e *agentapi.Event) { e.Reason = "leaked_" + customDecoyToken },
-		"the session credential as provider": func(e *agentapi.Event) { e.Provider = "backend-event-checks" },
-		"the runtime capability as grant":    func(e *agentapi.Event) { e.GrantID = "runtime-event-checks" },
-		"a token shape in the action":        func(e *agentapi.Event) { e.CredentialAction = "ghp_0123456789abcdefghijABCDEFGHIJ" },
+		"a live value in the path":         func(e *agentapi.Event) { e.Path = "/v1/" + live },
+		"a live value in the host":         func(e *agentapi.Event) { e.Host = live + ".example.test" },
+		"a live value in the method":       func(e *agentapi.Event) { e.Method = live },
+		"a decoy in the reason":            func(e *agentapi.Event) { e.Reason = "leaked_" + customDecoyToken },
+		"the proxy's password as provider": func(e *agentapi.Event) { e.Provider = "runtime-event-checks" },
+		"the proxy's password as grant":    func(e *agentapi.Event) { e.GrantID = "runtime-event-checks" },
+		"a token shape in the action":      func(e *agentapi.Event) { e.CredentialAction = "ghp_0123456789abcdefghijABCDEFGHIJ" },
 	} {
 		unsafe := event()
 		mutate(&unsafe)
@@ -119,7 +119,7 @@ func TestAMemberChosenValueDoesNotBreakReadsOfOtherConnections(t *testing.T) {
 	// having said it about the Connection: as a member name, a kind, or in the
 	// request a hint offers.
 	for _, live := range []string{"connections", "definition", "serviceType", "phase.ai.connection", "agent_connection.create", "schemaVersion"} {
-		state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-reads", 1,
+		state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 			customConnectionPayload(customDecoyToken, live), secondCustomConnection("sk-live-other-only-0123456789abcd")), "runtime-reads")
 		proxy := &httpProxy{state: state, transport: &recordingUpstream{}, control: &controlHandler{state: state}, lockdown: true}
 
@@ -159,7 +159,7 @@ func TestAConnectionDescribingItsOwnValueIsRefusedAlone(t *testing.T) {
 	// The other Connection happens to mention the same text; it holds another value.
 	other := secondCustomConnection("sk-live-other-only-0123456789abcd")
 	other["connectionName"] = "Other API (" + live + ")"
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-own-value", 1, leaking, other), "runtime-own-value")
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1, leaking, other), "runtime-own-value")
 	defer state.destroy()
 	proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
 
@@ -228,8 +228,8 @@ func TestHintsLeaveOutAgentTextThatHoldsALiveValue(t *testing.T) {
 		t.Fatalf("hint hosts = %v", hosts)
 	}
 	rotated := secondCustomConnection("plain.example")
-	session := decodeTestSession(t, customSessionPayload("", 2, customPolicyConnection(policy), rotated))
-	if err := state.replaceConfig(&session.SessionConfig); err != nil {
+	session := decodeTestSession(t, customConfigPayload(2, customPolicyConnection(policy), rotated))
+	if err := state.replaceConfig(session); err != nil {
 		t.Fatal(err)
 	}
 	recorder = controlGet(t, proxy, "runtime-policy", "/v1/hints")

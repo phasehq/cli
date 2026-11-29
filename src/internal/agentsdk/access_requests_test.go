@@ -100,7 +100,6 @@ func TestRequestedDurationIsValidOnlyOnRequestsThatEndInAccess(t *testing.T) {
 }
 
 func TestCreateRequestForwardsEachAccessActionAndItsDuration(t *testing.T) {
-	session := SessionAuth{SessionUID: "session-123", Credential: "session-credential"}
 	var forwarded map[string]json.RawMessage
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		forwarded = nil
@@ -122,7 +121,7 @@ func TestCreateRequestForwardsEachAccessActionAndItsDuration(t *testing.T) {
 		"packaged, timed": {Kind: RequestSetup, DurationSeconds: &hour, CredentialProvider: "github", CredentialName: "GitHub", ServiceType: "github", Markdown: "why"},
 	}
 	for name, input := range tests {
-		created, status, err := client.CreateRequestWithStatus(context.Background(), session, input)
+		created, status, err := client.CreateRequestWithStatus(context.Background(), input)
 		if err != nil || status != http.StatusCreated {
 			t.Fatalf("%s: status=%d err=%v", name, status, err)
 		}
@@ -155,7 +154,7 @@ func TestCreateRequestForwardsEachAccessActionAndItsDuration(t *testing.T) {
 		"access kind without an action":   {Kind: RequestAccessChange, Markdown: "please"},
 		"context kind without an action":  {Kind: RequestContextUpdate, Markdown: "# Deploys"},
 	} {
-		if _, _, err := client.CreateRequestWithStatus(context.Background(), session, input); err == nil {
+		if _, _, err := client.CreateRequestWithStatus(context.Background(), input); err == nil {
 			t.Errorf("%s was sent", name)
 		}
 	}
@@ -164,8 +163,8 @@ func TestCreateRequestForwardsEachAccessActionAndItsDuration(t *testing.T) {
 	}
 }
 
-func TestSessionMembersForPolicyAndTimeLimitsRoundTrip(t *testing.T) {
-	const payload = `{"schemaVersion":1,"sessionUid":"session-1","sessionCredential":"psx_sess_REDACTED","expiresAt":"2026-11-14T12:00:00Z",` +
+func TestConfigMembersForPolicyAndTimeLimitsRoundTrip(t *testing.T) {
+	const payload = `{"schemaVersion":1,"run":"run-0123456789abcdef",` +
 		`"configGeneration":3,"configEnv":{},"connections":[{` +
 		`"grantId":"grant-1","connectionId":"connection-1","credentialId":"connection-1","credentialProvider":"http","serviceType":"http","protocol":"http",` +
 		`"hosts":[{"match":"exact","value":"api.example.com","port":443}],"identifiers":{},"decoyMaterial":{},"agentEnv":{},"secretMaterial":null,` +
@@ -177,7 +176,7 @@ func TestSessionMembersForPolicyAndTimeLimitsRoundTrip(t *testing.T) {
 		`"managed":[{"id":"secret_guard","locked":true,"rules":[{"class":"credential_minting","effect":"block"}]}]},` +
 		`"grantExpiresAt":"2026-11-15T10:00:00Z"}],` +
 		`"expiredConnections":[{"connectionId":"connection-old","connectionName":"Staging AWS","serviceType":"aws","expiredAt":"2026-11-13T10:00:00Z"}]}`
-	var response OpenSessionResponse
+	var response RuntimeConfigResponse
 	if err := json.Unmarshal([]byte(payload), &response); err != nil {
 		t.Fatal(err)
 	}

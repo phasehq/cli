@@ -130,8 +130,8 @@ func (h *controlHandler) connection(w http.ResponseWriter, id string) {
 	}, details)
 }
 
-// writeConnectionRead refuses to serve a projection that contains a decoy, a
-// session credential or a packaged Connection's live value anywhere, or a
+// writeConnectionRead refuses to serve a projection that contains a decoy, the
+// proxy's password or a packaged Connection's live value anywhere, or a
 // custom Connection's live value in what the Console said about that
 // Connection. A definition holds none of them, so a hit means the payload is
 // not what the contract says it is. A custom value is a member's choice and is

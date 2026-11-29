@@ -2,6 +2,7 @@ package aiproxy
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,11 +34,20 @@ func TestSetupAndCredentialUpdateRequestShapes(t *testing.T) {
 	}
 }
 
-func TestPendingRequestResumesWithCurrentSessionAndCancellationIsExplicit(t *testing.T) {
-	var credentials []string
+// A pending request belongs to the Workflow, not to one start of the proxy: a
+// proxy that starts later finds it with the same token and Workflow, and its
+// run label plays no part. Cancelling is explicit.
+func TestPendingRequestIsFoundAgainByALaterStartAndCancellationIsExplicit(t *testing.T) {
+	var calls []string
 	cancelled := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		credentials = append(credentials, r.Header.Get(agentapi.SessionCredentialHeader))
+		for name := range r.Header {
+			if strings.Contains(strings.ToLower(name), "session") {
+				t.Errorf("%s %s sent the header %s", r.Method, r.URL.Path, name)
+			}
+		}
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.Method+" "+r.URL.RequestURI()+" "+string(body))
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/requests/") {
 			if cancelled {
 				t.Error("unexpected list after cancel")
@@ -64,12 +74,13 @@ func TestPendingRequestResumesWithCurrentSessionAndCancellationIsExplicit(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := selectionState(t)
-	state.client = client
-	control := &controlHandler{state: state}
-	proxy := &httpProxy{state: state, control: control}
-	for _, credential := range []agentapi.SensitiveString{"backend-first", "backend-successor"} {
-		state.setBackendCredential(credential)
+	var state *runtimeState
+	var proxy *httpProxy
+	for _, run := range []string{"run-of-the-first-start", "run-of-a-later-start"} {
+		state = selectionState(t)
+		state.envelope.Run = run
+		state.client = client
+		proxy = &httpProxy{state: state, control: &controlHandler{state: state}}
 		request := httptest.NewRequest(http.MethodGet, "http://phase.invalid/v1/requests", nil)
 		setProxyCapability(request, "runtime-test")
 		recorder := httptest.NewRecorder()
@@ -90,8 +101,13 @@ func TestPendingRequestResumesWithCurrentSessionAndCancellationIsExplicit(t *tes
 	if recorder.Code != http.StatusOK || !cancelled || !strings.Contains(recorder.Body.String(), `"status":"cancelled"`) {
 		t.Fatal("explicit cancellation failed")
 	}
-	if len(credentials) != 3 || credentials[0] != "backend-first" || credentials[1] != "backend-successor" || credentials[2] != "backend-successor" {
-		t.Fatal("request continuation used stale backend authorization")
+	want := []string{
+		"GET /service/public/v1/agents/requests/?workflowId=workflow-test ",
+		"GET /service/public/v1/agents/requests/?workflowId=workflow-test ",
+		"POST /service/public/v1/agents/requests/setup-1/cancel/ {}",
+	}
+	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("the Console was called with\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
 	}
 	select {
 	case <-state.fatal:

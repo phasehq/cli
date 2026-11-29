@@ -1,6 +1,5 @@
 {
   "schemaVersion": 1,
-  "sessionUid": "session-123",
   "configGeneration": 1,
   "configEnv": {
     "AWS_REGION": "us-east-1",

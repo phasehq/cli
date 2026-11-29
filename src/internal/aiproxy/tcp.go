@@ -164,9 +164,9 @@ func routeForBinding(binding *binding, protocol string, defaultPort int) (protoc
 	return protocolRoute{protocol: protocol, host: host, port: port}, nil
 }
 
-// watchProtocolRoute closes an idle connection as soon as the session becomes
-// unavailable, its grant is removed/rebound, or the session or its credential
-// expires.
+// watchProtocolRoute closes an idle connection as soon as the proxy becomes
+// unavailable, its grant is removed/rebound, or its credential or the grant's
+// time limit expires.
 func (a *protocolAdapters) watchProtocolRoute(ctx context.Context, connection net.Conn, grantID string, expected protocolRoute, defaultPort int, stop <-chan struct{}) {
 	for {
 		changed := a.state.changeSignal()
@@ -176,18 +176,10 @@ func (a *protocolAdapters) watchProtocolRoute(ctx context.Context, connection ne
 		if err == nil {
 			if !snapshot.binding.authorizationDecision(time.Now()).allowed {
 				err = errors.New("Agent connection authorization is unavailable")
-			} else {
-				// Session expiry is enforced here too: the monitor that fails the
-				// session can be held up by a slow refresh.
-				expiresAt := a.state.expiration()
-				if credentialExpiry := snapshot.binding.connection.CredentialExpiresAt; credentialExpiry != nil && credentialExpiry.Before(expiresAt) {
-					expiresAt = *credentialExpiry
-				}
-				// Time-limited access ends by the clock as well.
-				if grantExpiry := snapshot.binding.connection.GrantExpiresAt; grantExpiry != nil && grantExpiry.Before(expiresAt) {
-					expiresAt = *grantExpiry
-				}
-				if delay := time.Until(expiresAt); delay <= 0 {
+			} else if expiresAt := earliestExpiry(snapshot.binding.connection); expiresAt != nil {
+				// The credential's expiry and the grant's time limit end the
+				// connection by the clock. With neither, nothing does.
+				if delay := time.Until(*expiresAt); delay <= 0 {
 					err = errors.New("Agent connection or source expired")
 				} else {
 					expiryTimer = time.NewTimer(delay)
@@ -231,6 +223,17 @@ func (a *protocolAdapters) watchProtocolRoute(ctx context.Context, connection ne
 			}
 		}
 	}
+}
+
+// earliestExpiry is when a Connection stops being usable by the clock: its
+// credential's expiry or its grant's time limit, whichever comes first. Nil
+// when it has neither.
+func earliestExpiry(connection agentapi.Connection) *time.Time {
+	earliest := connection.CredentialExpiresAt
+	if limit := connection.GrantExpiresAt; limit != nil && (earliest == nil || limit.Before(*earliest)) {
+		earliest = limit
+	}
+	return earliest
 }
 
 func upstreamAddress(connection agentapi.Connection, defaultPort int) (string, string, error) {

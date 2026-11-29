@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/airuntime"
@@ -232,11 +231,11 @@ func (e identityEngine) Serve(_ context.Context, session *airuntime.ProxySession
 }
 func (identityEngine) Run(context.Context, *airuntime.ProxySession, []string) error { return nil }
 
-// One login is the same to a command and to the proxy of a session it opens,
-// or the command would be a guest of its own proxy and nothing would be stored.
+// One login is the same to a command and to the proxy it starts, or the
+// command would be a guest of its own proxy and nothing would be stored.
 func TestACommandAndItsProxySayTheSameOfOneLogin(t *testing.T) {
 	// The Console's ids: a user token's user_id, on the route a login is saved
-	// from, is its organisation member's id, and so is its session's principal.
+	// from, is its organisation member's id, and so is its config's principal.
 	const organisation, member, agent = "0b5e7c1a-1111-4222-8333-444455556666", "9f1c2d3e-aaaa-4bbb-8ccc-ddddeeeeffff", "5d2a9c47-0000-4abc-8def-123456789abc"
 	// The Console is served at the origin's root and under a path as well.
 	const under = "/deployed/here"
@@ -246,15 +245,16 @@ func TestACommandAndItsProxySayTheSameOfOneLogin(t *testing.T) {
 		// Slashes are merged, as the web server in front of a Console does.
 		r.URL.Path = strings.ReplaceAll(strings.TrimPrefix(r.URL.Path, under), "//", "/")
 		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runtime/config/"):
 			principal := `{"type":"user","id":"` + member + `"}`
 			if kind == "Agent" {
 				principal = `{"type":"agent","id":"` + agent + `"}`
 			}
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"sessionUid":"a-session","sessionCredential":"a-session-capability","expiresAt":"` +
-				time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","configGeneration":1,"configEnv":{},"connections":[],"organisation":{"id":"` + organisation + `"},"principal":` + principal + `}`))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke/"):
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"sessionUid":"a-session","revokedAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}`))
+			var envelope struct {
+				Run string `json:"run"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&envelope)
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"run":"` + envelope.Run + `","configGeneration":1,"configEnv":{},"connections":[],"organisation":{"id":"` + organisation + `"},"principal":` + principal + `}`))
 		case r.URL.Path == "/service/secrets/tokens/":
 			_, _ = w.Write([]byte(`{"user_id":"` + member + `","organisation":{"id":"` + organisation + `","name":"an organisation"},"apps":[]}`))
 		case r.URL.Path == "/service/public/v1/agents/identity/":

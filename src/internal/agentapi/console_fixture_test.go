@@ -51,7 +51,7 @@ func TestConsoleSealedFixtureOpensWithTheAgentToken(t *testing.T) {
 	connection := customConnectionPayload(fixture.SealedMaterial)
 	connection["hosts"], connection["injections"], connection["decoyMaterial"] = hosts, injections, decoys
 
-	client, response := openThroughConsole(t, fixture.AgentToken, sessionPayload(fixture.WrappedKeyShare, connection))
+	client, response := fetchThroughConsole(t, fixture.AgentToken, configPayload(fixture.WrappedKeyShare, connection))
 	if !client.CanOpenSealedMaterial() {
 		t.Fatal("the client did not keep the fixture token's key shares")
 	}

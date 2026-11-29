@@ -1611,7 +1611,7 @@ func TestAHelloSentWithTheConnectReachesEveryKindOfTunnel(t *testing.T) {
 // never passed through, flagged or not.
 func TestMirrorDoesNotApplyToAConnectionsHost(t *testing.T) {
 	rig := newLeakRig(t, leakModeCensor)
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-custom", 1,
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-custom")
 	t.Cleanup(state.destroy)
 	rig.proxy.state = state

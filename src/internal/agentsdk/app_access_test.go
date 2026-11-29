@@ -21,16 +21,16 @@ func TestAppSecretsContractFixtures(t *testing.T) {
 			t.Fatalf("access did not decode: %+v", app.Access)
 		}
 	})
-	t.Run("session config with app connections", func(t *testing.T) {
-		value := fixtureRoundTrip[RefreshConfigResponse](t, "refresh_session_response_app_connections.json")
+	t.Run("config with app connections", func(t *testing.T) {
+		value := fixtureRoundTrip[RuntimeConfigResponse](t, "runtime_config_response_app_connections.json")
 		if len(value.Connections) != 0 || len(value.AppConnections) != 1 || value.AppConnections[0].GrantExpiresAt == nil {
 			t.Fatalf("app connections did not decode: %+v", value.AppConnections)
 		}
 	})
-	t.Run("session config without app connections", func(t *testing.T) {
-		value := fixtureRoundTrip[RefreshConfigResponse](t, "refresh_session_response.json")
+	t.Run("config without app connections", func(t *testing.T) {
+		value := fixtureRoundTrip[RuntimeConfigResponse](t, "runtime_config_response.json")
 		if value.AppConnections != nil {
-			t.Fatalf("an old-style session grew app connections: %+v", value.AppConnections)
+			t.Fatalf("a config without app connections grew some: %+v", value.AppConnections)
 		}
 	})
 	t.Run("grant missing error", func(t *testing.T) {

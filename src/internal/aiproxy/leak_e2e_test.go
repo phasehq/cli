@@ -130,9 +130,9 @@ func newLeakRigWith(t *testing.T, mode string, configure func(provider *httptest
 	}
 
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/events/") {
+		if strings.HasSuffix(r.URL.Path, "/runtime/events/") {
 			body, _ := io.ReadAll(r.Body)
-			var batch agentapi.EventBatchRequest
+			var batch agentapi.EventBatch
 			_ = json.Unmarshal(body, &batch)
 			rig.mu.Lock()
 			rig.shipped = append(rig.shipped, batch.Events...)

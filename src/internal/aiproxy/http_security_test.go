@@ -207,8 +207,7 @@ func TestPresignedSSMDataChannelWebSocketBypassesOnlySigV4Injection(t *testing.T
 		t.Fatal(err)
 	}
 	state := controlRuntimeState(t, client, map[string]any{
-		"schemaVersion": 1, "sessionUid": "presigned-ssm-session", "sessionCredential": "ssm-backend-capability",
-		"expiresAt": now.Add(time.Hour), "maxExpiresAt": now.Add(2 * time.Hour), "configGeneration": 1,
+		"schemaVersion": 1, "run": testRun, "configGeneration": 1,
 		"configEnv": map[string]string{}, "connections": []any{connection},
 	}, "ssm-runtime-capability")
 	defer state.destroy()
@@ -260,8 +259,7 @@ func TestWebSocketClosesWhenBindingBecomesInvalid(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := controlRuntimeState(t, client, map[string]any{
-		"schemaVersion": 1, "sessionUid": "websocket-session", "sessionCredential": "websocket-backend-capability",
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-websocket", "connectionId": "connection-websocket", "credentialId": "credential-websocket",
@@ -307,8 +305,7 @@ func TestWebSocketRejectsHandshakeAcrossBindingGenerationChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := map[string]any{
-		"schemaVersion": 1, "sessionUid": "websocket-generation", "sessionCredential": "websocket-backend-capability",
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-websocket", "connectionId": "connection-websocket", "credentialId": "credential-websocket",
@@ -325,7 +322,7 @@ func TestWebSocketRejectsHandshakeAcrossBindingGenerationChange(t *testing.T) {
 	}
 	payload["configGeneration"] = 2
 	refreshed := decodeTestSession(t, payload)
-	if err = state.replaceConfig(&refreshed.SessionConfig); err != nil {
+	if err = state.replaceConfig(refreshed); err != nil {
 		t.Fatal(err)
 	}
 	if err = state.validateProtocolBinding(snapshot); err == nil {
@@ -387,8 +384,7 @@ func TestAWSSigV4FailureSubtypeIsAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := controlRuntimeState(t, client, map[string]any{
-		"schemaVersion": 1, "sessionUid": "sigv4-failure-session", "sessionCredential": "sigv4-backend-capability",
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-aws", "connectionId": "aws", "credentialId": "aws-credential",
@@ -441,8 +437,7 @@ func TestAWSSigV4UpstreamResponseRedactsAllLiveMaterial(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := controlRuntimeState(t, client, map[string]any{
-		"schemaVersion": 1, "sessionUid": "response-redaction", "sessionCredential": "response-backend-capability",
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-aws", "connectionId": "aws", "credentialId": "aws-credential",
@@ -563,8 +558,7 @@ func TestAWSSigV4IsNotSentOverPlaintextHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := controlRuntimeState(t, client, map[string]any{
-		"schemaVersion": 1, "sessionUid": "plaintext-session", "sessionCredential": "plaintext-backend-capability",
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-aws", "connectionId": "aws", "credentialId": "aws-credential",

@@ -335,9 +335,14 @@ type ConnectionResponse struct {
 	ConnectionDetail
 }
 
+// StopResponse acknowledges POST /v1/stop: the proxy is stopping.
+type StopResponse struct {
+	SchemaVersion int  `json:"schemaVersion"`
+	Stopping      bool `json:"stopping"`
+}
+
 type ManifestResponse struct {
 	SchemaVersion      int                               `json:"schemaVersion"`
-	SessionUID         string                            `json:"sessionUid"`
 	ConfigGeneration   int                               `json:"configGeneration"`
 	Proxy              Endpoint                          `json:"proxy"`
 	Postgres           *Endpoint                         `json:"postgres,omitempty"`

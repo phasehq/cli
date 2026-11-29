@@ -1,5 +1,15 @@
 {
   "schemaVersion": 1,
+  "workflowId": "workflow-123",
+  "client": {
+    "name": "phase-cli",
+    "version": "2.5.0",
+    "supportedSchemaVersions": [1],
+    "protocols": ["http", "postgres"],
+    "injectionActions": ["set_header", "aws_sigv4", "pg_handshake"]
+  },
+  "run": "run-01J00000000000000000000000",
+  "harnessLabel": "claude-code",
   "batchId": "batch-01J00000000000000000000000",
   "events": [
     {

@@ -24,9 +24,8 @@ import (
 // the upstream answers.
 func TestShutdownCancelsStalledTunneledUpstreamRequests(t *testing.T) {
 	const (
-		sessionCredential = "psx_sess_test_capability_0123456789"
-		decoyToken        = "ghp_phx_decoy_01234567890123456789012345678901"
-		liveToken         = "ghp_live_proxy_only_012345678901234567890123"
+		decoyToken = "ghp_phx_decoy_01234567890123456789012345678901"
+		liveToken  = "ghp_live_proxy_only_012345678901234567890123"
 	)
 	arrived := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -50,9 +49,7 @@ func TestShutdownCancelsStalledTunneledUpstreamRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := decodeTestSession(t, map[string]any{
-		"schemaVersion": 1, "sessionUid": "session-123", "sessionCredential": sessionCredential,
-		"expiresAt":        time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
-		"maxExpiresAt":     time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339Nano),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{},
 		"connections": []any{map[string]any{
 			"grantId": "grant-github", "connectionId": "connection-github", "credentialId": "credential-github",
@@ -76,7 +73,7 @@ func TestShutdownCancelsStalledTunneledUpstreamRequests(t *testing.T) {
 	if err := os.WriteFile(bundlePath, certPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	proxySession := &airuntime.ProxySession{Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
+	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
 	engine := New()
 	engine.ListenAddress = unusedTestListenAddresses(t, "127.0.0.1")[0]
 	engine.RefreshInterval = time.Hour

@@ -95,40 +95,194 @@ func TestClientSendsCapturedSharedUserAgentOnEveryAgentRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	// NewClient deliberately captures the process identity so a later mutation
-	// of the SDK global cannot change a running Agent session's attribution.
+	// of the SDK global cannot change a running proxy's attribution.
 	network.SetUserAgent("phase-cli/changed-after-client-construction")
 
 	ctx := context.Background()
-	credential := SensitiveString("session-one")
+	envelope := testEnvelope("")
 	_, _ = client.Identity(ctx)
-	_, _ = client.OpenSession(ctx, OpenSessionRequest{})
-	_, _ = client.RefreshSession(ctx, "session-123", credential)
-	_, _ = client.Context(ctx, "session-123", credential)
-	_, _ = client.ContextForService(ctx, "session-123", credential, "aws")
-	_, _ = client.Capabilities(ctx, "session-123", credential)
-	_, _ = client.Discover(ctx, "session-123", credential)
-	_, _ = client.RotateSessionCredential(ctx, "session-123", credential)
-	_, _ = client.RevokeSession(ctx, "session-123", credential)
-	_, _ = client.CreateRequest(ctx, CreateRequestRequest{ConnectionID: "connection-123", Markdown: "need connection"}, credential)
-	_, _ = client.PollRequest(ctx, "request-123", credential)
-	_, _ = client.ShipEvents(ctx, "session-123", EventBatchRequest{}, credential)
+	_, _ = client.FetchConfig(ctx, envelope)
+	_, _ = client.Context(ctx, envelope, "")
+	_, _ = client.Context(ctx, envelope, "aws")
+	_, _ = client.Capabilities(ctx, envelope)
+	_, _ = client.CreateRequest(ctx, "", CreateRequestRequest{Kind: "setup", ServiceType: "aws", CredentialProvider: "aws", CredentialName: "AWS", Markdown: "need connection"})
+	_, _ = client.PollRequest(ctx, "request-123")
+	_, _ = client.ListPendingRequests(ctx, "")
+	_, _ = client.CancelRequest(ctx, "request-123")
+	_, _ = client.ShipEvents(ctx, envelope, EventBatch{})
 
 	want := []string{
 		"GET /service/public/v1/agents/identity/",
-		"POST /service/public/v1/agents/sessions/",
-		"GET /service/public/v1/agents/sessions/session-123/config/",
-		"GET /service/public/v1/agents/sessions/session-123/context/",
-		"GET /service/public/v1/agents/sessions/session-123/context/?serviceType=aws",
-		"GET /service/public/v1/agents/sessions/session-123/capabilities/",
-		"GET /service/public/v1/agents/sessions/session-123/discover/",
-		"POST /service/public/v1/agents/sessions/session-123/rotate/",
-		"POST /service/public/v1/agents/sessions/session-123/revoke/",
+		"POST /service/public/v1/agents/runtime/config/",
+		"POST /service/public/v1/agents/runtime/context/",
+		"POST /service/public/v1/agents/runtime/context/",
+		"POST /service/public/v1/agents/runtime/capabilities/",
 		"POST /service/public/v1/agents/requests/",
 		"GET /service/public/v1/agents/requests/request-123/",
-		"POST /service/public/v1/agents/sessions/session-123/events/",
+		"GET /service/public/v1/agents/requests/",
+		"POST /service/public/v1/agents/requests/request-123/cancel/",
+		"POST /service/public/v1/agents/runtime/events/",
 	}
 	if fmt.Sprint(routes) != fmt.Sprint(want) {
 		t.Fatalf("routes = %v, want %v", routes, want)
+	}
+}
+
+// Every runtime call says who is calling with the token alone, and carries
+// the envelope in its body. A request call names its Workflow and carries
+// nothing of the proxy's run.
+func TestRuntimeCallsCarryTheEnvelopeAndNoOtherCredential(t *testing.T) {
+	type call struct {
+		route string
+		body  map[string]any
+	}
+	var calls []call
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer User "+strings.Repeat("a", 64) {
+			t.Errorf("%s authorization = %q", r.URL.Path, got)
+		}
+		for name := range r.Header {
+			if strings.Contains(strings.ToLower(name), "session") {
+				t.Errorf("%s sent the header %s", r.URL.Path, name)
+			}
+		}
+		var body map[string]any
+		if r.Method == http.MethodPost {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("%s body: %v", r.URL.Path, err)
+			}
+		}
+		calls = append(calls, call{route: r.Method + " " + strings.TrimPrefix(r.URL.RequestURI(), "/service/public/v1/agents"), body: body})
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/runtime/config/"):
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"run":"` + testRun + `","configGeneration":4,"configEnv":{},"connections":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/runtime/context/"):
+			serviceType, _ := body["serviceType"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "serviceType": serviceType, "markdown": "context"})
+		case strings.HasSuffix(r.URL.Path, "/runtime/capabilities/"):
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"matcherSchemaVersion":1,"kind":"phase.ai.capabilities","services":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/runtime/events/"):
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"batchId":"batch-1","accepted":1,"duplicates":0}`))
+		case strings.HasSuffix(r.URL.Path, "/requests/") && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"requests":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"id":"request-123","status":"pending"}`))
+		}
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, testToken("pss_user", 1, ""), server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	envelope := RuntimeEnvelope{
+		WorkflowID: "workflow-123", Run: testRun, HarnessLabel: "claude-code",
+		Client: ClientCapabilities{Name: "phase-cli", Version: "test", SupportedSchemaVersions: []int{1}, Protocols: []string{"http"}, InjectionActions: []string{"set_header"}, Features: []string{FeatureAccessPolicy}},
+	}
+	config, err := client.FetchConfig(ctx, envelope)
+	if err != nil || config.ConfigGeneration != 4 || config.Run != testRun {
+		t.Fatalf("FetchConfig = %+v, %v", config, err)
+	}
+	if response, err := client.Context(ctx, envelope, ""); err != nil || response.Markdown != "context" || response.ServiceType != "" {
+		t.Fatalf("Context = %+v, %v", response, err)
+	}
+	if response, err := client.Context(ctx, envelope, " AWS "); err != nil || response.ServiceType != "aws" {
+		t.Fatalf("Context for a service = %+v, %v", response, err)
+	}
+	if response, err := client.Capabilities(ctx, envelope); err != nil || response.Validate() != nil {
+		t.Fatalf("Capabilities = %+v, %v", response, err)
+	}
+	if response, err := client.ShipEvents(ctx, envelope, EventBatch{BatchID: "batch-1", Events: []Event{{EventID: "event-1"}}}); err != nil || response.Accepted != 1 {
+		t.Fatalf("ShipEvents = %+v, %v", response, err)
+	}
+	if _, err := client.CreateRequest(ctx, "workflow-123", CreateRequestRequest{Kind: "setup", ServiceType: "aws", CredentialProvider: "aws", CredentialName: "AWS", Markdown: "need AWS"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ListPendingRequests(ctx, "workflow-123"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PollRequest(ctx, "request-123"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CancelRequest(ctx, "request-123"); err != nil {
+		t.Fatal(err)
+	}
+
+	wantRoutes := []string{
+		"POST /runtime/config/", "POST /runtime/context/", "POST /runtime/context/", "POST /runtime/capabilities/", "POST /runtime/events/",
+		"POST /requests/", "GET /requests/?workflowId=workflow-123", "GET /requests/request-123/", "POST /requests/request-123/cancel/",
+	}
+	if len(calls) != len(wantRoutes) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	for index, want := range wantRoutes {
+		if calls[index].route != want {
+			t.Errorf("call %d = %s, want %s", index, calls[index].route, want)
+		}
+	}
+	for _, made := range calls[:5] {
+		client, _ := made.body["client"].(map[string]any)
+		if made.body["schemaVersion"] != float64(1) || made.body["workflowId"] != "workflow-123" || made.body["run"] != testRun ||
+			made.body["harnessLabel"] != "claude-code" || client["name"] != "phase-cli" || len(client["features"].([]any)) != 1 {
+			t.Errorf("%s envelope = %v", made.route, made.body)
+		}
+	}
+	if _, scoped := calls[1].body["serviceType"]; scoped || calls[2].body["serviceType"] != "aws" {
+		t.Errorf("context bodies = %v, %v", calls[1].body, calls[2].body)
+	}
+	if calls[4].body["batchId"] != "batch-1" || len(calls[4].body["events"].([]any)) != 1 {
+		t.Errorf("events body = %v", calls[4].body)
+	}
+	if create := calls[5].body; create["workflowId"] != "workflow-123" || create["run"] != nil || create["client"] != nil {
+		t.Errorf("create request body = %v", create)
+	}
+	if len(calls[8].body) != 0 {
+		t.Errorf("cancel body = %v, want an empty object", calls[8].body)
+	}
+}
+
+// A person's login must say which Workflow it means; an Agent token's is its
+// own. A config that is not the one this start of the proxy asked for is
+// refused.
+func TestRuntimeCallsNeedAWorkflowForAPersonAndTheRunTheyAskedFor(t *testing.T) {
+	served := `{"schemaVersion":1,"run":"` + testRun + `","configGeneration":1,"configEnv":{},"connections":[]}`
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(served))
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	person, err := NewClient(server.URL, testToken("pss_user", 1, ""), server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := person.FetchConfig(ctx, testEnvelope("")); err == nil || !strings.Contains(err.Error(), "workflowId is required") {
+		t.Fatalf("a person's config without a Workflow: %v", err)
+	}
+	if _, err := person.Capabilities(ctx, testEnvelope("")); err == nil {
+		t.Fatal("a person's capabilities were asked for without a Workflow")
+	}
+	if _, err := person.FetchConfig(ctx, RuntimeEnvelope{WorkflowID: "workflow-1"}); err == nil || !strings.Contains(err.Error(), "run label") {
+		t.Fatalf("a config without a run label: %v", err)
+	}
+	if _, err := person.ShipEvents(ctx, RuntimeEnvelope{WorkflowID: "workflow-1"}, EventBatch{}); err == nil || !strings.Contains(err.Error(), "run label") {
+		t.Fatalf("events without a run label: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("a refused call reached the Console %d times", calls)
+	}
+	agent, err := NewClient(server.URL, testToken("pss_agent", 1, ""), server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.FetchConfig(ctx, testEnvelope("")); err != nil {
+		t.Fatalf("an Agent token's config without a Workflow: %v", err)
+	}
+	served = strings.Replace(served, testRun, "run-of-another-start-0000", 1)
+	if _, err := agent.FetchConfig(ctx, testEnvelope("")); err == nil || !strings.Contains(err.Error(), "another run") {
+		t.Fatalf("a config for another run: %v", err)
 	}
 }
 
@@ -141,14 +295,8 @@ func TestRequestRoutesUseSharedSDKWithoutChangingForwardingContract(t *testing.T
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/"):
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"sessionUid":"session-123"}`))
 		case strings.Contains(r.URL.Path, "/requests/"):
 			requestCalls.Add(1)
-			if got := r.Header.Get(SessionCredentialHeader); got != "session-one" {
-				t.Errorf("session #1 = %q", got)
-			}
 			if got := r.Header.Get("User-Agent"); got != "phase-cli/test sdk-request-adapter" {
 				t.Errorf("User-Agent = %q", got)
 			}
@@ -174,24 +322,20 @@ func TestRequestRoutesUseSharedSDKWithoutChangingForwardingContract(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.OpenSession(context.Background(), OpenSessionRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	credential := SensitiveString("session-one")
-	created, statusCode, err := client.CreateRequestWithStatus(context.Background(), CreateRequestRequest{
+	created, statusCode, err := client.CreateRequestWithStatus(context.Background(), "", CreateRequestRequest{
 		Kind: "setup", CredentialProvider: "aws", CredentialName: "AWS - EC2, RDS, S3 full access", ServiceType: "aws", Markdown: "need AWS",
-	}, credential)
+	})
 	if err != nil || statusCode != http.StatusCreated {
 		t.Fatalf("CreateRequestWithStatus = %+v, %d, %v", created, statusCode, err)
 	}
 	if created.Markdown != "Set up AWS deployment access" {
 		t.Fatalf("created request lost markdown: %+v", created)
 	}
-	polled, err := client.PollRequest(context.Background(), "request-123", credential)
+	polled, err := client.PollRequest(context.Background(), "request-123")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err := client.ListPendingRequests(context.Background(), credential)
+	pending, err := client.ListPendingRequests(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,11 +353,6 @@ func TestSharedSDKRequestErrorIsBoundedAndMapped(t *testing.T) {
 	secret := testToken("pss_agent", 1, "")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasSuffix(r.URL.Path, "/sessions/") {
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"sessionUid":"session-123"}`))
-			return
-		}
 		w.Header().Set("Retry-After", "3")
 		w.Header().Set("X-Request-ID", "request-id-123")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -225,12 +364,9 @@ func TestSharedSDKRequestErrorIsBoundedAndMapped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.OpenSession(context.Background(), OpenSessionRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	_, statusCode, err := client.CreateRequestWithStatus(context.Background(), CreateRequestRequest{
+	_, statusCode, err := client.CreateRequestWithStatus(context.Background(), "", CreateRequestRequest{
 		Kind: "setup", ServiceType: "aws", CredentialProvider: "aws", CredentialName: "AWS production", Markdown: "need access",
-	}, SensitiveString("session-one"))
+	})
 	var apiErr *Error
 	if statusCode != http.StatusTooManyRequests || !errors.As(err, &apiErr) {
 		t.Fatalf("error = %T %v, status=%d", err, err, statusCode)
@@ -254,7 +390,7 @@ func TestClientNeverFollowsSameOrCrossOriginRedirects(t *testing.T) {
 			var leakedAuthorization atomic.Value
 			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				targetCalls.Add(1)
-				leakedAuthorization.Store(r.Header.Get("Authorization") + "|" + r.Header.Get(SessionCredentialHeader))
+				leakedAuthorization.Store(r.Header.Get("Authorization"))
 				_, _ = w.Write([]byte(`{}`))
 			}))
 			defer target.Close()
@@ -262,7 +398,7 @@ func TestClientNeverFollowsSameOrCrossOriginRedirects(t *testing.T) {
 			source = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/redirect-target") {
 					targetCalls.Add(1)
-					leakedAuthorization.Store(r.Header.Get("Authorization") + "|" + r.Header.Get(SessionCredentialHeader))
+					leakedAuthorization.Store(r.Header.Get("Authorization"))
 					_, _ = w.Write([]byte(`{}`))
 					return
 				}
@@ -283,7 +419,7 @@ func TestClientNeverFollowsSameOrCrossOriginRedirects(t *testing.T) {
 			if client.httpClient == supplied || supplied.CheckRedirect == nil {
 				t.Fatal("NewClient mutated or reused the supplied http.Client")
 			}
-			_, err = client.Context(context.Background(), "session-1", SensitiveString("session-capability"))
+			_, err = client.Context(context.Background(), testEnvelope(""), "")
 			var apiErr *Error
 			if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTemporaryRedirect {
 				t.Fatalf("redirect response = %T %v", err, err)
@@ -300,17 +436,17 @@ func TestAgentAPIBasePathNormalization(t *testing.T) {
 		host string
 		want string
 	}{
-		{"https://console.phase.dev", "/service/public/v1/agents/sessions/"},
-		{"https://example.test/phase", "/phase/service/public/v1/agents/sessions/"},
-		{"https://example.test/phase/service/public", "/phase/service/public/v1/agents/sessions/"},
-		{"https://example.test/phase/service/public/v1/agents", "/phase/service/public/v1/agents/sessions/"},
+		{"https://console.phase.dev", "/service/public/v1/agents/runtime/config/"},
+		{"https://example.test/phase", "/phase/service/public/v1/agents/runtime/config/"},
+		{"https://example.test/phase/service/public", "/phase/service/public/v1/agents/runtime/config/"},
+		{"https://example.test/phase/service/public/v1/agents", "/phase/service/public/v1/agents/runtime/config/"},
 	}
 	for _, test := range tests {
 		client, err := NewClient(test.host, testToken("pss_agent", 1, ""), http.DefaultClient)
 		if err != nil {
 			t.Fatalf("NewClient(%q): %v", test.host, err)
 		}
-		endpoint, err := url.Parse(client.endpoint("sessions"))
+		endpoint, err := url.Parse(client.endpoint("runtime", "config"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -354,27 +490,26 @@ func TestAgentAPIRequiresHTTPSOutsideExplicitLoopback(t *testing.T) {
 	}
 }
 
-func TestOpenSessionParsesConsoleGoldenContractAndRedacts(t *testing.T) {
-	golden, err := os.ReadFile("testdata/open_session_response.json")
+func TestFetchConfigParsesConsoleGoldenContractAndRedacts(t *testing.T) {
+	golden, err := os.ReadFile("testdata/runtime_config_response.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/service/public/v1/agents/sessions/" {
-			t.Errorf("path = %q", r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/service/public/v1/agents/runtime/config/" {
+			t.Errorf("request = %s %q", r.Method, r.URL.Path)
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer User "+strings.Repeat("a", 64) {
 			t.Errorf("authorization = %q", got)
 		}
-		var request OpenSessionRequest
+		var request RuntimeEnvelope
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 		}
-		if request.WorkflowID != "workflow-123" || request.SchemaVersion != 1 {
+		if request.WorkflowID != "workflow-123" || request.SchemaVersion != 1 || request.Run != testRun {
 			t.Errorf("unexpected request: %+v", request)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write(golden)
 	}))
 	defer server.Close()
@@ -383,36 +518,34 @@ func TestOpenSessionParsesConsoleGoldenContractAndRedacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := client.OpenSession(context.Background(), OpenSessionRequest{
-		WorkflowID: "workflow-123", IdempotencyKey: "proxy-start-12345678",
-	})
+	response, err := client.FetchConfig(context.Background(), testEnvelope("workflow-123"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.SessionUID != "session-123" || response.SessionCredential.Reveal() == "" {
+	if response.Run != testRun || response.ConfigGeneration != 1 {
 		t.Fatalf("unexpected response: %s", response)
 	}
 	if response.ConfigEnv["AWS_DEFAULT_REGION"] != "us-east-1" || response.Connections[0].ConfigEnv["AWS_DEFAULT_REGION"] != "us-east-1" ||
 		response.Connections[0].ConnectionName != "Production AWS" ||
 		len(response.Connections[0].EnvironmentBindings) != 15 {
-		t.Fatalf("open-session environment contract was dropped: config=%v bindings=%v", response.ConfigEnv, response.Connections[0].EnvironmentBindings)
+		t.Fatalf("config environment contract was dropped: config=%v bindings=%v", response.ConfigEnv, response.Connections[0].EnvironmentBindings)
 	}
 	if response.Connections[0].CredentialProvider != "aws" || response.Connections[0].CredentialName != "AWS - EC2, RDS, S3 full access" ||
 		response.Connections[0].CredentialRevision != "credential-revision-1" {
-		t.Fatalf("open-session credential metadata was dropped: %+v", response.Connections[0])
+		t.Fatalf("config credential metadata was dropped: %+v", response.Connections[0])
 	}
 	if _, ok := response.Connections[0].AgentEnv.Get("AWS_IAM_USERNAME"); ok {
-		t.Fatal("open-session fixture retained a generated Dynamic Secret identity")
+		t.Fatal("config fixture retained a generated Dynamic Secret identity")
 	}
 	if token, ok := response.Connections[0].AgentEnv.Get("AWS_SESSION_TOKEN"); !ok || token != "phx_aws_session_REDACTED_DECOY" {
-		t.Fatalf("open-session fixture did not install the proxy-only AWS session token: %q, %t", token, ok)
+		t.Fatalf("config fixture did not install the proxy-only AWS session token: %q, %t", token, ok)
 	}
 	if token, ok := LookupMaterial(response.Connections[0].DecoyMaterial, "session_token"); !ok || token != "phx_aws_session_REDACTED_DECOY" {
-		t.Fatalf("open-session fixture did not retain AWS session-token decoy material: %q, %t", token, ok)
+		t.Fatalf("config fixture did not retain AWS session-token decoy material: %q, %t", token, ok)
 	}
 	if response.Connections[0].Authorization.Version != 1 || response.Connections[0].Authorization.Mode != "connection" ||
 		response.Connections[0].Authorization.AccessMode != "allow" || response.Connections[0].Authorization.State != "allowed" {
-		t.Fatalf("open-session authorization was dropped: %+v", response.Connections[0].Authorization)
+		t.Fatalf("config authorization was dropped: %+v", response.Connections[0].Authorization)
 	}
 	secret, ok := response.Connections[0].SecretMaterial.Get("secretAccessKey")
 	if !ok || secret != "REDACTED_PROXY_ONLY" {
@@ -427,8 +560,8 @@ func TestOpenSessionParsesConsoleGoldenContractAndRedacts(t *testing.T) {
 	if !liveOK || !agentOK || liveAccessKey == "" || agentAccessKey == "" || liveAccessKey == agentAccessKey {
 		t.Fatal("AWS live and Agent-visible access-key IDs were not separated")
 	}
-	formatted := fmt.Sprintf("%#v %#v %#v", response, response.SessionCredential, response.Connections[0].SecretMaterial)
-	for _, secretValue := range []string{"psx_sess_REDACTED_REVEAL_ONCE", "REDACTED_PROXY_ONLY"} {
+	formatted := fmt.Sprintf("%v %+v %#v %#v", response, response, response, response.Connections[0].SecretMaterial)
+	for _, secretValue := range []string{"REDACTED_PROXY_ONLY", "AKIALIVEEXAMPLE00000", "PHX_REDACTED_DECOY"} {
 		if strings.Contains(formatted, secretValue) {
 			t.Fatalf("formatted response leaked %q: %s", secretValue, formatted)
 		}
@@ -453,16 +586,27 @@ func TestLookupMaterialRejectsSemanticCollisions(t *testing.T) {
 	}
 }
 
-func TestDiscoverParsesConsoleGoldenContractWithoutSecretMaterial(t *testing.T) {
-	golden, err := os.ReadFile("testdata/discover_response.json")
+// Discover has no Console call behind it: the proxy answers from the config
+// it holds. What it shows of a Connection is everything but the live value
+// and the provider's rules, which is the golden file here.
+func TestDiscoverIsTheHeldConfigWithoutSecretMaterial(t *testing.T) {
+	held, err := os.ReadFile("testdata/runtime_config_response.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var response DiscoverResponse
-	if err := json.Unmarshal(golden, &response); err != nil {
+	var config RuntimeConfig
+	if err := json.Unmarshal(held, &config); err != nil {
 		t.Fatal(err)
 	}
-	if response.SessionUID != "session-123" || len(response.Connections) != 1 {
+	response := DiscoverResponse{SchemaVersion: config.SchemaVersion, ConfigGeneration: config.ConfigGeneration, ConfigEnv: config.ConfigEnv}
+	for _, connection := range config.Connections {
+		discovered, err := connection.Discover()
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Connections = append(response.Connections, discovered)
+	}
+	if len(response.Connections) != 1 {
 		t.Fatalf("unexpected discover response: %+v", response)
 	}
 	connection := response.Connections[0]
@@ -473,12 +617,9 @@ func TestDiscoverParsesConsoleGoldenContractWithoutSecretMaterial(t *testing.T) 
 	if connection.CredentialID != "credential-aws" || connection.CredentialProvider != "aws" || connection.CredentialName != "AWS - EC2, RDS, S3 full access" {
 		t.Fatalf("discover credential metadata was dropped: %+v", connection)
 	}
-	if _, ok := connection.AgentEnv["AWS_IAM_USERNAME"]; ok {
-		t.Fatal("discover fixture retained a generated Dynamic Secret identity")
-	}
 	if connection.AgentEnv["AWS_SESSION_TOKEN"] != "phx_aws_session_REDACTED_DECOY" ||
 		connection.DecoyMaterial["sessionToken"] != "phx_aws_session_REDACTED_DECOY" {
-		t.Fatalf("discover fixture dropped AWS session-token decoy state: %+v", connection)
+		t.Fatalf("discover dropped AWS session-token decoy state: %+v", connection)
 	}
 	if connection.Injection.Action != "aws_sigv4" || connection.OnRefresh != "none" || connection.ConnectionConfig["region"] != "us-east-1" {
 		t.Fatalf("discover execution metadata was dropped: %+v", connection)
@@ -491,8 +632,48 @@ func TestDiscoverParsesConsoleGoldenContractWithoutSecretMaterial(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), "secretMaterial") || strings.Contains(string(encoded), "sessionCredential") {
-		t.Fatalf("discover type exposed runtime-only fields: %s", encoded)
+	for _, withheld := range []string{"secretMaterial", "sealedMaterial", "agentKey", "secretGuard", "credentialEnvironment", "REDACTED_PROXY_ONLY", "AKIALIVEEXAMPLE00000"} {
+		if strings.Contains(string(encoded), withheld) {
+			t.Fatalf("discover shows %s: %s", withheld, encoded)
+		}
+	}
+	golden, err := os.ReadFile("testdata/discover_response.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(golden, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discover built from the held config differs from the golden file\nbuilt:  %s\ngolden: %s", encoded, golden)
+	}
+}
+
+// A Connection's policy and its grant's time limit are shown as the Console
+// sent them, and a sealed value never is.
+func TestDiscoverShowsThePolicyAsSentAndNeverASealedValue(t *testing.T) {
+	var connection Connection
+	payload := `{"grantId":"grant-1","connectionId":"connection-1","serviceType":"http","protocol":"http","policy":` + policyPayload +
+		`,"grantExpiresAt":"2026-11-15T10:00:00Z","sealedMaterial":{"version":1,"keyVersion":2,"publicKey":"aabb","ciphertext":"ph:v1:aa:bb","wrappedKey":"ph:v1:cc:dd"},"secretMaterial":{"token":"live-value-0123456789"}}`
+	if err := json.Unmarshal([]byte(payload), &connection); err != nil {
+		t.Fatal(err)
+	}
+	discovered, err := connection.Discover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown, err := json.Marshal(discovered)
+	if err != nil || !strings.Contains(string(shown), `"policy":`+policyPayload) || !strings.Contains(string(shown), `"grantExpiresAt":"2026-11-15T10:00:00Z"`) {
+		t.Fatalf("shown = %s err=%v", shown, err)
+	}
+	for _, withheld := range []string{"live-value-0123456789", "ph:v1:", "sealedMaterial", "secretMaterial"} {
+		if strings.Contains(string(shown), withheld) {
+			t.Fatalf("discover shows %s: %s", withheld, shown)
+		}
 	}
 }
 
@@ -502,7 +683,7 @@ func TestCheckedInAgentFixturesMatchConsoleCanonicalFixtures(t *testing.T) {
 		t.Skip("Console canonical fixture repository is not available")
 	}
 
-	for _, name := range []string{"open_session_response.json", "discover_response.json"} {
+	for _, name := range []string{"runtime_config_response.json"} {
 		t.Run(name, func(t *testing.T) {
 			local, err := os.ReadFile(filepath.Join("testdata", name))
 			if err != nil {
@@ -535,12 +716,12 @@ func TestAgentRuntimeSurfaceDoesNotExposeDynamicLeaseContract(t *testing.T) {
 		t.Fatal("Client must not expose the removed Agent lease renewal endpoint")
 	}
 
-	fixture, err := os.ReadFile(filepath.Join("testdata", "open_session_response.json"))
+	fixture, err := os.ReadFile(filepath.Join("testdata", "runtime_config_response.json"))
 	if err != nil {
-		t.Fatalf("read open-session fixture: %v", err)
+		t.Fatalf("read config fixture: %v", err)
 	}
 	if bytes.Contains(fixture, []byte(`"lease"`)) {
-		t.Fatal("open-session fixture must not grant Agent-owned provider lease management")
+		t.Fatal("config fixture must not grant Agent-owned provider lease management")
 	}
 }
 
@@ -577,12 +758,12 @@ func TestNewerEnvironmentBindingMakesOnlyItsConnectionUnavailable(t *testing.T) 
 		"an unknown source":       `{"name":"EXAMPLE_API_KEY","action":"set","source":"secret_reference","sourceField":"token","sensitive":true,"systemManaged":false}`,
 		"an unknown action":       `{"name":"EXAMPLE_API_KEY","action":"append","source":"decoy","sourceField":"token","sensitive":true,"systemManaged":false}`,
 	} {
-		payload := `{"schemaVersion":1,"sessionUid":"session-1","configGeneration":1,"configEnv":{},"connections":[` +
+		payload := `{"schemaVersion":1,"run":"run-0123456789abcdef","configGeneration":1,"configEnv":{},"connections":[` +
 			`{"connectionId":"newer","serviceType":"http","protocol":"http","environmentBindings":[` + current + `,` + newer + `]},` +
 			`{"connectionId":"current","serviceType":"http","protocol":"http","environmentBindings":[` + current + `]}]}`
-		var config SessionConfig
+		var config RuntimeConfig
 		if err := json.Unmarshal([]byte(payload), &config); err != nil {
-			t.Fatalf("%s: the session payload was refused outright: %v", name, err)
+			t.Fatalf("%s: the config payload was refused outright: %v", name, err)
 		}
 		binding := config.Connections[0].EnvironmentBindings[1]
 		if !binding.Unsupported() || binding.Validate() == nil || config.Connections[0].EnvironmentBindings[0].Unsupported() {
@@ -603,13 +784,13 @@ func TestNewerWhenAbsentMakesOnlyItsConnectionUnavailable(t *testing.T) {
 	injection := func(whenAbsent string) string {
 		return `{"action":"set_header","name":"Authorization","valueFormat":"Bearer {value}","valueFrom":{"source":"credential","field":"token"},"whenAbsent":"` + whenAbsent + `"}`
 	}
-	payload := `{"schemaVersion":1,"sessionUid":"session-1","configGeneration":1,"configEnv":{},"connections":[` +
+	payload := `{"schemaVersion":1,"run":"run-0123456789abcdef","configGeneration":1,"configEnv":{},"connections":[` +
 		`{"connectionId":"listed","serviceType":"http","protocol":"http","injections":[` + injection("attach") + `,` + injection("retry") + `]},` +
 		`{"connectionId":"single","serviceType":"github","protocol":"http","injection":` + injection("defer") + `},` +
 		`{"connectionId":"current","serviceType":"http","protocol":"http","injections":[` + injection("attach") + `,` + injection("block") + `,` + injection("") + `]}]}`
-	var config SessionConfig
+	var config RuntimeConfig
 	if err := json.Unmarshal([]byte(payload), &config); err != nil {
-		t.Fatalf("the session payload was refused outright: %v", err)
+		t.Fatalf("the config payload was refused outright: %v", err)
 	}
 	for index, want := range []string{WhenAbsentUnsupported, WhenAbsentUnsupported, ""} {
 		if failure := config.Connections[index].AccessPolicyFailure(); failure != want {
@@ -766,47 +947,6 @@ func TestAgentIdentityRejectsNonAgentTokensAndIncompleteResponses(t *testing.T) 
 	}
 }
 
-func TestRuntimeRoutesCarrySessionCredential(t *testing.T) {
-	var paths []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.Method+" "+r.URL.RequestURI())
-		if got := r.Header.Get(SessionCredentialHeader); got != "session-one" {
-			t.Errorf("session credential = %q", got)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer server.Close()
-	client, err := NewClient(server.URL, testToken("pss_agent", 1, ""), server.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	credential := SensitiveString("session-one")
-	_, _ = client.RefreshSession(ctx, "session-123", credential)
-	_, _ = client.Context(ctx, "session-123", credential)
-	_, _ = client.Discover(ctx, "session-123", credential)
-	_, _ = client.RotateSessionCredential(ctx, "session-123", credential)
-	_, _ = client.RevokeSession(ctx, "session-123", credential)
-	_, _ = client.CreateRequest(ctx, CreateRequestRequest{ConnectionID: "connection-123", Markdown: "need connection"}, credential)
-	_, _ = client.PollRequest(ctx, "request-123", credential)
-	_, _ = client.ShipEvents(ctx, "session-123", EventBatchRequest{}, credential)
-
-	want := []string{
-		"GET /service/public/v1/agents/sessions/session-123/config/",
-		"GET /service/public/v1/agents/sessions/session-123/context/",
-		"GET /service/public/v1/agents/sessions/session-123/discover/",
-		"POST /service/public/v1/agents/sessions/session-123/rotate/",
-		"POST /service/public/v1/agents/sessions/session-123/revoke/",
-		"POST /service/public/v1/agents/requests/",
-		"GET /service/public/v1/agents/requests/request-123/",
-		"POST /service/public/v1/agents/sessions/session-123/events/",
-	}
-	if fmt.Sprint(paths) != fmt.Sprint(want) {
-		t.Fatalf("routes = %v, want %v", paths, want)
-	}
-}
-
 func TestAPIErrorDropsDetailsAndRedactsCredentialShapedMessage(t *testing.T) {
 	secret := testToken("pss_agent", 1, "")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -864,13 +1004,13 @@ func TestAPIErrorCarriesRetryMetadata(t *testing.T) {
 	}
 }
 
-func TestConnectionAgentEnvironmentRedactsSessionCapability(t *testing.T) {
-	const capability = "psx_sess_sensitive_capability_123456789"
+func TestConnectionAgentEnvironmentRedactsItsDecoys(t *testing.T) {
+	const decoy = "phx_decoy_sensitive_value_123456789"
 	var connection Connection
-	if err := json.Unmarshal([]byte(`{"agentEnv":{"PGUSER":"agent","PGPASSWORD":"`+capability+`"},"secretMaterial":{}}`), &connection); err != nil {
+	if err := json.Unmarshal([]byte(`{"agentEnv":{"PGUSER":"agent","PGPASSWORD":"`+decoy+`"},"secretMaterial":{}}`), &connection); err != nil {
 		t.Fatal(err)
 	}
-	if value, ok := connection.AgentEnv.Get("PGPASSWORD"); !ok || value != capability {
+	if value, ok := connection.AgentEnv.Get("PGPASSWORD"); !ok || value != decoy {
 		t.Fatal("explicit AgentEnvironment access failed")
 	}
 	formatted := fmt.Sprintf("%+v %#v", connection, connection)
@@ -878,7 +1018,7 @@ func TestConnectionAgentEnvironmentRedactsSessionCapability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(formatted, capability) || bytes.Contains(encoded, []byte(capability)) {
-		t.Fatalf("Agent environment leaked session capability: %s %s", formatted, encoded)
+	if strings.Contains(formatted, decoy) || bytes.Contains(encoded, []byte(decoy)) {
+		t.Fatalf("Agent environment leaked a decoy: %s %s", formatted, encoded)
 	}
 }

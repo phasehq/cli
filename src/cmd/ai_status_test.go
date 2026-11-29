@@ -92,6 +92,23 @@ func TestRenderAIStatusReportsSetupRuntimeAndCA(t *testing.T) {
 		}
 	}
 
+	// A proxy that was started again says when, and why when the log holds
+	// the reason. The proxy has no expiry, so nothing is ever a renewal.
+	if strings.Contains(status, "Refreshed:") {
+		t.Fatalf("a proxy that was never started again reports a refresh:\n%s", status)
+	}
+	appendLifecycleEvent(directory, "session_ready", "recycled")
+	if unexplained := renderAIStatus(context.Background()); !strings.Contains(unexplained, "\nRefreshed:   "+time.Now().UTC().Format("2006-01-02")) ||
+		strings.Contains(unexplained, "renewal") || strings.Contains(unexplained, "Console)") {
+		t.Fatalf("status after a refresh with no recorded reason:\n%s", unexplained)
+	}
+	appendLifecycleEvent(directory, "session_recycle", "environment_changed")
+	appendLifecycleEvent(directory, "session_ready", "recycled")
+	if explained := renderAIStatus(context.Background()); !strings.Contains(explained, "Z (Connections or credentials changed in the Console)\n") ||
+		strings.Contains(explained, "renewal") {
+		t.Fatalf("status after the Connections changed:\n%s", explained)
+	}
+
 	if err := os.Remove(filepath.Join(directory, hookRuntimeStateFile)); err != nil {
 		t.Fatal(err)
 	}

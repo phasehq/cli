@@ -50,8 +50,8 @@ func (s SealedMaterial) GoString() string { return "[REDACTED]" }
 // MaterialUnavailable reports whether the Connection's value arrived sealed
 // and was not opened, or, for a custom HTTP Connection, did not arrive on
 // either lane. Its secret material is then incomplete, so the proxy blocks
-// requests to it as credential material unavailable; nothing else about the
-// session is affected.
+// requests to it as credential material unavailable; nothing else the proxy
+// serves is affected.
 func (c Connection) MaterialUnavailable() bool {
 	return c.MaterialFailure() != ""
 }
@@ -133,10 +133,10 @@ func (c *Client) CanOpenSealedMaterial() bool {
 	return c != nil && c.agentKey != nil
 }
 
-// prepareMaterial runs on every session payload, at open and on each refresh,
+// prepareMaterial runs on every config payload, at start and on each refresh,
 // before anything else reads it: sealed values are opened, then any custom
 // Connection value that would leak into the Agent's view is withheld.
-func (c *Client) prepareMaterial(config *SessionConfig) {
+func (c *Client) prepareMaterial(config *RuntimeConfig) {
 	if config == nil {
 		return
 	}
@@ -144,16 +144,16 @@ func (c *Client) prepareMaterial(config *SessionConfig) {
 	withholdExposedCustomMaterial(config)
 }
 
-// openSealedMaterial opens every sealed Connection value in a session payload
+// openSealedMaterial opens every sealed Connection value in a config payload
 // and puts the result where the resolved lane puts it, so the rest of the
 // runtime treats both lanes alike. Keys and plaintext stay in memory. A value
 // that cannot be opened leaves only that Connection without material.
-func (c *Client) openSealedMaterial(config *SessionConfig) {
+func (c *Client) openSealedMaterial(config *RuntimeConfig) {
 	if config.AgentKey != nil {
 		if share := config.AgentKey.WrappedKeyShare; share.Reveal() != "" {
-			c.sessionMu.Lock()
+			c.keyMu.Lock()
 			c.wrappedKeyShare = share
-			c.sessionMu.Unlock()
+			c.keyMu.Unlock()
 		}
 		config.AgentKey = nil
 	}
@@ -185,9 +185,9 @@ func (c *Client) rebuildAgentKey() (string, string) {
 	if c.agentKey == nil {
 		return "", SealedFailureAgentKey
 	}
-	c.sessionMu.RLock()
+	c.keyMu.RLock()
 	wrapped := c.wrappedKeyShare.Reveal()
-	c.sessionMu.RUnlock()
+	c.keyMu.RUnlock()
 	if wrapped == "" {
 		return "", SealedFailureAgentKey
 	}

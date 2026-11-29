@@ -522,7 +522,7 @@ func (p *httpProxy) handleConnect(w http.ResponseWriter, req *http.Request, flow
 			kept := p.leak.memoryOf(match)
 			if !kept.handshakes.bypassed(match.key) {
 				if err := p.state.availability(); err != nil {
-					writeProxyError(w, &requestFailure{status: http.StatusServiceUnavailable, code: "agent_session_unavailable", message: "The Agent session is unavailable."})
+					writeProxyError(w, &requestFailure{status: http.StatusServiceUnavailable, code: "agent_proxy_unavailable", message: "The Phase AI proxy is unavailable."})
 					return
 				}
 				p.mitmConnect(w, req, host, port, authentication, match)
@@ -546,7 +546,7 @@ func (p *httpProxy) handleConnect(w http.ResponseWriter, req *http.Request, flow
 		return
 	}
 	if err := p.state.availability(); err != nil {
-		writeProxyError(w, &requestFailure{status: http.StatusServiceUnavailable, code: "agent_session_unavailable", message: "The Agent session is unavailable."})
+		writeProxyError(w, &requestFailure{status: http.StatusServiceUnavailable, code: "agent_proxy_unavailable", message: "The Phase AI proxy is unavailable."})
 		return
 	}
 	p.mitmConnect(w, req, host, port, authentication, nil)
@@ -603,7 +603,7 @@ func (p *httpProxy) watchPassThrough(ctx context.Context, client, upstream net.C
 }
 
 // watchUnboundTunnel closes an already-established pass-through tunnel as
-// soon as Phase can no longer validate the active session. New requests are
+// soon as the proxy stops serving. New requests are
 // rejected by the normal authentication/availability gate; this watcher makes
 // the same fail-closed guarantee apply to idle raw CONNECT streams. It also
 // closes the tunnel once its target has become bound to a Connection, so a

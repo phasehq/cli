@@ -21,6 +21,7 @@ import (
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/aiproxy"
 	"github.com/phasehq/cli/internal/airuntime"
+	"github.com/phasehq/cli/internal/remoteapi"
 	"github.com/phasehq/cli/pkg/ai"
 	"github.com/phasehq/cli/pkg/config"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
@@ -107,7 +108,7 @@ func TestRequestHookRuntimeShutdownUsesAuthenticatedLocalControl(t *testing.T) {
 	var called bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		called = true
-		if request.Method != http.MethodPost || request.URL.String() != phaseproxy.ControlURL+"/v1/revoke" {
+		if request.Method != http.MethodPost || request.URL.String() != phaseproxy.ControlURL+"/v1/stop" {
 			t.Errorf("shutdown request = %s %s", request.Method, request.URL.String())
 		}
 		expectedAuthorization := "Basic " + base64.StdEncoding.EncodeToString([]byte("phase:"+capability))
@@ -117,15 +118,11 @@ func TestRequestHookRuntimeShutdownUsesAuthenticatedLocalControl(t *testing.T) {
 		if request.Header.Get("Authorization") != "" {
 			t.Error("runtime capability was reused as origin authorization")
 		}
-		// The proxy refuses a revoke without it (a followed redirect would not carry it).
+		// The proxy refuses a stop without it (a followed redirect would not carry it).
 		if request.Header.Get(phaseproxy.ControlIntentHeader) != "1" {
 			t.Errorf("shutdown request lacks %s", phaseproxy.ControlIntentHeader)
 		}
-		_ = json.NewEncoder(w).Encode(agentapi.RevokeResponse{
-			SchemaVersion: agentapi.SchemaVersion,
-			SessionUID:    "session-one",
-			RevokedAt:     time.Now().UTC(),
-		})
+		_ = json.NewEncoder(w).Encode(remoteapi.StopResponse{SchemaVersion: agentapi.SchemaVersion, Stopping: true})
 	}))
 	defer server.Close()
 
@@ -143,19 +140,20 @@ func TestRequestHookRuntimeShutdownUsesAuthenticatedLocalControl(t *testing.T) {
 }
 
 func TestRequestHookRuntimeShutdownRejectsInvalidAcknowledgement(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"schemaVersion":1,"sessionUid":"session-one"}`))
-	}))
-	defer server.Close()
-
-	proxyURL, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxyURL.User = url.UserPassword("phase", "runtime-shutdown-capability")
-	if err := requestHookRuntimeShutdown(context.Background(), proxyURL.String()); err == nil ||
-		!strings.Contains(err.Error(), "response is invalid") {
-		t.Fatalf("invalid shutdown acknowledgement error = %v", err)
+	for _, answer := range []string{`{"schemaVersion":1}`, `{"schemaVersion":1,"stopping":false}`, `{"schemaVersion":2,"stopping":true}`, `not json`} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(answer))
+		}))
+		proxyURL, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxyURL.User = url.UserPassword("phase", "runtime-shutdown-capability")
+		err = requestHookRuntimeShutdown(context.Background(), proxyURL.String())
+		server.Close()
+		if err == nil || !strings.Contains(err.Error(), "response is invalid") {
+			t.Fatalf("invalid shutdown acknowledgement %s: error = %v", answer, err)
+		}
 	}
 }
 
@@ -255,7 +253,7 @@ func (runtime *stopDuringRecycleRuntime) ServeManaged(ctx context.Context, engin
 		Set: map[string]string{"PHASE_AI_ENABLED": "1", "PHASE_AI_RESERVED_ENV": "", "HTTP_PROXY": "http://phase:capability@127.0.0.1:9543"},
 	}})
 	if runtime.cycles == 1 {
-		return fmt.Errorf("first managed cycle: %w", airuntime.ErrSessionExpired)
+		return fmt.Errorf("first managed cycle: %w", airuntime.ErrSessionReprovisionRequired)
 	}
 	return errRecycleTestComplete
 }
@@ -302,6 +300,65 @@ func TestSetupCanStopAnEstablishedDaemonWhileItRecycles(t *testing.T) {
 	case <-exited:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the recycling daemon was not stopped")
+	}
+}
+
+// revokedAfterStartRuntime serves one cycle that starts and then ends because
+// the Console said the proxy's access is revoked.
+type revokedAfterStartRuntime struct{ cycles int }
+
+func (runtime *revokedAfterStartRuntime) ServeManaged(_ context.Context, engine airuntime.Engine) error {
+	runtime.cycles++
+	engine.(*aiproxy.Engine).OnStarted(aiproxy.Endpoints{ProcessEnvironment: phaseproxy.ProcessEnvironmentPlan{
+		Set: map[string]string{"PHASE_AI_ENABLED": "1", "PHASE_AI_RESERVED_ENV": "", "HTTP_PROXY": "http://phase:capability@127.0.0.1:9543"},
+	}})
+	return fmt.Errorf("refresh: %w", airuntime.ErrAccessRevoked)
+}
+
+// Revoked access is final for the daemon: it does not start its proxy again,
+// as it does when the Workflow's Connections change, and it retires the
+// routing it published.
+func TestRuntimeDaemonStopsForGoodWhenAccessIsRevoked(t *testing.T) {
+	withHookTestConfig(t, true)
+	directory := withHookRuntimeDirectory(t)
+	withHookFingerprints(t)
+	const generation = "generation-revoked"
+	if err := writeOwnerOnlyJSON(filepath.Join(directory, hookRuntimeLockFile), hookRuntimeLock{
+		Version: hookRuntimeStateVersion, Generation: generation, PID: os.Getpid(), CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	managed := &revokedAfterStartRuntime{}
+	originalRuntime := hookNewRuntime
+	hookNewRuntime = func() (hookManagedRuntime, error) { return managed, nil }
+	t.Cleanup(func() { hookNewRuntime = originalRuntime })
+
+	command := &cobra.Command{}
+	command.SetContext(context.Background())
+	command.Flags().String("generation", "", "")
+	if err := command.Flags().Set("generation", generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAIRuntimeDaemon(command, nil); !errors.Is(err, airuntime.ErrAccessRevoked) {
+		t.Fatalf("daemon result = %v", err)
+	}
+	if managed.cycles != 1 {
+		t.Fatalf("the daemon started its proxy %d times", managed.cycles)
+	}
+	if _, err := os.Stat(filepath.Join(directory, hookRuntimeStateFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the stopped daemon left its state: %v", err)
+	}
+	var status runtimeEnvironmentStatus
+	if err := readOwnerOnlyJSON(runtimeEnvironmentStatusPath(directory), &status); err != nil || status.ProxyLive {
+		t.Fatalf("the stopped daemon left proxy routing live: %#v err=%v", status, err)
+	}
+	log, err := os.ReadFile(filepath.Join(directory, lifecycleLogFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(log), "session_recycle") || strings.Contains(string(log), "session_retry") ||
+		!strings.Contains(string(log), `"event":"daemon_stopped","reason":"fatal"`) {
+		t.Fatalf("lifecycle log:\n%s", log)
 	}
 }
 
@@ -576,12 +633,12 @@ func TestEnsureHookRuntimeReusesAuthenticatedManagedProxy(t *testing.T) {
 			_, _ = writer.Write([]byte(`{"schemaVersion":1,"kind":"phase.ai.status","safeToPrint":true,"connections":[]}`))
 		case "/.well-known/agents":
 			payload := map[string]any{
-				"schemaVersion": 1, "sessionUid": "session",
+				"schemaVersion": 1,
 				"processEnvironment": map[string]any{
 					"set":   map[string]string{"PHASE_AI_ENABLED": "1", "PHASE_AI_RESERVED_ENV": "", "HTTP_PROXY": proxyURL},
 					"unset": []string{"PHASE_AGENT_TOKEN"},
 				},
-				"discover": map[string]any{"schemaVersion": 1, "sessionUid": "session", "connections": []any{}},
+				"discover": map[string]any{"schemaVersion": 1, "connections": []any{}},
 			}
 			_ = json.NewEncoder(writer).Encode(payload)
 		default:

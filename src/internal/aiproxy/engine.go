@@ -37,7 +37,7 @@ type Endpoints struct {
 	ProxyURL           agentapi.SensitiveString
 	PostgresAddress    string
 	ProcessEnvironment phaseproxy.ProcessEnvironmentPlan
-	// Connections is a printable summary of the session's Connections. It
+	// Connections is a printable summary of the proxy's Connections. It
 	// carries no decoy, credential, host, or proxy material.
 	Connections []EndpointConnection
 }
@@ -64,9 +64,9 @@ type Engine struct {
 	Stderr                io.Writer
 	OnStarted             func(Endpoints)
 	UpstreamTLSConfig     *tls.Config
-	// OnConnectionsChanged is called when the Connections of a running session
+	// OnConnectionsChanged is called when the Connections of a running proxy
 	// change where they go, with all of them as they now are. It lets a front end
-	// that routes by host, such as phase up's tunnel, follow the session.
+	// that routes by host, such as phase up's tunnel, follow the proxy.
 	OnConnectionsChanged func([]ConnectionHosts)
 	// Harness says the command this proxy runs is an AI tool that was started
 	// behind it, as phase ai run starts one: the tool's own model traffic then
@@ -81,18 +81,18 @@ type engineRuntime struct {
 	mu         sync.Mutex
 	capability agentapi.SensitiveString
 	decoys     *decoyHistory
-	// leak is the process's leak protection inventory. It outlives a recycled
-	// backend session and goes with the process.
+	// leak is the process's leak protection inventory. It outlives a proxy that
+	// is started again and goes with the process.
 	leak *leakGuard
 	// flows holds what capture layers said about connections that have not
 	// sent their CONNECT yet. It goes with the process as well, so a note
-	// left while a session is recycled is still found.
+	// left while the proxy is started again is still found.
 	flows *flowNotes
 }
 
-// drainingHandler prevents a new HTTP request from entering the old backend
-// session while the engine is shutting down. Waiting for the tracked handlers
-// is required before a successor OpenSession mutates the shared Agent client.
+// drainingHandler prevents a new HTTP request from entering an engine that is
+// shutting down. Waiting for the tracked handlers is required before the
+// proxy's next start fetches a config with the shared Agent client.
 type drainingHandler struct {
 	handler http.Handler
 	// refused is told of each request turned away here, which the handler
@@ -188,12 +188,13 @@ func validateExplicitListenPort(address, label string) error {
 	return nil
 }
 
-// errLeakIdentityChanged refuses a session that is not the one the process's
-// leak protection was opened for: its inventory is another tenant's or login's.
+// errLeakIdentityChanged refuses a start for a login that is not the one the
+// process's leak protection was opened for: its inventory is another tenant's
+// or login's.
 var errLeakIdentityChanged = errors.New("this Phase AI proxy was started for another Phase login; stop it and start it again")
 
-// leakGuard returns the process's leak protection, made for the first
-// session's tenant and login. A session of another is refused, never served.
+// leakGuard returns the process's leak protection, made for the first start's
+// tenant and login. A start for another is refused, never served.
 func (e *Engine) leakGuard(store *phaseproxy.InventoryStore, identity phaseproxy.InventoryIdentity) (*leakGuard, error) {
 	engineRuntimeInitMu.Lock()
 	defer engineRuntimeInitMu.Unlock()
@@ -230,8 +231,8 @@ func (e *Engine) finishLeakWrites() {
 	}
 }
 
-// servesIdentity refuses a session that is not the one the process's leak
-// protection was opened for. Before there is a guard, any session may be.
+// servesIdentity refuses a start for a login that is not the one the process's
+// leak protection was opened for. Before there is a guard, any login may be.
 func (e *Engine) servesIdentity(identity phaseproxy.InventoryIdentity) error {
 	engineRuntimeInitMu.Lock()
 	defer engineRuntimeInitMu.Unlock()
@@ -244,7 +245,10 @@ func (e *Engine) servesIdentity(identity phaseproxy.InventoryIdentity) error {
 	return nil
 }
 
-func (e *Engine) processRuntimeCapability(backend agentapi.SensitiveString) (agentapi.SensitiveString, error) {
+// processRuntimeCapability is the password a tool uses to reach this
+// process's proxy. It is made once and kept for the life of the process, so
+// it stays the same when the proxy is started again.
+func (e *Engine) processRuntimeCapability() (agentapi.SensitiveString, error) {
 	engineRuntimeInitMu.Lock()
 	if e.runtime == nil {
 		e.runtime = &engineRuntime{}
@@ -254,23 +258,14 @@ func (e *Engine) processRuntimeCapability(backend agentapi.SensitiveString) (age
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	if runtime.capability.Reveal() != "" {
-		if runtime.capability.Reveal() == backend.Reveal() {
-			return "", errors.New("backend session credential collides with the stable Phase AI runtime capability")
-		}
 		return runtime.capability, nil
 	}
-	for attempts := 0; attempts < 2; attempts++ {
-		random := make([]byte, 32)
-		if _, err := rand.Read(random); err != nil {
-			return "", fmt.Errorf("generate Phase AI runtime capability: %w", err)
-		}
-		candidate := "phase_runtime_" + base64.RawURLEncoding.EncodeToString(random)
-		if candidate != backend.Reveal() {
-			runtime.capability = agentapi.SensitiveString(candidate)
-			return runtime.capability, nil
-		}
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("generate Phase AI runtime capability: %w", err)
 	}
-	return "", errors.New("could not generate a distinct Phase AI runtime capability")
+	runtime.capability = agentapi.SensitiveString("phase_runtime_" + base64.RawURLEncoding.EncodeToString(random))
+	return runtime.capability, nil
 }
 
 func (e *Engine) Capabilities() airuntime.EngineCapabilities {
@@ -307,7 +302,7 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	if err := e.servesIdentity(session.Identity); err != nil {
 		return err
 	}
-	runtimeCapability, err := e.processRuntimeCapability(session.Config.SessionCredential)
+	runtimeCapability, err := e.processRuntimeCapability()
 	if err != nil {
 		return err
 	}
@@ -316,10 +311,10 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 		return err
 	}
 	defer state.destroy()
-	// One Engine may serve several backend sessions in a row (the hook daemon
-	// recycles sessions in place). Remember this session's
-	// Agent-visible material so clients provisioned by an earlier session keep
-	// working after a recycle.
+	// One Engine may serve several starts of the proxy in a row (the hook
+	// daemon starts it again in place). Remember this start's Agent-visible
+	// material so clients provisioned by an earlier one keep working after a
+	// recycle.
 	state.decoys = e.decoyHistory()
 	state.decoys.remember(session.Config.Connections)
 	startedWith := state.connectionHosts()
@@ -516,9 +511,10 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	// before the process can exit.
 	e.finishLeakWrites()
 	if err := events.Stop(); err != nil {
-		// The flush failure is reported, but a session lifecycle error stays
-		// visible so callers still recognise it and recycle the session.
-		if errors.Is(runErr, airuntime.ErrSessionExpired) || errors.Is(runErr, airuntime.ErrSessionReprovisionRequired) {
+		// The flush failure is reported, but a lifecycle error stays visible:
+		// callers recognise one to start the proxy again, and revoked access
+		// keeps its own message (its events cannot be sent any more).
+		if errors.Is(runErr, airuntime.ErrSessionReprovisionRequired) || errors.Is(runErr, airuntime.ErrAccessRevoked) {
 			return errors.Join(runErr, err)
 		}
 		return err

@@ -72,20 +72,15 @@ func customConnectionPayload(decoy, live string) map[string]any {
 	}
 }
 
-func customSessionPayload(credential string, generation int, connections ...map[string]any) map[string]any {
+func customConfigPayload(generation int, connections ...map[string]any) map[string]any {
 	list := make([]any, 0, len(connections))
 	for _, connection := range connections {
 		list = append(list, connection)
 	}
-	payload := map[string]any{
-		"schemaVersion": 1, "sessionUid": "session-custom",
-		"expiresAt": time.Now().Add(2 * time.Hour).UTC(), "maxExpiresAt": time.Now().Add(3 * time.Hour).UTC(),
+	return map[string]any{
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": generation, "configEnv": map[string]string{}, "connections": list,
 	}
-	if credential != "" {
-		payload["sessionCredential"] = credential
-	}
-	return payload
 }
 
 func packagedPostgresPayload() map[string]any {
@@ -143,7 +138,7 @@ func TestCustomConnectionBindingsAreValidated(t *testing.T) {
 	parse := func(mutate func(map[string]any)) error {
 		connection := customConnectionPayload(customDecoyToken, customLiveToken)
 		mutate(connection)
-		session := decodeTestSession(t, customSessionPayload("backend", 1, connection))
+		session := decodeTestSession(t, customConfigPayload(1, connection))
 		_, err := parseBindings(session.Connections)
 		return err
 	}
@@ -196,7 +191,7 @@ func TestCustomConnectionBindingsAreValidated(t *testing.T) {
 	injection := bearerAttachInjection()
 	injection["whenAbsent"] = "always"
 	connection["injections"] = []any{injection}
-	session := decodeTestSession(t, customSessionPayload("backend", 1, connection))
+	session := decodeTestSession(t, customConfigPayload(1, connection))
 	if bindings, err := parseBindings(session.Connections); err != nil || len(bindings) != 1 ||
 		bindings[0].connection.AccessPolicyFailure() != agentapi.WhenAbsentUnsupported {
 		t.Errorf("unknown whenAbsent: err=%v", err)
@@ -204,7 +199,7 @@ func TestCustomConnectionBindingsAreValidated(t *testing.T) {
 }
 
 func TestCustomConnectionAttachesSwapsAndBlocksThroughTheProxy(t *testing.T) {
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-custom", 1,
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-custom")
 	defer state.destroy()
 	upstream := &recordingUpstream{}
@@ -248,7 +243,7 @@ func TestCustomConnectionAttachesSwapsAndBlocksThroughTheProxy(t *testing.T) {
 func TestCustomConnectionWithoutAValueIsUnavailable(t *testing.T) {
 	connection := customConnectionPayload(customDecoyToken, customLiveToken)
 	delete(connection, "secretMaterial")
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-empty", 1, connection, packagedPostgresPayload()), "runtime-empty")
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1, connection, packagedPostgresPayload()), "runtime-empty")
 	defer state.destroy()
 	upstream := &recordingUpstream{}
 	proxy := &httpProxy{state: state, transport: upstream, control: &controlHandler{state: state}}
@@ -272,7 +267,7 @@ func TestCustomConnectionWithoutAValueIsUnavailable(t *testing.T) {
 }
 
 func TestPackagedHeaderConnectionStillBlocksAMissingDecoy(t *testing.T) {
-	session := headerInjectionSession(t, "backend-packaged", "packaged-decoy")
+	session := headerInjectionSession(t, "packaged-decoy")
 	state, err := newRuntimeStateWithCapability(session, "runtime-packaged")
 	if err != nil {
 		t.Fatal(err)
@@ -317,9 +312,9 @@ func TestInjectionListAcceptsPreviouslyIssuedDecoys(t *testing.T) {
 	}
 	basic := func(userpass string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(userpass)) }
 	engine := New()
-	earlier := decodeTestSession(t, customSessionPayload("backend-one", 1, connection("sk-decoy-generation-one-0123", "password-decoy-one-0123", "alice")))
+	earlier := decodeTestSession(t, customConfigPayload(1, connection("sk-decoy-generation-one-0123", "password-decoy-one-0123", "alice")))
 	engine.decoyHistory().remember(earlier.Connections)
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-two", 1,
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 		connection("sk-decoy-generation-two-0123", "password-decoy-two-0123", "alice")), "runtime-history")
 	defer state.destroy()
 	state.decoys = engine.decoyHistory()
@@ -380,7 +375,7 @@ func TestEngineAdvertisesListInjectionFeatures(t *testing.T) {
 }
 
 func TestUpstreamRejectionRefreshIsRateLimitedPerSession(t *testing.T) {
-	state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-rate", 1,
+	state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-rate")
 	defer state.destroy()
 	start := time.Now()
@@ -400,7 +395,7 @@ func TestUpstreamRejectionRefreshIsRateLimitedPerSession(t *testing.T) {
 	if state.requestRefreshAfterRejection(start.Add(2 * time.Minute)) {
 		t.Fatal("a second refresh was queued behind a pending one")
 	}
-	other := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-other", 1,
+	other := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-other")
 	defer other.destroy()
 	if !other.requestRefreshAfterRejection(start) {
@@ -411,9 +406,9 @@ func TestUpstreamRejectionRefreshIsRateLimitedPerSession(t *testing.T) {
 func TestUpstreamRejectionTriggersOneBackgroundRefresh(t *testing.T) {
 	var refreshes atomic.Int32
 	release := make(chan struct{})
-	refreshed := customSessionPayload("", 2, customConnectionPayload(customDecoyToken, "sk-live-replaced-in-the-console-01"))
+	refreshed := customConfigPayload(2, customConnectionPayload(customDecoyToken, "sk-live-replaced-in-the-console-01"))
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodGet || !strings.HasSuffix(request.URL.Path, "/sessions/session-custom/config/") {
+		if request.Method != http.MethodPost || !strings.HasSuffix(request.URL.Path, "/v1/agents/runtime/config/") {
 			http.NotFound(w, request)
 			return
 		}
@@ -437,7 +432,7 @@ func TestUpstreamRejectionTriggersOneBackgroundRefresh(t *testing.T) {
 		"secretMaterial": map[string]string{"token": "packaged-live-0123456789"},
 	}
 	refreshed["connections"] = append(refreshed["connections"].([]any), packaged)
-	state := controlRuntimeState(t, client, customSessionPayload("backend-refresh", 1,
+	state := controlRuntimeState(t, client, customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken), packaged), "runtime-refresh")
 	defer state.destroy()
 	state.decoys = newDecoyHistory()
@@ -550,7 +545,7 @@ func TestFailedExtraRefreshLeavesTheSessionAsItWas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := controlRuntimeState(t, client, customSessionPayload("backend-transient", 1,
+	state := controlRuntimeState(t, client, customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-transient")
 	defer state.destroy()
 	if stop := refreshFromMonitor(context.Background(), state, false); stop || refreshes.Load() != 1 || state.availability() != nil {
@@ -582,7 +577,7 @@ func TestControlConnectionsAreReadFromTheSessionWithoutSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := controlRuntimeState(t, client, customSessionPayload("backend-connections", 4,
+	state := controlRuntimeState(t, client, customConfigPayload(4,
 		customConnectionPayload(customDecoyToken, customLiveToken), packagedPostgresPayload()), "runtime-connections")
 	defer state.destroy()
 	proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
@@ -634,8 +629,8 @@ func TestControlConnectionsAreReadFromTheSessionWithoutSecrets(t *testing.T) {
 
 	for _, body := range []string{list.Body.String(), one.Body.String()} {
 		for _, forbidden := range []string{
-			customLiveToken, customDecoyToken, "pg-live-0123456789", "pg-decoy-0123456789", "backend-connections", "runtime-connections",
-			"session-custom", "grant-example", "grant-pg", "db.example", "db-user", "secretMaterial", "decoyMaterial", "agentEnv", "identifiers",
+			customLiveToken, customDecoyToken, "pg-live-0123456789", "pg-decoy-0123456789", "runtime-connections",
+			testRun, "workflow-test", "grant-example", "grant-pg", "db.example", "db-user", "secretMaterial", "decoyMaterial", "agentEnv", "identifiers",
 		} {
 			if strings.Contains(body, forbidden) {
 				t.Fatalf("connection read leaked %q: %s", forbidden, body)
@@ -696,7 +691,7 @@ func TestControlConnectionsRefuseADefinitionCarryingProxyOnlyMaterial(t *testing
 			definition := customDefinition()
 			definition["fields"] = []any{map[string]any{"name": "token", "kind": "secret", "source": map[string]any{"type": "sealed"}, "note": leaked}}
 			connection["connectionConfig"] = definition
-			state := controlRuntimeState(t, unreachableConsoleClient(t), customSessionPayload("backend-unsafe", 1, connection), "runtime-unsafe")
+			state := controlRuntimeState(t, unreachableConsoleClient(t), customConfigPayload(1, connection), "runtime-unsafe")
 			defer state.destroy()
 			proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
 			for _, path := range []string{"/v1/connections", "/v1/connections/connection-example"} {
@@ -710,53 +705,49 @@ func TestControlConnectionsRefuseADefinitionCarryingProxyOnlyMaterial(t *testing
 	}
 }
 
-func TestDiscoverForwardsInjectionListsAndRequiresThemToMatch(t *testing.T) {
-	discoverConnection := func() map[string]any {
-		connection := customConnectionPayload(customDecoyToken, customLiveToken)
-		delete(connection, "secretMaterial")
-		return connection
-	}
-	serve := func(t *testing.T, discover map[string]any) *httptest.ResponseRecorder {
+// Discover shows a custom Connection's injection list as the proxy holds it,
+// the list it applies, and nothing of the sealed value the config carried.
+func TestDiscoverShowsInjectionListsAsTheProxyHoldsThem(t *testing.T) {
+	serve := func(t *testing.T, config map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
-		console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-			if !strings.HasSuffix(request.URL.Path, "/sessions/session-custom/discover/") {
-				http.NotFound(w, request)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(discover)
-		}))
-		defer console.Close()
-		client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
-		if err != nil {
-			t.Fatal(err)
-		}
-		state := controlRuntimeState(t, client, customSessionPayload("backend-discover", 1,
+		client, fetches := configConsole(t, func(http.ResponseWriter) any { return config })
+		state := controlRuntimeState(t, client, customConfigPayload(1,
 			customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-discover")
-		defer state.destroy()
-		return controlGet(t, &httpProxy{state: state, control: &controlHandler{state: state}}, "runtime-discover", "/v1/discover")
+		t.Cleanup(state.destroy)
+		state.decoys = newDecoyHistory()
+		recorder := controlGet(t, &httpProxy{state: state, control: &controlHandler{state: state}}, "runtime-discover", "/v1/discover")
+		if fetches.Load() != 1 {
+			t.Fatalf("discover fetched the config %d times, want once", fetches.Load())
+		}
+		return recorder
 	}
-	matching := customSessionPayload("", 1, discoverConnection())
-	matching["connections"].([]any)[0].(map[string]any)["sealedMaterial"] = map[string]any{"version": 1, "ciphertext": "ph:v1:aa:bb", "wrappedKey": "ph:v1:cc:dd"}
-	matching["agentKey"] = map[string]any{"wrappedKeyShare": "feedfacefeedface"}
-	relayed := serve(t, matching)
-	if relayed.Code != http.StatusOK || !strings.Contains(relayed.Body.String(), `"injections":[{"action":"set_header"`) ||
-		!strings.Contains(relayed.Body.String(), `"whenAbsent":"attach"`) || strings.Contains(relayed.Body.String(), `"injection":{`) {
-		t.Fatalf("status=%d body=%s", relayed.Code, relayed.Body.String())
+	// The config a refresh brings carries the value sealed, and the Agent key
+	// share: neither is the Agent's to read.
+	sealed := customConnectionPayload(customDecoyToken, customLiveToken)
+	sealed["sealedMaterial"] = map[string]any{"version": 1, "ciphertext": "ph:v1:aa:bb", "wrappedKey": "ph:v1:cc:dd"}
+	config := customConfigPayload(1, sealed)
+	config["agentKey"] = map[string]any{"wrappedKeyShare": "feedfacefeedface"}
+	shown := serve(t, config)
+	if shown.Code != http.StatusOK || !strings.Contains(shown.Body.String(), `"injections":[{"action":"set_header"`) ||
+		!strings.Contains(shown.Body.String(), `"whenAbsent":"attach"`) || strings.Contains(shown.Body.String(), `"injection":{`) {
+		t.Fatalf("status=%d body=%s", shown.Code, shown.Body.String())
 	}
 	for _, forbidden := range []string{"sealedMaterial", "wrappedKey", "agentKey", "feedfacefeedface", "ph:v1:", customLiveToken, "secretMaterial"} {
-		if strings.Contains(relayed.Body.String(), forbidden) {
-			t.Fatalf("discover relayed %q: %s", forbidden, relayed.Body.String())
+		if strings.Contains(shown.Body.String(), forbidden) {
+			t.Fatalf("discover shows %q: %s", forbidden, shown.Body.String())
 		}
 	}
 
-	changed := discoverConnection()
+	// A member changes the list in the Console: the refresh applies it in
+	// place, and discover shows the list the proxy now applies.
+	changed := customConnectionPayload(customDecoyToken, customLiveToken)
 	changed["injections"] = []any{map[string]any{
 		"action": "set_header", "name": "Authorization", "valueFormat": "Bearer {value}",
 		"valueFrom": map[string]any{"source": "credential", "field": "token"}, "whenAbsent": "block",
 	}}
-	if drifted := serve(t, customSessionPayload("", 1, changed)); drifted.Code != http.StatusBadGateway ||
-		!strings.Contains(drifted.Body.String(), "unsafe_agent_discover_response") {
-		t.Fatalf("a discover response with different injections was relayed: %d %s", drifted.Code, drifted.Body.String())
+	if reshaped := serve(t, customConfigPayload(2, changed)); reshaped.Code != http.StatusOK ||
+		!strings.Contains(reshaped.Body.String(), `"whenAbsent":"block"`) || !strings.Contains(reshaped.Body.String(), `"configGeneration":2`) {
+		t.Fatalf("discover does not show the list the proxy now applies: %d %s", reshaped.Code, reshaped.Body.String())
 	}
 }
 
@@ -797,7 +788,7 @@ func newRequestConsole(t *testing.T) *requestConsole {
 			}
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(response)
-		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/config/") && console.config != nil:
+		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/runtime/config/") && console.config != nil:
 			console.configs.Add(1)
 			_ = json.NewEncoder(w).Encode(console.config())
 		default:
@@ -814,7 +805,7 @@ func (c *requestConsole) state(t *testing.T, capability string) (*runtimeState, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := controlRuntimeState(t, client, customSessionPayload("backend-requests", 1,
+	state := controlRuntimeState(t, client, customConfigPayload(1,
 		customConnectionPayload(customDecoyToken, customLiveToken)), capability)
 	t.Cleanup(state.destroy)
 	return state, &httpProxy{state: state, control: &controlHandler{state: state}}
@@ -1005,7 +996,7 @@ func TestApprovedConnectionChangeIsAppliedInPlaceWhenTheEnvironmentHolds(t *test
 		return func() map[string]any {
 			connection := customConnectionPayload(customDecoyToken, customLiveToken)
 			mutate(connection)
-			return customSessionPayload("", 2, connection)
+			return customConfigPayload(2, connection)
 		}
 	}
 	const update = `{"type":"agent_connection.update","version":1,"connectionId":"connection-example","definition":{"specVersion":1}}`
@@ -1105,7 +1096,7 @@ func TestApprovedConnectionChangeIsAppliedInPlaceWhenTheEnvironmentHolds(t *test
 		},
 		{
 			name: "removal", kind: "connection_removal", action: remove, wantAction: "retry",
-			config: func() map[string]any { return customSessionPayload("", 2) },
+			config: func() map[string]any { return customConfigPayload(2) },
 			check: func(t *testing.T, state *runtimeState, proxy *httpProxy) {
 				if len(state.statusConnections(time.Now())) != 0 {
 					t.Fatal("the removed Connection is still listed")
@@ -1119,7 +1110,7 @@ func TestApprovedConnectionChangeIsAppliedInPlaceWhenTheEnvironmentHolds(t *test
 			// A periodic refresh already dropped the binding before the
 			// approval is read: the outcome is the same.
 			name: "removal the session has already seen", kind: "connection_removal", action: remove, refreshFirst: true, wantAction: "retry",
-			config: func() map[string]any { return customSessionPayload("", 2) },
+			config: func() map[string]any { return customConfigPayload(2) },
 			check: func(t *testing.T, state *runtimeState, _ *httpProxy) {
 				if len(state.statusConnections(time.Now())) != 0 {
 					t.Fatal("the removed Connection is still listed")
@@ -1129,7 +1120,7 @@ func TestApprovedConnectionChangeIsAppliedInPlaceWhenTheEnvironmentHolds(t *test
 		{
 			name: "new decoy", kind: "connection_update", action: update, wantAction: "restart_required", wantFatal: true,
 			config: func() map[string]any {
-				return customSessionPayload("", 2, customConnectionPayload("sk-phx-decoy-another-0123456789abc", customLiveToken))
+				return customConfigPayload(2, customConnectionPayload("sk-phx-decoy-another-0123456789abc", customLiveToken))
 			},
 		},
 		{
@@ -1146,7 +1137,7 @@ func TestApprovedConnectionChangeIsAppliedInPlaceWhenTheEnvironmentHolds(t *test
 		{
 			name: "another Connection granted", kind: "connection_update", action: update, wantAction: "restart_required", wantFatal: true,
 			config: func() map[string]any {
-				return customSessionPayload("", 2, customConnectionPayload(customDecoyToken, customLiveToken), packagedPostgresPayload())
+				return customConfigPayload(2, customConnectionPayload(customDecoyToken, customLiveToken), packagedPostgresPayload())
 			},
 		},
 	}
@@ -1200,7 +1191,7 @@ func TestApprovedSecretUpdateNamingOnlyTheConnectionHotSwapsTheValue(t *testing.
 	console.config = func() map[string]any {
 		connection := customConnectionPayload(customDecoyToken, "sk-live-entered-by-a-member-0123")
 		connection["credentialRevision"], connection["materialGeneration"] = "4", "2.4"
-		return customSessionPayload("", 2, connection)
+		return customConfigPayload(2, connection)
 	}
 	state, proxy := console.state(t, "runtime-secret-update")
 	state.decoys = newDecoyHistory()
@@ -1300,17 +1291,17 @@ func TestSealedConnectionIsOpenedInMemoryAndNeverPrinted(t *testing.T) {
 	repointed["agentEnv"], repointed["environmentBindings"] = map[string]string{}, []any{}
 	repointed["sealedMaterial"] = agent.seal(t, map[string]string{"token": repointedLive}, map[string]any{"match": "exact", "value": "api.other.test", "port": 443})
 
-	payload := customSessionPayload("backend-sealed-capability", 1, opened, repointed)
+	payload := customConfigPayload(1, opened, repointed)
 	payload["agentKey"] = map[string]any{"wrappedKeyShare": agent.wrappedKeyShare}
 	var events bytes.Buffer
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		switch {
-		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/sessions/"):
+		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/runtime/config/"):
 			_ = json.NewEncoder(w).Encode(payload)
-		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/events/"):
+		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/runtime/events/"):
 			body, _ := io.ReadAll(request.Body)
 			events.Write(body)
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-custom", "accepted": 1})
+			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "accepted": 1})
 		default:
 			http.NotFound(w, request)
 		}
@@ -1320,7 +1311,7 @@ func TestSealedConnectionIsOpenedInMemoryAndNeverPrinted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := client.OpenSession(context.Background(), agentapi.OpenSessionRequest{IdempotencyKey: "proxy-start-sealed"})
+	session, err := client.FetchConfig(context.Background(), testEnvelope())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1328,7 +1319,7 @@ func TestSealedConnectionIsOpenedInMemoryAndNeverPrinted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Config: session, Client: client, CA: ca}, "runtime-sealed")
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, "runtime-sealed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1396,7 +1387,6 @@ func TestSealedConnectionIsOpenedInMemoryAndNeverPrinted(t *testing.T) {
 		"token share": agent.shareA, "wrap key": agent.wrapKey, "wrapped key share": agent.wrappedKeyShare,
 		"value ciphertext":       opened["sealedMaterial"].(map[string]any)["ciphertext"].(string),
 		"wrapped Connection key": opened["sealedMaterial"].(map[string]any)["wrappedKey"].(string),
-		"backend credential":     "backend-sealed-capability",
 	} {
 		if strings.Contains(printed, sensitive) {
 			t.Fatalf("%s reached status, connection, event or formatted output", name)

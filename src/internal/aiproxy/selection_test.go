@@ -53,7 +53,7 @@ func selectionState(t *testing.T, connections ...agentapi.Connection) *runtimeSt
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &runtimeState{bindings: bindings, sessionUID: "session-test", runtimeCapability: "runtime-test", backendCredential: "backend-test", healthy: true, expiresAt: time.Now().Add(time.Hour), generation: 1, changed: make(chan struct{}), fatal: make(chan error, 1), configEnv: map[string]string{}}
+	return &runtimeState{bindings: bindings, envelope: testEnvelope(), runtimeCapability: "runtime-test", healthy: true, generation: 1, changed: make(chan struct{}), fatal: make(chan error, 1), configEnv: map[string]string{}}
 }
 
 func TestConcurrentSelectedAWSConnectionsNeverShareRouting(t *testing.T) {
@@ -226,7 +226,7 @@ func TestSelectedEnvironmentContainsOneIdentityAndRejectsProxyOnlyMaterial(t *te
 	if err := os.WriteFile(path, pem, 0600); err != nil {
 		t.Fatal(err)
 	}
-	session := &airuntime.ProxySession{Config: &agentapi.OpenSessionResponse{SessionConfig: agentapi.SessionConfig{Connections: []agentapi.Connection{c1, c2}, ConfigEnv: map[string]string{}}}, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: path, Bundle: path}}
+	session := &airuntime.ProxySession{Envelope: testEnvelope(), Config: &agentapi.RuntimeConfig{Run: testRun, Connections: []agentapi.Connection{c1, c2}, ConfigEnv: map[string]string{}}, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: path, Bundle: path}}
 	defaultPlan, err := session.ProviderProcessEnvironment()
 	if err != nil {
 		t.Fatal(err)

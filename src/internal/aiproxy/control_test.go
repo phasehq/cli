@@ -28,8 +28,7 @@ func TestControlStatusIsAuthenticatedSafePrintableAndNoStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := decodeTestSession(t, map[string]any{
-		"schemaVersion": 1, "sessionUid": "sensitive-session", "sessionCredential": "sensitive-backend-capability",
-		"expiresAt": time.Now().Add(2 * time.Hour).UTC(), "maxExpiresAt": time.Now().Add(3 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{"SENSITIVE_CONFIG": "do-not-print"},
 		"connections": []any{map[string]any{
 			"grantId": "sensitive-grant", "connectionId": "connection-pg", "connectionName": "console-dev-pg",
@@ -46,7 +45,7 @@ func TestControlStatusIsAuthenticatedSafePrintableAndNoStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Config: session, Client: client, CA: ca}, "runtime-status-capability")
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, "runtime-status-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,9 +83,9 @@ func TestControlStatusIsAuthenticatedSafePrintableAndNoStore(t *testing.T) {
 		t.Fatalf("status links=%+v", response.Links)
 	}
 	for _, forbidden := range []string{
-		"sensitive-session", "sensitive-backend-capability", "sensitive-grant", "sensitive.db.internal",
+		testRun, "workflow-test", "sensitive-grant", "sensitive.db.internal",
 		"sensitive-user", "sensitive-decoy", "sensitive-live-password", "sensitive-approval", "sensitive-request", "SENSITIVE_CONFIG", "do-not-print",
-		"hosts", "identifiers", "agentEnv", "decoyMaterial", "grantId", "sessionUid", "caCertificate",
+		"hosts", "identifiers", "agentEnv", "decoyMaterial", "grantId", "workflowId", "caCertificate", "session",
 	} {
 		if strings.Contains(recorder.Body.String(), forbidden) {
 			t.Fatalf("safe status leaked %q: %s", forbidden, recorder.Body.String())
@@ -97,20 +96,37 @@ func TestControlStatusIsAuthenticatedSafePrintableAndNoStore(t *testing.T) {
 	}
 }
 
+// envelopeOf decodes the envelope of a runtime call a fake Console received,
+// and fails the test when the call is not the POST the contract names.
+func envelopeOf(t *testing.T, request *http.Request, into any) {
+	t.Helper()
+	if request.Method != http.MethodPost || request.URL.RawQuery != "" {
+		t.Errorf("runtime call = %s %s?%s", request.Method, request.URL.Path, request.URL.RawQuery)
+	}
+	for name := range request.Header {
+		if strings.Contains(strings.ToLower(name), "session") {
+			t.Errorf("runtime call sent the header %s", name)
+		}
+	}
+	if err := json.NewDecoder(request.Body).Decode(into); err != nil {
+		t.Errorf("runtime call body: %v", err)
+	}
+}
+
 func TestControlCapabilitiesAreRegistryDerivedAndCredentialFree(t *testing.T) {
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if !strings.HasSuffix(request.URL.Path, "/sessions/session-123/capabilities/") {
+		if !strings.HasSuffix(request.URL.Path, "/v1/agents/runtime/capabilities/") {
 			http.NotFound(w, request)
 			return
 		}
-		if got := request.Header.Get(agentapi.SessionCredentialHeader); got != "backend-capability" {
-			t.Errorf("session credential = %q", got)
+		var envelope agentapi.RuntimeEnvelope
+		if envelopeOf(t, request, &envelope); envelope.Run != testRun || envelope.WorkflowID != "workflow-test" || envelope.SchemaVersion != 1 {
+			t.Errorf("capabilities envelope = %+v", envelope)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"schemaVersion":        1,
 			"matcherSchemaVersion": 1,
 			"kind":                 "phase.ai.capabilities",
-			"sessionUid":           "session-123",
 			"services": []any{map[string]any{
 				"serviceType": "postgres", "displayName": "PostgreSQL",
 				"credentialProviders": []string{"postgres"},
@@ -124,7 +140,7 @@ func TestControlCapabilitiesAreRegistryDerivedAndCredentialFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := controlRuntimeState(t, client, controlAccessSessionPayload("backend-capability", 1), "runtime-capability")
+	state := controlRuntimeState(t, client, controlAccessConfigPayload(1), "runtime-capability")
 	defer state.destroy()
 	proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
 
@@ -133,25 +149,30 @@ func TestControlCapabilitiesAreRegistryDerivedAndCredentialFree(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	proxy.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"serviceType":"postgres"`) ||
-		strings.Contains(recorder.Body.String(), "pg-live") || strings.Contains(recorder.Body.String(), "backend-capability") {
+		strings.Contains(recorder.Body.String(), "pg-live") || strings.Contains(recorder.Body.String(), "runtime-capability") ||
+		strings.Contains(recorder.Body.String(), "session") {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 }
 
 func TestControlContextAcceptsOnlyOneServiceType(t *testing.T) {
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if !strings.HasSuffix(request.URL.Path, "/sessions/session-123/context/") || request.URL.Query().Get("serviceType") != "postgres" {
+		var body struct {
+			agentapi.RuntimeEnvelope
+			ServiceType string `json:"serviceType"`
+		}
+		if envelopeOf(t, request, &body); !strings.HasSuffix(request.URL.Path, "/v1/agents/runtime/context/") || body.ServiceType != "postgres" || body.Run != testRun {
 			http.NotFound(w, request)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "session-123", "serviceType": "postgres", "markdown": "PostgreSQL context"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "serviceType": "postgres", "markdown": "PostgreSQL context"})
 	}))
 	defer console.Close()
 	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := controlRuntimeState(t, client, controlAccessSessionPayload("backend-context", 1), "runtime-context")
+	state := controlRuntimeState(t, client, controlAccessConfigPayload(1), "runtime-context")
 	defer state.destroy()
 	proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
 
@@ -160,7 +181,7 @@ func TestControlContextAcceptsOnlyOneServiceType(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	proxy.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "PostgreSQL context") ||
-		!strings.Contains(recorder.Body.String(), `"serviceType":"postgres"`) {
+		!strings.Contains(recorder.Body.String(), `"serviceType":"postgres"`) || strings.Contains(recorder.Body.String(), "session") {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 
@@ -181,44 +202,87 @@ func TestControlContextAcceptsOnlyOneServiceType(t *testing.T) {
 	}
 }
 
-func TestLocalDiscoverRejectsLiveMaterialBeforeForwarding(t *testing.T) {
-	const live = "pg-live"
-	tests := map[string]map[string]any{
-		"config env": {
-			"schemaVersion": 1, "sessionUid": "session-123", "configGeneration": 1,
-			"configEnv": map[string]string{"UNSAFE": "prefix-" + live}, "connections": []any{},
-		},
-		"agent env": {
-			"schemaVersion": 1, "sessionUid": "session-123", "configGeneration": 1,
-			"configEnv": map[string]string{}, "connections": []any{map[string]any{
-				"grantId": "grant-pg", "agentEnv": map[string]string{"UNSAFE": "prefix-" + live},
-			}},
-		},
+// Discover has no Console call of its own. The proxy fetches its config again
+// and answers from what it then holds: every Connection as the Agent may see
+// it, and none of the values the proxy keeps to itself.
+func TestLocalDiscoverIsAnsweredFromTheHeldConfigAfterARefresh(t *testing.T) {
+	refreshed := controlAccessConfigPayload(1)
+	refreshed["expiredConnections"] = []any{map[string]any{"connectionId": "connection-old", "connectionName": "Old API", "serviceType": "http", "expiredAt": "2026-11-13T10:00:00Z"}}
+	refreshed["agentKey"] = map[string]any{"wrappedKeyShare": "feedface"}
+	client, fetches := configConsole(t, func(http.ResponseWriter) any { return refreshed })
+	state := controlRuntimeState(t, client, controlAccessConfigPayload(1), "discover-runtime")
+	defer state.destroy()
+	state.decoys = newDecoyHistory()
+	proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
+
+	recorder := controlGet(t, proxy, "discover-runtime", "/v1/discover")
+	if recorder.Code != http.StatusOK || fetches.Load() != 1 {
+		t.Fatalf("status=%d config fetches=%d body=%s", recorder.Code, fetches.Load(), recorder.Body.String())
 	}
-	for name, discover := range tests {
+	var discover map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &discover); err != nil {
+		t.Fatal(err)
+	}
+	connection := discover["connections"].([]any)[0].(map[string]any)
+	if discover["schemaVersion"] != float64(1) || discover["configGeneration"] != float64(1) || connection["connectionId"] != "connection-pg" ||
+		connection["decoyMaterial"].(map[string]any)["password"] != "pg-decoy" || connection["identifiers"].(map[string]any)["username"] != "db-user" ||
+		connection["authorization"].(map[string]any)["state"] != "allowed" || len(discover["expiredConnections"].([]any)) != 1 {
+		t.Fatalf("discover = %s", recorder.Body.String())
+	}
+	for _, withheld := range []string{
+		"pg-live", "secretMaterial", "sealedMaterial", "agentKey", "wrappedKeyShare", "feedface", "secretGuard", "credentialEnvironment",
+		"discover-runtime", testRun, "workflow-test", "session", "expiresAt\"",
+	} {
+		if strings.Contains(recorder.Body.String(), withheld) {
+			t.Fatalf("discover shows %q: %s", withheld, recorder.Body.String())
+		}
+	}
+}
+
+// A refresh the proxy cannot use is not answered from the config it held
+// before. One that would show a live value ends the proxy; one that fails for
+// a moment only refuses this read.
+func TestLocalDiscoverRefusesWhenItsRefreshFails(t *testing.T) {
+	const live = "pg-live"
+	leaking := controlAccessConfigPayload(2)
+	leaking["configEnv"] = map[string]string{"UNSAFE": "prefix-" + live}
+	for name, test := range map[string]struct {
+		answer func(w http.ResponseWriter) any
+		status int
+		final  error
+	}{
+		"a config that shows a live value": {answer: func(http.ResponseWriter) any { return leaking }, status: http.StatusBadGateway, final: agentapi.ErrUnsafeAgentVisibleEnvironment},
+		"the Console is unavailable": {answer: func(w http.ResponseWriter) any {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return map[string]any{"error": map[string]any{"code": "unavailable", "message": "unavailable", "retryable": true}}
+		}, status: http.StatusServiceUnavailable},
+		"access is revoked": {answer: func(w http.ResponseWriter) any {
+			w.WriteHeader(http.StatusUnauthorized)
+			return map[string]any{"error": map[string]any{"code": "agent_access_revoked", "message": "The Agent is disabled.", "retryable": false}}
+		}, status: http.StatusUnauthorized, final: airuntime.ErrAccessRevoked},
+	} {
 		t.Run(name, func(t *testing.T) {
-			console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-				if !strings.HasSuffix(request.URL.Path, "/sessions/session-123/discover/") {
-					http.NotFound(w, request)
-					return
-				}
-				_ = json.NewEncoder(w).Encode(discover)
-			}))
-			defer console.Close()
-			client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
-			if err != nil {
-				t.Fatal(err)
-			}
-			state := controlRuntimeState(t, client, controlAccessSessionPayload("backend-discover", 1), "discover-runtime")
+			client, _ := configConsole(t, test.answer)
+			state := controlRuntimeState(t, client, controlAccessConfigPayload(1), "discover-runtime")
 			defer state.destroy()
+			state.decoys = newDecoyHistory()
 			proxy := &httpProxy{state: state, control: &controlHandler{state: state}}
-			request := httptest.NewRequest(http.MethodGet, phaseproxy.ControlURL+"/v1/discover", nil)
-			setProxyCapability(request, "discover-runtime")
-			recorder := httptest.NewRecorder()
-			proxy.ServeHTTP(recorder, request)
-			if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "unsafe_agent_discover_response") ||
-				strings.Contains(recorder.Body.String(), live) {
-				t.Fatalf("unsafe discover relay status=%d body=%s", recorder.Code, recorder.Body.String())
+			recorder := controlGet(t, proxy, "discover-runtime", "/v1/discover")
+			if recorder.Code != test.status || strings.Contains(recorder.Body.String(), live) || strings.Contains(recorder.Body.String(), "connection-pg") {
+				t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+			}
+			select {
+			case fatal := <-state.fatal:
+				if test.final == nil || !errors.Is(fatal, test.final) {
+					t.Fatalf("the proxy ended with %v", fatal)
+				}
+			default:
+				if test.final != nil {
+					t.Fatal("the proxy kept running")
+				}
+				if err := state.availability(); err != nil {
+					t.Fatalf("a read's failed refresh decided the proxy's health: %v", err)
+				}
 			}
 		})
 	}
@@ -238,8 +302,7 @@ func TestAWSCredentialRevisionHotSwapsLiveAccessKeyIDWithStableAgentPlan(t *test
 	}
 	payload := func(generation int, revision, materialGeneration, liveAccessKeyID, fakeID string) map[string]any {
 		return map[string]any{
-			"schemaVersion": 1, "sessionUid": "aws-rotation", "sessionCredential": "backend-only",
-			"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+			"schemaVersion": 1, "run": testRun,
 			"configGeneration": generation, "configEnv": map[string]string{"AWS_REGION": "us-east-1"},
 			"connections": []any{map[string]any{
 				"grantId": "grant-aws", "connectionId": "connection-aws", "connectionName": "Production AWS", "credentialId": "credential-aws",
@@ -262,7 +325,7 @@ func TestAWSCredentialRevisionHotSwapsLiveAccessKeyIDWithStableAgentPlan(t *test
 	}
 
 	rotated := decodeTestSession(t, payload(2, "credential-v2", "material-v2", newAccessKeyID, fakeAccessKeyID))
-	if err := state.replaceConfig(&rotated.SessionConfig); err != nil {
+	if err := state.replaceConfig(rotated); err != nil {
 		t.Fatalf("live-only AWS rotation required a process restart: %v", err)
 	}
 	if _, retained := oldBinding.connection.SecretMaterial.Get("access_key_id"); retained {
@@ -293,17 +356,15 @@ func TestAWSCredentialRevisionHotSwapsLiveAccessKeyIDWithStableAgentPlan(t *test
 	}
 
 	changedAgentPlan := decodeTestSession(t, payload(3, "credential-v3", "material-v3", newAccessKeyID, "AKIAPHASEDECOY999999"))
-	if err := state.replaceConfig(&changedAgentPlan.SessionConfig); !errors.Is(err, airuntime.ErrSessionReprovisionRequired) {
+	if err := state.replaceConfig(changedAgentPlan); !errors.Is(err, airuntime.ErrSessionReprovisionRequired) {
 		t.Fatalf("changed Agent-visible AWS ID did not require restart: %v", err)
 	}
 }
 
 func TestControlRequestWaitReturnsPollURLAndRefreshesCredentialUpdate(t *testing.T) {
-	const backendCredential = "backend-wait-capability"
 	var approvalURL string
-	initialPayload := controlAccessSessionPayload(backendCredential, 1)
-	refreshedPayload := controlAccessSessionPayload("", 2)
-	delete(refreshedPayload, "sessionCredential")
+	initialPayload := controlAccessConfigPayload(1)
+	refreshedPayload := controlAccessConfigPayload(2)
 	var createCalls, pollCalls, refreshCalls atomic.Int32
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
@@ -311,6 +372,10 @@ func TestControlRequestWaitReturnsPollURLAndRefreshesCredentialUpdate(t *testing
 			createCalls.Add(1)
 			var body map[string]any
 			_ = json.NewDecoder(req.Body).Decode(&body)
+			// The proxy names its own Workflow on every request it sends.
+			if body["workflowId"] != "workflow-test" {
+				t.Errorf("create request workflowId = %v", body["workflowId"])
+			}
 			if body["kind"] == "setup" {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"schemaVersion": 1, "id": "request-credential", "status": "approved", "kind": "setup",
@@ -322,12 +387,15 @@ func TestControlRequestWaitReturnsPollURLAndRefreshesCredentialUpdate(t *testing
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"id":"request-1","approvalUrl":"`+approvalURL+`","status":"pending","kind":"credential_update","credentialId":"credential-pg","credentialProvider":"postgres","credentialName":"Postgres production","connectionId":"connection-pg","grantId":"grant-pg"}`)
 		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/requests/request-1/"):
+			if req.URL.RawQuery != "" {
+				t.Errorf("poll query = %q", req.URL.RawQuery)
+			}
 			pollCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "request-1", "status": "approved", "kind": "credential_update", "credentialId": "credential-pg", "credentialProvider": "postgres", "credentialName": "Postgres production", "connectionId": "connection-pg", "grantId": "grant-pg",
 				"approvalUrl": approvalURL,
 			})
-		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/config/"):
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/runtime/config/"):
 			refreshCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(refreshedPayload)
 		default:
@@ -435,7 +503,7 @@ func TestApprovedCredentialReplayOnFreshRuntimeReturnsRetryWithoutReprovision(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := controlRuntimeState(t, client, controlAccessSessionPayload("backend-capability", 1), "runtime-capability")
+	state := controlRuntimeState(t, client, controlAccessConfigPayload(1), "runtime-capability")
 	defer state.destroy()
 	handler := &controlHandler{state: state}
 	request := httptest.NewRequest(http.MethodGet, phaseproxy.ControlURL+"/v1/requests/request-credential", nil)
@@ -505,8 +573,7 @@ func TestPendingRequestRequiresApprovalURL(t *testing.T) {
 }
 
 func TestControlPollRejectsChangedApprovalURL(t *testing.T) {
-	const backendCredential = "backend-invalid-approval-url"
-	payload := controlAccessSessionPayload(backendCredential, 1)
+	payload := controlAccessConfigPayload(1)
 	var approvalURL string
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
@@ -555,15 +622,14 @@ func TestControlPollRejectsChangedApprovalURL(t *testing.T) {
 }
 
 func TestApprovedCredentialUpdateRefreshFailureFailsClosed(t *testing.T) {
-	const backendCredential = "backend-failed-refresh-capability"
-	payload := controlAccessSessionPayload(backendCredential, 1)
+	payload := controlAccessConfigPayload(1)
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/requests/request-1/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "request-1", "status": "approved", "kind": "credential_update", "credentialId": "credential-pg", "credentialProvider": "postgres", "credentialName": "Postgres production", "connectionId": "connection-pg", "grantId": "grant-pg",
 			})
-		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/config/"):
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/runtime/config/"):
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, `{"error":{"code":"agent_config_unavailable","message":"unavailable","retryable":true,"details":{}}}`)
 		default:
@@ -600,7 +666,7 @@ func TestApprovedCredentialUpdateRefreshRejectsSubstitutedTarget(t *testing.T) {
 		{
 			name: "credential maps to a different identity",
 			config: func() map[string]any {
-				payload := controlAccessSessionPayload("", 2)
+				payload := controlAccessConfigPayload(2)
 				connections := payload["connections"].([]any)
 				connections[0].(map[string]any)["credentialId"] = "credential-substituted"
 				return payload
@@ -609,7 +675,7 @@ func TestApprovedCredentialUpdateRefreshRejectsSubstitutedTarget(t *testing.T) {
 		{
 			name: "grant maps to a different connection",
 			config: func() map[string]any {
-				payload := controlAccessSessionPayload("", 2)
+				payload := controlAccessConfigPayload(2)
 				connections := payload["connections"].([]any)
 				connections[0].(map[string]any)["connectionId"] = "connection-substituted"
 				return payload
@@ -619,15 +685,13 @@ func TestApprovedCredentialUpdateRefreshRejectsSubstitutedTarget(t *testing.T) {
 			name:              "approved response omits target mapping",
 			malformedResponse: true,
 			config: func() map[string]any {
-				return controlAccessSessionPayload("", 2)
+				return controlAccessConfigPayload(2)
 			},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			const backendCredential = "backend-target-check-capability"
-			initial := controlAccessSessionPayload(backendCredential, 1)
+			initial := controlAccessConfigPayload(1)
 			refreshed := test.config()
-			delete(refreshed, "sessionCredential")
 			var refreshCalls atomic.Int32
 			console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch {
@@ -639,7 +703,7 @@ func TestApprovedCredentialUpdateRefreshRejectsSubstitutedTarget(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"id": "request-1", "status": "approved", "kind": "credential_update", "credentialId": "credential-pg", "credentialProvider": "postgres", "credentialName": "Postgres production", "connectionId": connectionID, "grantId": grantID,
 					})
-				case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/config/"):
+				case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/runtime/config/"):
 					refreshCalls.Add(1)
 					_ = json.NewEncoder(w).Encode(refreshed)
 				default:
@@ -686,8 +750,7 @@ func TestControlPollWaitDeadlineAndCallerCancellation(t *testing.T) {
 		{name: "caller cancellation aborts", cancel: true, wantStatus: http.StatusBadGateway},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			const backendCredential = "backend-poll-wait-capability"
-			payload := controlAccessSessionPayload(backendCredential, 1)
+			payload := controlAccessConfigPayload(1)
 			blocked := make(chan struct{}, 1)
 			backendCanceled := make(chan struct{}, 1)
 			console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -743,14 +806,12 @@ func TestControlPollWaitDeadlineAndCallerCancellation(t *testing.T) {
 	}
 }
 
-func TestControlRefreshCompatibilityAcceptsZeroBodyAndEmptyObject(t *testing.T) {
-	const backendCredential = "backend-refresh-capability"
-	payload := controlAccessSessionPayload(backendCredential, 1)
-	responsePayload := controlAccessSessionPayload("", 1)
-	delete(responsePayload, "sessionCredential")
+func TestControlRefreshAcceptsZeroBodyAndEmptyObject(t *testing.T) {
+	payload := controlAccessConfigPayload(1)
+	responsePayload := controlAccessConfigPayload(1)
 	var refreshCalls atomic.Int32
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/config/") {
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/runtime/config/") {
 			refreshCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(responsePayload)
 			return
@@ -775,8 +836,9 @@ func TestControlRefreshCompatibilityAcceptsZeroBodyAndEmptyObject(t *testing.T) 
 		setProxyCapability(request, "runtime-refresh-capability")
 		recorder := httptest.NewRecorder()
 		proxy.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("compatible refresh body=%q status=%d response=%s", body, recorder.Code, recorder.Body.String())
+		// The reply names the config generation and nothing of a session.
+		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != `{"schemaVersion":1,"configGeneration":1,"refreshed":true}` {
+			t.Fatalf("refresh body=%q status=%d response=%s", body, recorder.Code, recorder.Body.String())
 		}
 	}
 	for _, body := range []string{"null", "[]", `{"unexpected":true}`, "{} {}"} {
@@ -796,7 +858,7 @@ func TestControlRefreshCompatibilityAcceptsZeroBodyAndEmptyObject(t *testing.T) 
 func TestRuntimeConfigRefreshesAreSerialized(t *testing.T) {
 	var calls, active, maximum atomic.Int32
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/config/") {
+		if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/runtime/config/") {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -811,8 +873,7 @@ func TestRuntimeConfigRefreshesAreSerialized(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"schemaVersion": 1, "sessionUid": "session-123", "expiresAt": time.Now().Add(time.Hour).UTC(),
-			"maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(), "configGeneration": 1,
+			"schemaVersion": 1, "run": testRun, "configGeneration": 1,
 			"configEnv": map[string]string{}, "connections": []any{},
 		})
 	}))
@@ -821,7 +882,7 @@ func TestRuntimeConfigRefreshesAreSerialized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "backend-serialized-capability"), "runtime-serialized-capability")
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client), "runtime-serialized-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -849,13 +910,12 @@ func TestRuntimeConfigRefreshesAreSerialized(t *testing.T) {
 	}
 }
 
-func controlAccessSessionPayload(credential string, generation int) map[string]any {
+func controlAccessConfigPayload(generation int) map[string]any {
 	authorization := map[string]any{
 		"version": 1, "mode": "connection", "accessMode": "allow", "state": "allowed",
 	}
 	return map[string]any{
-		"schemaVersion": 1, "sessionUid": "session-123", "sessionCredential": credential,
-		"expiresAt": time.Now().Add(2 * time.Hour).UTC(), "maxExpiresAt": time.Now().Add(3 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": generation, "configEnv": map[string]string{},
 		"connections": []any{withProviderRules(map[string]any{
 			"grantId": "grant-pg", "connectionId": "connection-pg", "connectionName": "console-dev-pg", "credentialId": "credential-pg",
@@ -876,7 +936,7 @@ func controlRuntimeState(t *testing.T, client *agentapi.Client, payload map[stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Config: session, Client: client, CA: ca}, agentapi.SensitiveString(capability))
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, agentapi.SensitiveString(capability))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/pkg/config"
@@ -28,36 +27,39 @@ func (engine sessionCapturingEngine) Serve(_ context.Context, session *ProxySess
 	return nil
 }
 
-// identityConsole is a Console that opens sessions, and says in each whose it
-// is: the two members a session payload carries. It counts what else it is asked.
+// identityConsole is a Console that sends configs, and says in each whose it
+// is: the two members a config payload carries. It counts what else it is asked.
 type identityConsole struct {
 	server *httptest.Server
-	// identity is the session payload's members for a token of each kind, as
-	// JSON after a comma, or "" for a Console that predates them.
+	// identity is the config payload's members for a token of each kind, as
+	// JSON after a comma, or "" for a config that names nobody.
 	identity map[string]string
-	sessions atomic.Int32
+	configs  atomic.Int32
 	others   atomic.Int32
 }
 
 // The ids are a Console's: the Agent's own, and for a user's token the
 // organisation member's, which is what a login is saved under.
 const (
-	agentSessionIdentity = `,"organisation":{"id":"org-1"},"principal":{"type":"agent","id":"agent-9"}`
-	userSessionIdentity  = `,"organisation":{"id":"org-1"},"principal":{"type":"user","id":"member-1"}`
+	agentConfigIdentity = `,"organisation":{"id":"org-1"},"principal":{"type":"agent","id":"agent-9"}`
+	userConfigIdentity  = `,"organisation":{"id":"org-1"},"principal":{"type":"user","id":"member-1"}`
 )
 
 func newIdentityConsole(t *testing.T) *identityConsole {
 	t.Helper()
-	console := &identityConsole{identity: map[string]string{"Agent": agentSessionIdentity, "User": userSessionIdentity}}
+	console := &identityConsole{identity: map[string]string{"Agent": agentConfigIdentity, "User": userConfigIdentity}}
 	console.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions/"):
-			console.sessions.Add(1)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runtime/config/"):
+			console.configs.Add(1)
+			var envelope struct {
+				Run string `json:"run"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
+				t.Errorf("decode the config call: %v", err)
+			}
 			kind, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), " ")
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"sessionUid":"inventory-session","sessionCredential":"inventory-session-capability","expiresAt":"` +
-				time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","configGeneration":1,"configEnv":{},"connections":[]` + console.identity[kind] + `}`))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "sessionUid": "inventory-session", "revokedAt": time.Now().UTC()})
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"run":"` + envelope.Run + `","configGeneration":1,"configEnv":{},"connections":[]` + console.identity[kind] + `}`))
 		default:
 			console.others.Add(1)
 			w.WriteHeader(http.StatusNotFound)
@@ -71,7 +73,7 @@ func testToken(prefix string) string {
 	return prefix + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64)
 }
 
-// served opens one managed session of a runtime and returns what the engine
+// served starts a runtime's managed proxy once and returns what the engine
 // was handed.
 func served(t *testing.T, runtime *Runtime) *ProxySession {
 	t.Helper()
@@ -87,8 +89,8 @@ func served(t *testing.T, runtime *Runtime) *ProxySession {
 }
 
 // The proxy's inventory is kept where its CA is: the same directory and
-// keystore, opened for the session's own tenant.
-func TestSessionCarriesTheInventoryStoreBesideTheCA(t *testing.T) {
+// keystore, opened for the config's own tenant.
+func TestProxyCarriesTheInventoryStoreBesideTheCA(t *testing.T) {
 	console := newIdentityConsole(t)
 	client, err := agentapi.NewClient(console.server.URL, testToken("pss_user:v1:"), console.server.Client())
 	if err != nil {
@@ -106,9 +108,9 @@ func TestSessionCarriesTheInventoryStoreBesideTheCA(t *testing.T) {
 	}
 }
 
-// Who a session is comes from the session the Console opened, for a token of
-// either kind that opens one. No other route is asked, and no file is read.
-func TestSessionIdentityIsWhatItsSessionSays(t *testing.T) {
+// Whose a proxy is comes from the config the Console sent for its start, for a
+// token of either kind. No other route is asked, and no file is read.
+func TestProxyIdentityIsWhatItsConfigSays(t *testing.T) {
 	// A login file that says something else entirely: it is never asked.
 	previous := config.ConfigFilePath
 	config.ConfigFilePath = filepath.Join(t.TempDir(), "config.json")
@@ -134,7 +136,7 @@ func TestSessionIdentityIsWhatItsSessionSays(t *testing.T) {
 				t.Fatalf("%s at %s: %v", name, host, err)
 			}
 			runtime := &Runtime{Client: client, WorkflowID: c.workflow, CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}}}
-			opened := console.sessions.Load()
+			fetched := console.configs.Load()
 			session := served(t, runtime)
 			if want := (proxy.InventoryIdentity{Tenant: origin + "\norganisation\norg-1", Login: c.login}); session.Identity != want || session.Inventory.Tenant != want.Tenant {
 				t.Fatalf("%s at %s: the session is %q, %q", name, host, session.Identity.Tenant, session.Identity.Login)
@@ -142,13 +144,14 @@ func TestSessionIdentityIsWhatItsSessionSays(t *testing.T) {
 			if strings.Contains(session.Identity.Tenant+session.Identity.Login, "file") || strings.Contains(session.Identity.Tenant+session.Identity.Login, strings.Repeat("a", 64)) {
 				t.Fatalf("%s: the identity holds something of the login file or the token", name)
 			}
-			// A recycled session is the same one's.
+			// A proxy that is started again is the same one's.
 			if again := served(t, runtime); again.Identity != session.Identity {
 				t.Fatalf("%s: a recycled session is another's", name)
 			}
-			// A start costs the request that opens the session and no other.
-			if console.sessions.Load() != opened+2 || console.others.Load() != 0 {
-				t.Fatalf("%s: %d sessions opened and %d other requests", name, console.sessions.Load()-opened, console.others.Load())
+			// A start costs the request that fetches its config and no other,
+			// and stopping costs none.
+			if console.configs.Load() != fetched+2 || console.others.Load() != 0 {
+				t.Fatalf("%s: %d configs fetched and %d other requests", name, console.configs.Load()-fetched, console.others.Load())
 			}
 		}
 	}
@@ -157,7 +160,7 @@ func TestSessionIdentityIsWhatItsSessionSays(t *testing.T) {
 // Two Consoles served under different paths of one origin, with the same
 // organisation and principal ids as a copied database has, are two tenants,
 // and each is one tenant however its address is written.
-func TestSessionsOfTwoConsolesOfOneOriginAreTwoTenants(t *testing.T) {
+func TestProxiesOfTwoConsolesOfOneOriginAreTwoTenants(t *testing.T) {
 	console := newIdentityConsole(t)
 	origin := strings.ToLower(console.server.URL)
 	identities := map[string]proxy.InventoryIdentity{}
@@ -184,9 +187,9 @@ func TestSessionsOfTwoConsolesOfOneOriginAreTwoTenants(t *testing.T) {
 	}
 }
 
-// A session that does not say whose it is, as an older Console's does not,
-// has no identity and its store no tenant. Nothing is asked or guessed for it.
-func TestSessionThatNamesNobodyHasNoIdentity(t *testing.T) {
+// A config that does not say whose it is gives its proxy no identity and its
+// store no tenant. Nothing is asked or guessed for it.
+func TestConfigThatNamesNobodyHasNoIdentity(t *testing.T) {
 	previous := config.ConfigFilePath
 	config.ConfigFilePath = filepath.Join(t.TempDir(), "config.json")
 	t.Cleanup(func() { config.ConfigFilePath = previous })
@@ -207,7 +210,7 @@ func TestSessionThatNamesNobodyHasNoIdentity(t *testing.T) {
 		return runtime, served(t, runtime)
 	}
 	for name, identity := range map[string]string{
-		"an older Console's":       ``,
+		"neither member":           ``,
 		"no principal":             `,"organisation":{"id":"org-1"}`,
 		"no organisation":          `,"principal":{"type":"user","id":"member-1"}`,
 		"null members":             `,"organisation":null,"principal":null`,
@@ -226,19 +229,19 @@ func TestSessionThatNamesNobodyHasNoIdentity(t *testing.T) {
 		if err != nil || len(loaded) != 0 || inventory.Status().Durable || inventory.Status().Reason != proxy.InventoryReasonNoTenant {
 			t.Fatalf("%s: a store with no tenant: %v", name, err)
 		}
-		// It stays so for the runtime's life, whatever a later session says:
+		// It stays so for the runtime's life, whatever a later config says:
 		// its proxy was started with nothing to keep, and no other route is asked.
-		console.identity["User"] = userSessionIdentity
+		console.identity["User"] = userConfigIdentity
 		if again := served(t, runtime); again.Identity != (proxy.InventoryIdentity{}) {
 			t.Fatalf("%s: a later session of the runtime changed identity", name)
 		}
 	}
 	if console.others.Load() != 0 {
-		t.Fatalf("the Console was asked %d other requests for a session that named nobody", console.others.Load())
+		t.Fatalf("the Console was asked %d other requests for a config that named nobody", console.others.Load())
 	}
-	// A runtime whose first session was named hands the engine what each later
+	// A runtime whose first config was named hands the engine what each later
 	// one says, another's or nobody's, and the engine refuses what changed.
-	runtime, first := serve(userSessionIdentity)
+	runtime, first := serve(userConfigIdentity)
 	console.identity["User"] = `,"organisation":{"id":"org-2"},"principal":{"type":"user","id":"member-1"}`
 	other := served(t, runtime)
 	console.identity["User"] = ``

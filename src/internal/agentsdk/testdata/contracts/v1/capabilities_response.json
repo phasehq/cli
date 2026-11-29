@@ -2,7 +2,6 @@
   "schemaVersion": 1,
   "matcherSchemaVersion": 1,
   "kind": "phase.ai.capabilities",
-  "sessionUid": "session-123",
   "services": [
     {
       "serviceType": "aws",

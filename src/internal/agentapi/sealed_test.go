@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/phasehq/golang-sdk/v2/phase/crypto"
 )
@@ -124,10 +123,19 @@ func customConnectionPayload(sealed map[string]any) map[string]any {
 	return connection
 }
 
-func sessionPayload(wrappedKeyShare string, connections ...map[string]any) map[string]any {
+// testRun is the run label the tests' envelopes carry and their fake Consoles
+// echo.
+const testRun = "run-01J00000000000000000000000"
+
+// testEnvelope is the envelope of one start of the proxy for workflowID, which
+// an Agent token leaves empty.
+func testEnvelope(workflowID string) RuntimeEnvelope {
+	return RuntimeEnvelope{WorkflowID: workflowID, Run: testRun}
+}
+
+func configPayload(wrappedKeyShare string, connections ...map[string]any) map[string]any {
 	payload := map[string]any{
-		"schemaVersion": 1, "sessionUid": "session-sealed", "sessionCredential": "backend-capability",
-		"expiresAt": time.Now().Add(time.Hour).UTC(), "maxExpiresAt": time.Now().Add(2 * time.Hour).UTC(),
+		"schemaVersion": 1, "run": testRun,
 		"configGeneration": 1, "configEnv": map[string]string{}, "connections": connections,
 	}
 	if wrappedKeyShare != "" {
@@ -136,9 +144,9 @@ func sessionPayload(wrappedKeyShare string, connections ...map[string]any) map[s
 	return payload
 }
 
-// openThroughConsole serves one session payload and opens it with a client
+// fetchThroughConsole serves one config payload and fetches it with a client
 // built from token, the way the runtime does.
-func openThroughConsole(t *testing.T, token string, payload map[string]any) (*Client, *OpenSessionResponse) {
+func fetchThroughConsole(t *testing.T, token string, payload map[string]any) (*Client, *RuntimeConfig) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(payload)
@@ -148,7 +156,11 @@ func openThroughConsole(t *testing.T, token string, payload map[string]any) (*Cl
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := client.OpenSession(context.Background(), OpenSessionRequest{WorkflowID: "workflow-1", IdempotencyKey: "proxy-start-sealed"})
+	workflowID := "workflow-1"
+	if client.TokenType() == TokenAgent {
+		workflowID = ""
+	}
+	response, err := client.FetchConfig(context.Background(), testEnvelope(workflowID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,20 +170,19 @@ func openThroughConsole(t *testing.T, token string, payload map[string]any) (*Cl
 func TestSealedLaneOpensTheValueIntoSecretMaterial(t *testing.T) {
 	agent := newAgentKeyFixture(t)
 	sealed := sealValue(t, agent.publicKey, sealedPlaintext(map[string]string{"token": sealedLiveToken}))
-	var configPayload map[string]any
+	served := configPayload(agent.wrappedKeyShare, customConnectionPayload(sealed))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if strings.HasSuffix(request.URL.Path, "/config/") {
-			_ = json.NewEncoder(w).Encode(configPayload)
-			return
+		if request.Method != http.MethodPost || !strings.HasSuffix(request.URL.Path, "/runtime/config/") {
+			t.Errorf("config was asked for with %s %s", request.Method, request.URL.Path)
 		}
-		_ = json.NewEncoder(w).Encode(sessionPayload(agent.wrappedKeyShare, customConnectionPayload(sealed)))
+		_ = json.NewEncoder(w).Encode(served)
 	}))
 	defer server.Close()
 	client, err := NewClient(server.URL, agent.token, server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := client.OpenSession(context.Background(), OpenSessionRequest{IdempotencyKey: "proxy-start-sealed"})
+	response, err := client.FetchConfig(context.Background(), testEnvelope(""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,9 +224,8 @@ func TestSealedLaneOpensTheValueIntoSecretMaterial(t *testing.T) {
 	// ciphertext under a new Connection key and no agentKey of its own.
 	rotated := sealValue(t, agent.publicKey, sealedPlaintext(map[string]string{"token": "live-sealed-token-rotated"}))
 	rotated["keyVersion"] = 3
-	configPayload = sessionPayload("", customConnectionPayload(rotated))
-	delete(configPayload, "sessionCredential")
-	config, err := client.RefreshSession(context.Background(), "session-sealed", "backend-capability")
+	served = configPayload("", customConnectionPayload(rotated))
+	config, err := client.FetchConfig(context.Background(), testEnvelope(""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +333,7 @@ func TestSealedLaneFailureLeavesOnlyThatConnectionUnusable(t *testing.T) {
 			connection["secretMaterial"] = map[string]string{"token": "resolved-by-the-console"}
 			return connection
 		}},
-		{name: "session carries no Agent key share", want: SealedFailureAgentKey, wrappedKeyShare: "-", connection: func() map[string]any {
+		{name: "config carries no Agent key share", want: SealedFailureAgentKey, wrappedKeyShare: "-", connection: func() map[string]any {
 			return customConnectionPayload(sealValue(t, agent.publicKey, good))
 		}},
 		{name: "Agent key share wrapped for another token", want: SealedFailureAgentKey, wrappedKeyShare: stranger.wrappedKeyShare, connection: func() map[string]any {
@@ -359,7 +369,7 @@ func TestSealedLaneFailureLeavesOnlyThatConnectionUnusable(t *testing.T) {
 			}
 			second := customConnectionPayload(sealValue(t, agent.publicKey, good))
 			second["connectionId"], second["grantId"], second["credentialId"] = "connection-second", "grant-second", "connection-second"
-			_, response := openThroughConsole(t, token, sessionPayload(share, test.connection(), packaged, second))
+			_, response := fetchThroughConsole(t, token, configPayload(share, test.connection(), packaged, second))
 
 			failed := response.Connections[0]
 			if !failed.MaterialUnavailable() || failed.MaterialFailure() != test.want {
@@ -372,7 +382,7 @@ func TestSealedLaneFailureLeavesOnlyThatConnectionUnusable(t *testing.T) {
 				t.Fatal("refused ciphertexts must not be kept")
 			}
 			if live, _ := response.Connections[1].SecretMaterial.Get("password"); live != "pg-live" || response.Connections[1].MaterialUnavailable() {
-				t.Fatal("a packaged Connection in the same session was affected")
+				t.Fatal("a packaged Connection in the same config was affected")
 			}
 			sibling := response.Connections[2]
 			siblingOpens := test.want != SealedFailureAgentKey
@@ -398,7 +408,7 @@ func TestSealedHostsAreComparedAsNormalisedSets(t *testing.T) {
 		map[string]any{"match": "exact", "value": "api.example.com"},
 		map[string]any{"match": "suffix", "value": "example.net", "port": 443},
 	}
-	_, response := openThroughConsole(t, agent.token, sessionPayload(agent.wrappedKeyShare, connection))
+	_, response := fetchThroughConsole(t, agent.token, configPayload(agent.wrappedKeyShare, connection))
 	if response.Connections[0].MaterialUnavailable() {
 		t.Fatalf("equal host sets were refused: %s", response.Connections[0].MaterialFailure())
 	}
@@ -415,7 +425,7 @@ func TestSealedLaneCoversEveryInjectionField(t *testing.T) {
 	complete := customConnectionPayload(sealValue(t, agent.publicKey, sealedPlaintext(map[string]string{"token": sealedLiveToken, "password": "live-sealed-password"})))
 	complete["injections"], complete["identifiers"] = injections, map[string]string{"username": "alice"}
 	complete["connectionId"], complete["grantId"] = "connection-complete", "grant-complete"
-	_, response := openThroughConsole(t, agent.token, sessionPayload(agent.wrappedKeyShare, partial, complete))
+	_, response := fetchThroughConsole(t, agent.token, configPayload(agent.wrappedKeyShare, partial, complete))
 	if response.Connections[0].MaterialFailure() != SealedFailureFieldMissing {
 		t.Fatalf("a value missing the Basic password was accepted: %q", response.Connections[0].MaterialFailure())
 	}
@@ -448,7 +458,7 @@ func TestOnlyAnAgentTokenCanOpenSealedMaterial(t *testing.T) {
 func TestResolvedLaneAndPackagedConnectionsAreUntouched(t *testing.T) {
 	resolved := customConnectionPayload(nil)
 	resolved["secretMaterial"] = map[string]string{"token": "resolved-by-the-console"}
-	_, response := openThroughConsole(t, testToken("pss_user", 1, ""), sessionPayload("", resolved))
+	_, response := fetchThroughConsole(t, testToken("pss_user", 1, ""), configPayload("", resolved))
 	connection := response.Connections[0]
 	if live, _ := connection.SecretMaterial.Get("token"); live != "resolved-by-the-console" || connection.MaterialUnavailable() ||
 		connection.SealedMaterial != nil || connection.MaterialFailure() != "" {

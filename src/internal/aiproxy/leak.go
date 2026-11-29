@@ -47,7 +47,7 @@ func leakModeFrom(value string) string {
 
 // leakGuard is the proxy process's inventory of secret values the CLI handed
 // out, and what it knows about the hosts it inspects. It holds keyed hashes
-// only. A recycled backend session keeps it, and what is registered is also
+// only. A proxy that is started again keeps it, and what is registered is also
 // written to the user's inventory store, when there is one, for the proxy
 // that starts after this one (see leak_inventory.go).
 type leakGuard struct {
