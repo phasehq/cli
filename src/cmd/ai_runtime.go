@@ -506,7 +506,11 @@ func replaceHint(cmd *cobra.Command, childCommand []string, sessions int) string
 }
 
 func replacedSessionsNotice(sessions int) string {
-	return "Phase stopped its background proxy to run here. " + aiToolSessions(sessions) + " that used it carry on without Phase until this command ends."
+	carry := " that used it carry on"
+	if sessions == 1 {
+		carry = " that used it carries on"
+	}
+	return "Phase stopped its background proxy to run here. " + aiToolSessions(sessions) + carry + " without Phase until this command ends."
 }
 
 // replaceCommandLine is the command as it was given, with --replace added.

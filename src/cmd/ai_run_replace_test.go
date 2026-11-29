@@ -102,7 +102,10 @@ func TestReplaceStopsTheProxyUnderItsSessionsAndSaysSo(t *testing.T) {
 	if *stops != 1 {
 		t.Fatalf("hook daemon stops = %d, want 1", *stops)
 	}
-	if got := warnings.String(); !strings.Contains(got, "1 AI tool session that used it") || !strings.Contains(got, "until this command ends") {
+	if got := replacedSessionsNotice(3); !strings.Contains(got, "3 AI tool sessions that used it carry on without Phase") {
+		t.Fatalf("notice for several sessions: %q", got)
+	}
+	if got := warnings.String(); !strings.Contains(got, "1 AI tool session that used it carries on without Phase") || !strings.Contains(got, "until this command ends") {
 		t.Fatalf("the person was not told what the sessions lose: %q", got)
 	}
 }
