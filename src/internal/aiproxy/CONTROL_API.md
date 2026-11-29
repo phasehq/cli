@@ -39,6 +39,10 @@ Content-Type: application/json
 {"error":{"code":"invalid_runtime_capability","message":"A valid Phase AI runtime capability is required.","retryable":false,"details":{}}}
 ```
 
+This refusal leaves no event in the Console. It is most often a program that
+was started before the proxy was replaced and still holds the old capability,
+which says nothing of what an Agent did with a Connection.
+
 ## 2. Who calls what, and when
 
 | Caller | Routes | When |
@@ -984,6 +988,8 @@ are passed back untouched, one whole frame at a time.
 #### Events
 
 Events have `eventType` `leak_protection` and never carry matched content.
+They keep the pace below and no other: the rule that records a kind of call
+once in 10 minutes ("Events" under "5. Proxied traffic") does not apply to them.
 A request or message is reported when:
 
 - it is blocked (always);
@@ -1918,7 +1924,8 @@ The full runtime manifest: endpoints, the CA certificate PEM, the control links,
 the default process environment (same shape as above, username `phase`) and the
 Console `discover` payload. Fetched by the hook wrapper and by `phase ai exec`
 when attaching to a running daemon. **Sensitive**; the skill forbids Agents from
-fetching, printing or storing it.
+fetching, printing or storing it. A manifest that was served leaves no event in
+the Console; one that was refused does.
 
 ```json
 {
@@ -2205,7 +2212,8 @@ an `AccessKeyId` value within 8 KiB of it, as XML elements or JSON members, in
 any letter case. That secret key, the nearest access key ID and the nearest
 `SessionToken` are replaced with `PHASE_REDACTED_CREDENTIAL` before the
 response reaches the Agent, and an event with reason
-`credential_response_scrubbed` and the number of values is recorded. A lone
+`credential_response_scrubbed` and the number of values is recorded (once for
+a kind of call in 10 minutes, like every event: see "Events" below). A lone
 `AccessKeyId`, as in a list of a user's keys, is left as it is. Only XML and
 JSON bodies (or bodies with no `Content-Type`) are scanned; custom HTTP
 Connections are never scanned. The scan runs as the body streams, so chunked
@@ -2251,9 +2259,33 @@ event of its own: `proxyDecision: "allow"`, `outcome: "scrubbed"`, reason
 `detail.scrubbedValues`. All of these are spooled to disk like denials until
 Console has them.
 
+The proxy does not record every call. The first call of a kind is recorded.
+The same kind of call again within 10 minutes is counted and not recorded, and
+the next one that is recorded carries `detail.repeats`: how many were counted
+since the recorded one before it (absent when none were). This holds for every
+event of this section and for allowed calls, refusals and errors alike, on HTTP
+and PostgreSQL. Two calls are the same kind when these are the same:
+
+- `eventType`, `grantId`, `host` and `method`;
+- `proxyDecision`, `outcome` and `reason`;
+- `detail.class`, `detail.operation` and `detail.connectionId`, where present.
+
+The path, the status code, the timings and the sizes are not part of the kind:
+a call to another path of the same host, or one the service answered
+differently, is the same kind. The count is kept in the proxy's memory for at
+most 2048 kinds. A count not yet carried by a recorded event is lost when the
+proxy stops, or when its kind is dropped to make room for a new one (the kinds
+whose 10 minutes have passed first, then the one recorded longest ago).
+Leak protection events (`eventType` `leak_protection`) are not counted this
+way: they keep the pace of their own, described under "Events" in the leak
+protection part of `POST /v1/inventory`. Serving the manifest, and refusing a
+request that carries no valid capability (407 `invalid_runtime_capability`),
+leave no event at all: they are the proxy's own plumbing.
+
 Every response to bound traffic, success or refusal, carries `X-Phase-Event-Id:
 event-…`, the ID of the event the proxy reports to the Console for that request
-(AWS-style errors repeat it as `<RequestId>`). It is credential-free; agents
-quote it when reporting a problem so the human can find the request, its
-decision, and its outcome in the Console. Unbound passthrough traffic has no
-event and no header.
+(AWS-style errors repeat it as `<RequestId>`). For a call that was counted and
+not recorded, it is the ID of the recorded event of its kind, the one a human
+will find in the Console. It is credential-free; agents quote it when reporting
+a problem so the human can find the request, its decision, and its outcome in
+the Console. Unbound passthrough traffic has no event and no header.

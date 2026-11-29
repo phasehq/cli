@@ -9,7 +9,7 @@
 - `unbound_host_blocked`: no Connection covers the host; see "Hosts without a Connection" in `phase ai guide custom-http`.
 - TLS or CA errors while Phase is active mean bootstrap or trust is broken; never add an insecure flag. Keep hostname verification enabled. If a managed client cannot use Phase's trust configuration, stop that Phase operation and surface the error.
 
-Every proxied request and every proxy refusal carries an `X-Phase-Event-Id` response header (AWS-shaped errors repeat it as `RequestId`). It holds no credential material. Quote it when reporting a Phase problem so the human can find the event in the Console. The proxy swaps credentials in requests and never rewrites responses, so identities in provider output are real; the one exception is the secret guard (`phase ai guide access-rules`).
+Every proxied request and every proxy refusal carries an `X-Phase-Event-Id` response header (AWS-shaped errors repeat it as `RequestId`). It holds no credential material. Quote it when reporting a Phase problem so the human can find the event in the Console. The Console does not get an event for every call: the first call of a kind (the same Connection, host, method and result) is recorded, and the same kind of call again within 10 minutes is only counted, so those calls carry the ID of the recorded one. The proxy swaps credentials in requests and never rewrites responses, so identities in provider output are real; the one exception is the secret guard (`phase ai guide access-rules`).
 
 ## Leak protection
 
