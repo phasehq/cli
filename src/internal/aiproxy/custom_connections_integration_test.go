@@ -198,10 +198,11 @@ func TestEngineServesCustomConnectionsEndToEnd(t *testing.T) {
 	if response.StatusCode != http.StatusUnauthorized || body != "key revoked" {
 		t.Fatalf("the upstream refusal was not returned unchanged: status=%d body=%q", response.StatusCode, body)
 	}
-	// The call is of a kind already recorded, whatever the service answered,
-	// so it names the recorded event.
-	if billingEvent == "" || response.Header.Get("X-Phase-Event-Id") != billingEvent {
-		t.Fatalf("the call named event %q, want the recorded %q", response.Header.Get("X-Phase-Event-Id"), billingEvent)
+	// A call the service refuses is a kind of its own: it is recorded, and
+	// names its own event, not the one of the calls that worked.
+	refusedEvent := response.Header.Get("X-Phase-Event-Id")
+	if billingEvent == "" || refusedEvent == "" || refusedEvent == billingEvent {
+		t.Fatalf("the refused call named event %q; the calls that worked were recorded as %q", refusedEvent, billingEvent)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -230,8 +231,10 @@ func TestEngineServesCustomConnectionsEndToEnd(t *testing.T) {
 		!strings.Contains(shipped, `"reason":"credential_swap_failed"`) {
 		t.Fatalf("events = %s", shipped)
 	}
-	// The calls the billing Connection allowed are one kind, recorded once.
-	if strings.Count(shipped, `"grantId":"grant-billing"`) != 1 || !strings.Contains(shipped, `"eventId":"`+billingEvent+`"`) {
+	// The billing Connection's calls are two kinds, each recorded once: the
+	// ones the service took, and the ones it refused.
+	if strings.Count(shipped, `"grantId":"grant-billing"`) != 2 || !strings.Contains(shipped, `"eventId":"`+billingEvent+`"`) ||
+		!strings.Contains(shipped, `"eventId":"`+refusedEvent+`"`) {
 		t.Fatalf("events of the billing Connection = %s", shipped)
 	}
 	for _, sensitive := range []string{firstLive, secondLive, searchLive, billingDecoy, searchDecoy, "psx_sess_custom_e2e_0123456789"} {

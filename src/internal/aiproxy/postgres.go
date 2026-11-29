@@ -732,7 +732,7 @@ func (a *protocolAdapters) refusePGCredentialChange(kind byte, payload []byte, b
 	case pgDynamicSQL:
 		message = "Phase blocked " + blocked.Operation + ": the statement could not be checked, because the SQL that EXECUTE runs is built at run time, so Phase cannot rule out creating a role or setting a password. Send the statement itself instead."
 	}
-	a.emitProtocolEventWithDetail(binding, "postgres", "QUERY", "block", "denied", "credential_minting_blocked", map[string]any{"blocked_operation": blocked.Operation})
+	a.emitProtocolEventWithDetail(binding, "postgres", "QUERY", "block", "denied", "credential_minting_blocked", map[string]any{"operation": blocked.Operation})
 	refusal := "DO $phase$BEGIN RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = '" + strings.ReplaceAll(message, "'", "''") + "'; END$phase$"
 	return slices.Concat(payload[:start], []byte(refusal), payload[end:])
 }

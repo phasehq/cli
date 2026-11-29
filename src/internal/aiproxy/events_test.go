@@ -454,16 +454,22 @@ func TestACallOfAKindAlreadyRecordedIsCountedNotRecorded(t *testing.T) {
 	if got := call("event-first", "/v1/items/1", http.StatusOK); got != "event-first" {
 		t.Fatalf("the first call of a kind was handed %q", got)
 	}
-	// The same kind again, whatever its path, status, timing or size: the ID
-	// handed back is that of the recorded event which stands for it.
+	// The same kind again, whatever its path, timing or size, and whichever
+	// status of the same hundred the service gave: the ID handed back is that
+	// of the recorded event which stands for it.
 	for index, path := range []string{"/v1/items/2", "/v1/items/3", "/v1/other"} {
 		if got := call(fmt.Sprintf("event-counted-%d", index), path, http.StatusOK+index); got != "event-first" {
 			t.Fatalf("a repeated call was handed %q, want the recorded event", got)
 		}
 	}
 	clock.advance(eventRepeatWindow - time.Second)
-	if got := call("event-late", "/v1/items/4", http.StatusNotFound); got != "event-first" {
+	if got := call("event-late", "/v1/items/4", http.StatusNoContent); got != "event-first" {
 		t.Fatalf("a call inside the window was handed %q", got)
+	}
+	// A call the service refuses is a kind of its own: it is recorded, so the
+	// first refusal after calls that worked is not hidden among them.
+	if got := call("event-refused", "/v1/items/4", http.StatusNotFound); got != "event-refused" {
+		t.Fatalf("a call the service refused was handed %q", got)
 	}
 	// Ten minutes after the recorded one the next is recorded, and the window
 	// starts again with it.
@@ -478,16 +484,16 @@ func TestACallOfAKindAlreadyRecordedIsCountedNotRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := shipped()
-	if len(events) != 2 || events[0].EventID != "event-first" || events[1].EventID != "event-second" {
-		t.Fatalf("shipped events = %+v, want the two recorded ones", events)
+	if len(events) != 3 || events[0].EventID != "event-first" || events[1].EventID != "event-refused" || events[2].EventID != "event-second" {
+		t.Fatalf("shipped events = %+v, want the three recorded ones", events)
 	}
 	if _, present := events[0].Detail["repeats"]; present {
 		t.Fatalf("the first event of a kind says it was repeated: %+v", events[0].Detail)
 	}
 	// Four were counted between the two. The one counted after the second is
 	// lost with the proxy.
-	if events[1].Detail["repeats"] != float64(4) || events[1].Path != "/v1/items/5" {
-		t.Fatalf("the second recorded event = %+v, want its own request and repeats 4", events[1])
+	if events[2].Detail["repeats"] != float64(4) || events[2].Path != "/v1/items/5" {
+		t.Fatalf("the second recorded event of the kind = %+v, want its own request and repeats 4", events[2])
 	}
 }
 
@@ -553,7 +559,7 @@ func TestWhatMakesTwoCallsTheSameKind(t *testing.T) {
 	}
 	for name, change := range map[string]func(*agentapi.Event){
 		"path":       func(event *agentapi.Event) { event.Path, event.Detail["path"] = "/v1/items/9", "/v1/items/9" },
-		"status":     func(event *agentapi.Event) { event.StatusCode = http.StatusBadGateway },
+		"status":     func(event *agentapi.Event) { event.StatusCode = http.StatusNotFound },
 		"latency":    func(event *agentapi.Event) { event.LatencyMS = 1200 },
 		"bytes":      func(event *agentapi.Event) { event.BytesIn, event.BytesOut = 10, 2048 },
 		"created at": func(event *agentapi.Event) { event.CreatedAt = event.CreatedAt.Add(time.Minute) },
@@ -572,6 +578,7 @@ func TestWhatMakesTwoCallsTheSameKind(t *testing.T) {
 		"method":        func(event *agentapi.Event) { event.Method = http.MethodPut },
 		"decision":      func(event *agentapi.Event) { event.ProxyDecision = "block" },
 		"outcome":       func(event *agentapi.Event) { event.Outcome = "error" },
+		"status class":  func(event *agentapi.Event) { event.StatusCode = http.StatusBadGateway },
 		"reason":        func(event *agentapi.Event) { event.Reason = "agent_access_policy_blocked" },
 		"class":         func(event *agentapi.Event) { event.Detail["class"] = "update" },
 		"operation":     func(event *agentapi.Event) { event.Detail["operation"] = "DeleteItem" },

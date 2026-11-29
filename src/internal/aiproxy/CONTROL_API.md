@@ -2268,11 +2268,13 @@ and PostgreSQL. Two calls are the same kind when these are the same:
 
 - `eventType`, `grantId`, `host` and `method`;
 - `proxyDecision`, `outcome` and `reason`;
+- the hundreds of `statusCode` (2xx, 4xx, 5xx);
 - `detail.class`, `detail.operation` and `detail.connectionId`, where present.
 
-The path, the status code, the timings and the sizes are not part of the kind:
-a call to another path of the same host, or one the service answered
-differently, is the same kind. The count is kept in the proxy's memory for at
+The path, the exact status code, the timings and the sizes are not part of the
+kind: a call to another path of the same host is the same kind. A call the
+service starts refusing or failing is a kind of its own, so the first 401 or
+500 after calls that worked is recorded and not hidden among them. The count is kept in the proxy's memory for at
 most 2048 kinds. A count not yet carried by a recorded event is lost when the
 proxy stops, or when its kind is dropped to make room for a new one (the kinds
 whose 10 minutes have passed first, then the one recorded longest ago).

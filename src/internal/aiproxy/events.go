@@ -57,10 +57,14 @@ type eventBuffer struct {
 }
 
 // eventKind is what makes two events the same kind of call: who called what,
-// and what the proxy did with it. The path, the status, the timings and the
-// sizes differ from one call of a kind to the next and are no part of it.
+// what the proxy did with it, and whether the service took it. The path, the
+// exact status, the timings and the sizes differ from one call of a kind to
+// the next and are no part of it.
 type eventKind struct {
 	eventType, grantID, host, method, decision, outcome, reason string
+	// statusClass is the hundreds of the status code: a call the service
+	// starts refusing or failing is a kind of its own, and is recorded.
+	statusClass int
 	// The detail members that tell one kind of call from another.
 	class, operation, connectionID string
 }
@@ -79,7 +83,8 @@ func kindOfEvent(event agentapi.Event) (eventKind, bool) {
 	return eventKind{
 		eventType: event.EventType, grantID: event.GrantID, host: event.Host, method: event.Method,
 		decision: event.ProxyDecision, outcome: event.Outcome, reason: event.Reason,
-		class: text("class"), operation: text("operation"), connectionID: text("connectionId"),
+		statusClass: event.StatusCode / 100,
+		class:       text("class"), operation: text("operation"), connectionID: text("connectionId"),
 	}, true
 }
 
@@ -311,7 +316,7 @@ const outcomeScrubbed = "scrubbed"
 
 func durableAuditEvent(event agentapi.Event) bool {
 	return event.Outcome == "denied" || event.Outcome == "error" || event.ProxyDecision == "block" ||
-		event.ProxyDecision == "auth_deny" || event.Outcome == outcomeScrubbed
+		event.Outcome == outcomeScrubbed
 }
 
 // eventDetailText, eventDetailNumbers and eventDetailFlags are the only detail
