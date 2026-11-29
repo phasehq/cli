@@ -23,6 +23,13 @@ const (
 	maxEventMethodLength = 32
 	maxEventHostLength   = 512
 	maxEventPathLength   = 4096
+	// A call of a kind already recorded is counted and not recorded for
+	// eventRepeatWindow: an Agent that makes one kind of call thousands of
+	// times would otherwise fill the Console with rows that say the same thing.
+	eventRepeatWindow = 10 * time.Minute
+	// maxEventKinds bounds the kinds remembered. Past it the kinds whose window
+	// has ended are forgotten, then the one recorded longest ago.
+	maxEventKinds = 2048
 )
 
 // eventIdentifier mirrors Console's identifier rule for method and reason.
@@ -43,6 +50,121 @@ type eventBuffer struct {
 	spool    *eventSpool
 	replay   []agentapi.Event
 	stopErr  error
+	// repeats remembers the kinds of call recorded lately; clock is its time
+	// source, and nil means time.Now.
+	repeats eventRepeats
+	clock   func() time.Time
+}
+
+// eventKind is what makes two events the same kind of call: who called what,
+// and what the proxy did with it. The path, the status, the timings and the
+// sizes differ from one call of a kind to the next and are no part of it.
+type eventKind struct {
+	eventType, grantID, host, method, decision, outcome, reason string
+	// The detail members that tell one kind of call from another.
+	class, operation, connectionID string
+}
+
+// kindOfEvent reads an event's kind once its fields are safe to keep. Leak
+// protection events have none: they keep a pace of their own (emitLeakEvent),
+// and each one names what the others did not.
+func kindOfEvent(event agentapi.Event) (eventKind, bool) {
+	if event.EventType == leakEventType {
+		return eventKind{}, false
+	}
+	text := func(name string) string {
+		value, _ := event.Detail[name].(string)
+		return value
+	}
+	return eventKind{
+		eventType: event.EventType, grantID: event.GrantID, host: event.Host, method: event.Method,
+		decision: event.ProxyDecision, outcome: event.Outcome, reason: event.Reason,
+		class: text("class"), operation: text("operation"), connectionID: text("connectionId"),
+	}, true
+}
+
+// eventRepeat is what is remembered of one kind of call.
+type eventRepeat struct {
+	// recorded is when an event of the kind was last recorded and eventID is
+	// that event's. eventID is empty when that event was lost on its way out.
+	recorded time.Time
+	eventID  string
+	// skipped counts the events of the kind that came after it.
+	skipped int
+}
+
+// eventRepeats records a kind of call once, then at most once in
+// eventRepeatWindow, and counts the calls in between.
+type eventRepeats struct {
+	mu    sync.Mutex
+	kinds map[eventKind]*eventRepeat
+}
+
+// note says whether an event of a kind is recorded now. When it is, repeats is
+// how many of its kind were counted and not recorded since the last that was.
+// When it is not, recordedID is the ID of that last one: the row that stands
+// for this call.
+func (r *eventRepeats) note(kind eventKind, eventID string, now time.Time) (record bool, repeats int, recordedID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.kinds[kind]
+	if entry != nil && entry.eventID != "" && now.Sub(entry.recorded) < eventRepeatWindow {
+		entry.skipped++
+		return false, 0, entry.eventID
+	}
+	if entry == nil {
+		if r.kinds == nil {
+			r.kinds = make(map[eventKind]*eventRepeat)
+		}
+		if len(r.kinds) >= maxEventKinds {
+			r.forget(now)
+		}
+		entry = &eventRepeat{}
+		r.kinds[kind] = entry
+	}
+	repeats = entry.skipped
+	entry.recorded, entry.eventID, entry.skipped = now, eventID, 0
+	return true, repeats, ""
+}
+
+// forget makes room for a new kind: the kinds whose window has ended go, and
+// when none has, the one recorded longest ago. What was counted for a
+// forgotten kind is lost.
+func (r *eventRepeats) forget(now time.Time) {
+	var oldest eventKind
+	var oldestAt time.Time
+	found, expired := false, false
+	for kind, entry := range r.kinds {
+		if now.Sub(entry.recorded) >= eventRepeatWindow {
+			delete(r.kinds, kind)
+			expired = true
+			continue
+		}
+		if !found || entry.recorded.Before(oldestAt) {
+			oldest, oldestAt, found = kind, entry.recorded, true
+		}
+	}
+	if !expired && found {
+		delete(r.kinds, oldest)
+	}
+}
+
+// lost takes back the record of an event that never left the proxy, so the
+// next call of its kind is recorded and counts this one among its repeats.
+func (r *eventRepeats) lost(kind eventKind, eventID string, repeats int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry := r.kinds[kind]; entry != nil && entry.eventID == eventID {
+		entry.eventID = ""
+		entry.skipped += repeats + 1
+	}
+}
+
+func (b *eventBuffer) now() time.Time {
+	if b.clock != nil {
+		return b.clock()
+	}
+	return time.Now()
 }
 
 func newEventBuffer(state *runtimeState, interval time.Duration, spoolDirectory string, spoolMaxBytes int64) (*eventBuffer, error) {
@@ -71,11 +193,15 @@ func newEventBuffer(state *runtimeState, interval time.Duration, spoolDirectory 
 	return buffer, nil
 }
 
-func (b *eventBuffer) Emit(event agentapi.Event) {
+// Emit records an event and returns the ID to hand to the caller of the
+// request it is about: the event's own, or, when the event is one of a kind
+// recorded in the last eventRepeatWindow and so is only counted, the ID of the
+// recorded event that stands for it.
+func (b *eventBuffer) Emit(event agentapi.Event) string {
 	// A failure that recorded no event has nothing to report, and the Console
 	// would refuse an event without an ID, and every batch after it.
-	if event.EventID == "" {
-		return
+	if b == nil || event.EventID == "" {
+		return event.EventID
 	}
 	redactRequestFields(&event, b.state.eventSecrets(), b.leak.holdsRegistered)
 	durable := durableAuditEvent(event)
@@ -83,15 +209,28 @@ func (b *eventBuffer) Emit(event agentapi.Event) {
 		if durable {
 			b.state.fail(errors.New("Agent denial/error audit event failed redaction validation"))
 		}
-		return
+		return event.EventID
 	}
 	if path, ok := event.Detail["path"].(string); ok && b.leak.holdsRegistered(path) {
 		delete(event.Detail, "path")
 	}
+	// The kind is read from the fields as they will be kept, so it is bounded
+	// like them whatever the Agent sent.
+	kind, paced := kindOfEvent(event)
+	repeats := 0
+	if paced {
+		record, counted, recordedID := b.repeats.note(kind, event.EventID, b.now())
+		if !record {
+			return recordedID
+		}
+		if repeats = counted; repeats > 0 {
+			event.Detail["repeats"] = repeats
+		}
+	}
 	if durable {
 		if err := b.spool.Persist(event); err != nil {
 			b.state.fail(err)
-			return
+			return event.EventID
 		}
 	}
 	select {
@@ -99,8 +238,13 @@ func (b *eventBuffer) Emit(event agentapi.Event) {
 	default:
 		// Ordinary allow events may shed under sustained pressure. Denials and
 		// errors were fsync'd above and are discovered from the spool on the next
-		// flush tick, so they cannot silently disappear here.
+		// flush tick, so they cannot silently disappear here. A shed event is
+		// not left standing for its kind: the next call of the kind is recorded.
+		if paced && !durable {
+			b.repeats.lost(kind, event.EventID, repeats)
+		}
 	}
+	return event.EventID
 }
 
 // safe is the last check before an event is kept. The request-derived fields
@@ -172,11 +316,13 @@ func durableAuditEvent(event agentapi.Event) bool {
 
 // eventDetailText, eventDetailNumbers and eventDetailFlags are the only detail
 // members an event may carry besides aws_sigv4_failure, path and rule: what
-// the access policy or the secret guard decided, or what leak protection
+// the access policy or the secret guard decided, what leak protection
 // found (counts, whether the counts were capped, rule labels, placeholders,
 // how the connection was captured and by which peer, how severe the finding
-// is and how much an unread reason covers), flat and bounded. An event never
-// carries a request or response value, nor the request an ask offers.
+// is and how much an unread reason covers), or how many calls of the event's
+// kind were counted and not recorded before it (repeats), flat and bounded.
+// An event never carries a request or response value, nor the request an ask
+// offers.
 var (
 	eventDetailText = []string{
 		"connectionId", "connectionName", "class", "method", "operation", "harness", "mode", "where", "labels", "placeholders",
@@ -184,6 +330,7 @@ var (
 	}
 	eventDetailNumbers = []string{
 		"scrubbedValues", "inventoryHits", "ruleRedactions", "ruleAlerts", "signedFindings", "placeholderCount", "replacedCount", "windowSeconds",
+		"repeats",
 	}
 	// A flag is kept only when it is set: absent, it is false.
 	eventDetailFlags = []string{"placeholdersCapped"}

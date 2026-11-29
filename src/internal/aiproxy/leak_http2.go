@@ -110,20 +110,14 @@ func (p *httpProxy) serveTunnelStream(w http.ResponseWriter, r *http.Request, ho
 	r.URL.Host = net.JoinHostPort(host, strconv.Itoa(port))
 	result := p.process(r, authentication)
 	if result.failure != nil {
-		result.failure.eventID = result.event.EventID
-		if p.events != nil {
-			p.events.Emit(result.event)
-		}
+		result.failure.eventID = p.events.Emit(result.event)
 		writeProxyError(w, result.failure)
 		return
 	}
 	// Closing the answer's body is what tells the service when the client
 	// went away before the answer was whole.
 	defer result.response.Body.Close()
-	if result.event.EventID != "" && p.events != nil {
-		p.events.Emit(result.event)
-	}
-	relayStreamedResponse(w, result.response, result.event.EventID)
+	relayStreamedResponse(w, result.response, p.events.Emit(result.event))
 }
 
 // relayStreamedResponse sends an answer on as it comes: its headers at once,

@@ -170,9 +170,11 @@ func TestEngineServesCustomConnectionsEndToEnd(t *testing.T) {
 	}
 
 	// Nothing presented: the header is attached.
-	if response, _ := get(billing.URL+"/v1/invoices", nil); response.StatusCode != http.StatusOK || billingSeen.Load() != "Bearer "+firstLive {
-		t.Fatalf("status=%d upstream saw %q", response.StatusCode, billingSeen.Load())
+	first, _ := get(billing.URL+"/v1/invoices", nil)
+	if first.StatusCode != http.StatusOK || billingSeen.Load() != "Bearer "+firstLive {
+		t.Fatalf("status=%d upstream saw %q", first.StatusCode, billingSeen.Load())
 	}
+	billingEvent := first.Header.Get("X-Phase-Event-Id")
 	// Basic auth is attached while the query parameter, which blocks when
 	// absent, is swapped from the decoy in the same request.
 	basicLive := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:"+searchLive))
@@ -193,8 +195,13 @@ func TestEngineServesCustomConnectionsEndToEnd(t *testing.T) {
 	// the refusal is passed back as it is and the proxy fetches the new value.
 	refuseBilling.Store(true)
 	response, body = get(billing.URL+"/v1/invoices", nil)
-	if response.StatusCode != http.StatusUnauthorized || body != "key revoked" || response.Header.Get("X-Phase-Event-Id") == "" {
+	if response.StatusCode != http.StatusUnauthorized || body != "key revoked" {
 		t.Fatalf("the upstream refusal was not returned unchanged: status=%d body=%q", response.StatusCode, body)
+	}
+	// The call is of a kind already recorded, whatever the service answered,
+	// so it names the recorded event.
+	if billingEvent == "" || response.Header.Get("X-Phase-Event-Id") != billingEvent {
+		t.Fatalf("the call named event %q, want the recorded %q", response.Header.Get("X-Phase-Event-Id"), billingEvent)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -220,8 +227,12 @@ func TestEngineServesCustomConnectionsEndToEnd(t *testing.T) {
 	shipped := events.String()
 	eventsMu.Unlock()
 	if !strings.Contains(shipped, `"credentialAction":"set_header"`) || !strings.Contains(shipped, `"credentialAction":"basic_auth"`) ||
-		!strings.Contains(shipped, `"reason":"credential_swap_failed"`) || !strings.Contains(shipped, `"statusCode":401`) {
+		!strings.Contains(shipped, `"reason":"credential_swap_failed"`) {
 		t.Fatalf("events = %s", shipped)
+	}
+	// The calls the billing Connection allowed are one kind, recorded once.
+	if strings.Count(shipped, `"grantId":"grant-billing"`) != 1 || !strings.Contains(shipped, `"eventId":"`+billingEvent+`"`) {
+		t.Fatalf("events of the billing Connection = %s", shipped)
 	}
 	for _, sensitive := range []string{firstLive, secondLive, searchLive, billingDecoy, searchDecoy, "psx_sess_custom_e2e_0123456789"} {
 		if strings.Contains(shipped, sensitive) || strings.Contains(body, sensitive) {

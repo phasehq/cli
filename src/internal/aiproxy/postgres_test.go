@@ -498,6 +498,8 @@ func TestPostgresProxyRefusesCredentialChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer events.Stop()
+	// The blocked statements below are of one kind, and the event of each is read.
+	recordEveryEvent(events)
 	snapshot, err := state.protocolBinding("grant-pg", "postgres")
 	if err != nil {
 		t.Fatal(err)

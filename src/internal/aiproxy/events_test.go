@@ -2,6 +2,7 @@ package aiproxy
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -403,5 +404,456 @@ func TestPublicPostgresUsernameDoesNotFailAuditRedaction(t *testing.T) {
 		if secret == "postgres" {
 			t.Fatal("public username is treated as secret material")
 		}
+	}
+}
+
+// repeatBuffer is an event buffer on a clock the test moves. It ships to a
+// Console that records what it is sent, and only when it stops.
+func repeatBuffer(t *testing.T) (*eventBuffer, *testClock, func() []agentapi.Event) {
+	t.Helper()
+	client, shipped := eventConsole(t)
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "repeat-capability"), "repeat-runtime-capability")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(state.destroy)
+	buffer, err := newEventBuffer(state, time.Hour, t.TempDir(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = buffer.Stop() })
+	clock := &testClock{now: time.Now()}
+	buffer.clock = clock.Now
+	return buffer, clock, shipped
+}
+
+// recordEveryEvent puts an event buffer on a clock that moves on by the repeat
+// window each time it is read, so every event is the first of its kind. It is
+// for a test that reads the event of each of several calls of one kind.
+func recordEveryEvent(buffer *eventBuffer) {
+	clock := &testClock{now: time.Now()}
+	buffer.clock = func() time.Time {
+		clock.advance(eventRepeatWindow)
+		return clock.Now()
+	}
+}
+
+// An Agent in a loop makes the same kind of call thousands of times. The first
+// is recorded; the rest are counted for ten minutes, and the next one recorded
+// says how many there were.
+func TestACallOfAKindAlreadyRecordedIsCountedNotRecorded(t *testing.T) {
+	buffer, clock, shipped := repeatBuffer(t)
+	call := func(id, path string, status int) string {
+		return buffer.Emit(agentapi.Event{
+			EventID: id, CreatedAt: time.Now().UTC(), GrantID: "grant-1", EventType: "request", Protocol: "http",
+			Method: http.MethodGet, Host: "api.example.test", Port: 443, Path: path, StatusCode: status,
+			LatencyMS: int64(len(path)), BytesOut: int64(status), ProxyDecision: "allow", Outcome: "ok", Reason: "connection_allowed",
+		})
+	}
+	// The first call of a kind is recorded, and the ID handed back is its own.
+	if got := call("event-first", "/v1/items/1", http.StatusOK); got != "event-first" {
+		t.Fatalf("the first call of a kind was handed %q", got)
+	}
+	// The same kind again, whatever its path, status, timing or size: the ID
+	// handed back is that of the recorded event which stands for it.
+	for index, path := range []string{"/v1/items/2", "/v1/items/3", "/v1/other"} {
+		if got := call(fmt.Sprintf("event-counted-%d", index), path, http.StatusOK+index); got != "event-first" {
+			t.Fatalf("a repeated call was handed %q, want the recorded event", got)
+		}
+	}
+	clock.advance(eventRepeatWindow - time.Second)
+	if got := call("event-late", "/v1/items/4", http.StatusNotFound); got != "event-first" {
+		t.Fatalf("a call inside the window was handed %q", got)
+	}
+	// Ten minutes after the recorded one the next is recorded, and the window
+	// starts again with it.
+	clock.advance(time.Second)
+	if got := call("event-second", "/v1/items/5", http.StatusOK); got != "event-second" {
+		t.Fatalf("the first call after the window was handed %q", got)
+	}
+	if got := call("event-after", "/v1/items/6", http.StatusOK); got != "event-second" {
+		t.Fatalf("a call after the second recorded one was handed %q", got)
+	}
+	if err := buffer.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	events := shipped()
+	if len(events) != 2 || events[0].EventID != "event-first" || events[1].EventID != "event-second" {
+		t.Fatalf("shipped events = %+v, want the two recorded ones", events)
+	}
+	if _, present := events[0].Detail["repeats"]; present {
+		t.Fatalf("the first event of a kind says it was repeated: %+v", events[0].Detail)
+	}
+	// Four were counted between the two. The one counted after the second is
+	// lost with the proxy.
+	if events[1].Detail["repeats"] != float64(4) || events[1].Path != "/v1/items/5" {
+		t.Fatalf("the second recorded event = %+v, want its own request and repeats 4", events[1])
+	}
+}
+
+// Calls arrive on many connections at once. However they interleave, one event
+// of the kind is recorded and every call is handed its ID.
+func TestCallsOfAKindMadeAtOnceRecordOneEvent(t *testing.T) {
+	buffer, clock, shipped := repeatBuffer(t)
+	const callers, calls = 16, 25
+	handed := make(chan string, callers*calls)
+	var group sync.WaitGroup
+	for caller := 0; caller < callers; caller++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for call := 0; call < calls; call++ {
+				handed <- buffer.Emit(agentapi.Event{
+					EventID: fmt.Sprintf("event-%d-%d", caller, call), CreatedAt: time.Now().UTC(), GrantID: "grant-1",
+					EventType: "request", Protocol: "http", Method: http.MethodGet, Host: "api.example.test",
+					Path: fmt.Sprintf("/v1/items/%d", call), ProxyDecision: "allow", Outcome: "ok", Reason: "connection_allowed",
+				})
+			}
+		}()
+	}
+	group.Wait()
+	close(handed)
+	ids := map[string]int{}
+	for id := range handed {
+		ids[id]++
+	}
+	if len(ids) != 1 {
+		t.Fatalf("calls of one kind were handed %d different event IDs", len(ids))
+	}
+	clock.advance(eventRepeatWindow)
+	if got := buffer.Emit(agentapi.Event{
+		EventID: "event-after", CreatedAt: time.Now().UTC(), GrantID: "grant-1", EventType: "request", Protocol: "http",
+		Method: http.MethodGet, Host: "api.example.test", ProxyDecision: "allow", Outcome: "ok", Reason: "connection_allowed",
+	}); got != "event-after" {
+		t.Fatalf("the call after the window was handed %q", got)
+	}
+	if err := buffer.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	events := shipped()
+	if len(events) != 2 || ids[events[0].EventID] != callers*calls || events[1].Detail["repeats"] != float64(callers*calls-1) {
+		t.Fatalf("shipped events = %+v, want the one recorded and the one after the window with repeats %d", events, callers*calls-1)
+	}
+}
+
+// A kind is who called what and what the proxy did with it. Anything else an
+// event carries differs from call to call without making a new kind.
+func TestWhatMakesTwoCallsTheSameKind(t *testing.T) {
+	buffer, _, _ := repeatBuffer(t)
+	base := func() agentapi.Event {
+		return agentapi.Event{
+			EventID: "event-base", CreatedAt: time.Now().UTC(), GrantID: "grant-1", EventType: "request", Protocol: "http",
+			Method: http.MethodPost, Host: "api.example.test", Port: 443, Path: "/v1/items", StatusCode: http.StatusForbidden,
+			ProxyDecision: "ask", Outcome: "denied", Reason: "agent_access_policy_ask",
+			Detail: map[string]any{"connectionId": "connection-1", "class": "create", "operation": "CreateItem", "path": "/v1/items"},
+		}
+	}
+	if got := buffer.Emit(base()); got != "event-base" {
+		t.Fatalf("the first event was handed %q", got)
+	}
+	for name, change := range map[string]func(*agentapi.Event){
+		"path":       func(event *agentapi.Event) { event.Path, event.Detail["path"] = "/v1/items/9", "/v1/items/9" },
+		"status":     func(event *agentapi.Event) { event.StatusCode = http.StatusBadGateway },
+		"latency":    func(event *agentapi.Event) { event.LatencyMS = 1200 },
+		"bytes":      func(event *agentapi.Event) { event.BytesIn, event.BytesOut = 10, 2048 },
+		"created at": func(event *agentapi.Event) { event.CreatedAt = event.CreatedAt.Add(time.Minute) },
+	} {
+		event := base()
+		event.EventID = "event-same-" + strings.ReplaceAll(name, " ", "-")
+		change(&event)
+		if got := buffer.Emit(event); got != "event-base" {
+			t.Errorf("another %s made a new kind of call: handed %q", name, got)
+		}
+	}
+	for name, change := range map[string]func(*agentapi.Event){
+		"event type":    func(event *agentapi.Event) { event.EventType = "session" },
+		"grant":         func(event *agentapi.Event) { event.GrantID = "grant-2" },
+		"host":          func(event *agentapi.Event) { event.Host = "uploads.example.test" },
+		"method":        func(event *agentapi.Event) { event.Method = http.MethodPut },
+		"decision":      func(event *agentapi.Event) { event.ProxyDecision = "block" },
+		"outcome":       func(event *agentapi.Event) { event.Outcome = "error" },
+		"reason":        func(event *agentapi.Event) { event.Reason = "agent_access_policy_blocked" },
+		"class":         func(event *agentapi.Event) { event.Detail["class"] = "update" },
+		"operation":     func(event *agentapi.Event) { event.Detail["operation"] = "DeleteItem" },
+		"no operation":  func(event *agentapi.Event) { delete(event.Detail, "operation") },
+		"connection ID": func(event *agentapi.Event) { event.Detail["connectionId"] = "connection-2" },
+	} {
+		event := base()
+		event.EventID = "event-other-" + strings.ReplaceAll(name, " ", "-")
+		change(&event)
+		if got := buffer.Emit(event); got != event.EventID {
+			t.Errorf("another %s was counted as the same kind of call: handed %q", name, got)
+		}
+	}
+}
+
+// A refusal is kept on disk until the Console has it. One of a kind already
+// recorded is not written there, and the count the next one carries is still
+// on it when it comes back from the disk.
+func TestARepeatedRefusalIsSpooledOnceAndItsCountSurvivesTheSpool(t *testing.T) {
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	var mu sync.Mutex
+	delivered := map[string]agentapi.Event{}
+	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"temporary","message":"retry","retryable":true,"details":{}}}`))
+			return
+		}
+		var batch agentapi.EventBatchRequest
+		_ = json.NewDecoder(r.Body).Decode(&batch)
+		mu.Lock()
+		for _, event := range batch.Events {
+			delivered[event.EventID] = event
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"schemaVersion":1,"accepted":1,"duplicates":0}`))
+	}))
+	defer console.Close()
+	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoolDirectory := t.TempDir()
+	stateOne, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), "spool-runtime-capability")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bufferOne, err := newEventBuffer(stateOne, time.Hour, spoolDirectory, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &testClock{now: time.Now()}
+	bufferOne.clock = clock.Now
+	refuse := func(id, path string) string {
+		return bufferOne.Emit(agentapi.Event{
+			EventID: id, CreatedAt: time.Now().UTC(), EventType: "request", Protocol: "http", Method: http.MethodGet,
+			Host: "unbound.example.test", Port: 443, Path: path, StatusCode: http.StatusForbidden,
+			ProxyDecision: "block", Outcome: "denied", Reason: "lockdown_unbound_host",
+		})
+	}
+	if got := refuse("event-refused", "/a"); got != "event-refused" {
+		t.Fatalf("the first refusal was handed %q", got)
+	}
+	for index := 0; index < 3; index++ {
+		if got := refuse(fmt.Sprintf("event-counted-%d", index), "/b"); got != "event-refused" {
+			t.Fatalf("a repeated refusal was handed %q, want the recorded event", got)
+		}
+	}
+	if files := spoolJSONFiles(t, spoolDirectory); len(files) != 1 {
+		t.Fatalf("four refusals of one kind spooled %d events, want 1", len(files))
+	}
+	clock.advance(eventRepeatWindow)
+	if got := refuse("event-refused-again", "/c"); got != "event-refused-again" {
+		t.Fatalf("the first refusal after the window was handed %q", got)
+	}
+	if files := spoolJSONFiles(t, spoolDirectory); len(files) != 2 {
+		t.Fatalf("spooled events = %d, want the two recorded ones", len(files))
+	}
+	// The Console is away, so both stay on disk when the proxy stops.
+	if err := bufferOne.Stop(); err == nil {
+		t.Fatal("stopping with the Console away reported nothing")
+	}
+	stateOne.destroy()
+
+	unavailable.Store(false)
+	stateTwo, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), "spool-runtime-capability")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stateTwo.destroy()
+	bufferTwo, err := newEventBuffer(stateTwo, time.Hour, spoolDirectory, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bufferTwo.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(delivered) != 2 {
+		t.Fatalf("delivered events = %+v, want the two recorded ones", delivered)
+	}
+	if _, present := delivered["event-refused"].Detail["repeats"]; present {
+		t.Fatalf("the first refusal says it was repeated: %+v", delivered["event-refused"])
+	}
+	if again := delivered["event-refused-again"]; again.Detail["repeats"] != float64(3) || again.Path != "/c" {
+		t.Fatalf("the refusal after the window = %+v, want repeats 3", again)
+	}
+}
+
+func TestSafeEventDetailKeepsTheRepeatCount(t *testing.T) {
+	// From the proxy it is an int; back from the spool it is a float.
+	for _, count := range []any{7, float64(7)} {
+		if detail := safeEventDetail(map[string]any{"repeats": count}, nil); detail["repeats"] != 7 {
+			t.Fatalf("repeats %T came back as %v", count, detail)
+		}
+	}
+	for _, unsafe := range []any{"7", 7.5, float64(-1), true} {
+		if detail := safeEventDetail(map[string]any{"repeats": unsafe}, nil); len(detail) != 0 {
+			t.Fatalf("repeats %v survived: %v", unsafe, detail)
+		}
+	}
+}
+
+// Leak protection paces its own events and each one names placeholders the
+// others did not, so none is counted in place of being recorded.
+func TestLeakProtectionEventsAreAlwaysRecorded(t *testing.T) {
+	buffer, _, shipped := repeatBuffer(t)
+	for index := 0; index < 3; index++ {
+		id := fmt.Sprintf("event-leak-%d", index)
+		got := buffer.Emit(agentapi.Event{
+			EventID: id, CreatedAt: time.Now().UTC(), EventType: leakEventType, Protocol: "http", Method: http.MethodPost,
+			Host: "api.anthropic.com", Port: 443, Path: "/v1/messages", ProxyDecision: "allow", Outcome: outcomeCensored,
+			Reason: leakReasonFound, Detail: map[string]any{"mode": leakModeCensor, "placeholderCount": 1},
+		})
+		if got != id {
+			t.Fatalf("leak protection event %d was handed %q", index, got)
+		}
+	}
+	if err := buffer.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	events := shipped()
+	if len(events) != 3 {
+		t.Fatalf("shipped %d leak protection events, want 3", len(events))
+	}
+	for _, event := range events {
+		if _, present := event.Detail["repeats"]; present {
+			t.Fatalf("a leak protection event carries a repeat count: %+v", event)
+		}
+	}
+}
+
+// The kinds remembered are bounded: an Agent that calls a new host each time
+// cannot grow the memory without end.
+func TestRememberedKindsOfCallAreBounded(t *testing.T) {
+	var repeats eventRepeats
+	start := time.Now()
+	kind := func(index int) eventKind {
+		return eventKind{eventType: "request", host: fmt.Sprintf("host-%d.example.test", index), method: http.MethodGet}
+	}
+	for index := 0; index < maxEventKinds; index++ {
+		if record, _, _ := repeats.note(kind(index), fmt.Sprintf("event-%d", index), start.Add(time.Duration(index)*time.Millisecond)); !record {
+			t.Fatalf("the first call of kind %d was not recorded", index)
+		}
+	}
+	// Full, and no window has ended: a new kind takes the place of the one
+	// recorded longest ago.
+	soon := start.Add(time.Minute)
+	repeats.note(kind(maxEventKinds), "event-new", soon)
+	if len(repeats.kinds) != maxEventKinds {
+		t.Fatalf("remembered kinds = %d, want %d", len(repeats.kinds), maxEventKinds)
+	}
+	if _, kept := repeats.kinds[kind(0)]; kept {
+		t.Fatal("the kind recorded longest ago was kept")
+	}
+	if _, kept := repeats.kinds[kind(1)]; !kept {
+		t.Fatal("a kind other than the oldest was forgotten")
+	}
+	// A kind that is still remembered is counted; the forgotten one is
+	// recorded again when it comes back.
+	if record, _, recordedID := repeats.note(kind(2), "event-2-again", soon); record || recordedID != "event-2" {
+		t.Fatalf("a remembered kind: record=%v recorded event %q", record, recordedID)
+	}
+	if record, _, _ := repeats.note(kind(0), "event-0-again", soon); !record {
+		t.Fatal("a forgotten kind was not recorded when it came back")
+	}
+	// Once windows have ended, every kind whose window ended goes together.
+	later := soon.Add(eventRepeatWindow)
+	repeats.note(kind(-1), "event-later", later)
+	if len(repeats.kinds) != 1 {
+		t.Fatalf("remembered kinds after every window ended = %d, want 1", len(repeats.kinds))
+	}
+}
+
+// An allowed call's event is dropped when the queue to the Console is full.
+// It does not then stand for its kind for ten minutes: the next call of the
+// kind is recorded, and counts the dropped ones.
+func TestADroppedEventDoesNotStandForItsKind(t *testing.T) {
+	client, _ := eventConsole(t)
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "queue-capability"), "queue-runtime-capability")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.destroy()
+	// Nothing reads this queue, and it holds one event.
+	buffer := &eventBuffer{state: state, input: make(chan agentapi.Event, 1)}
+	allow := func(id, host string) string {
+		return buffer.Emit(agentapi.Event{
+			EventID: id, CreatedAt: time.Now().UTC(), GrantID: "grant-1", EventType: "request", Protocol: "http",
+			Method: http.MethodGet, Host: host, ProxyDecision: "allow", Outcome: "ok", Reason: "connection_allowed",
+		})
+	}
+	allow("event-filling", "other.example.test")
+	for _, id := range []string{"event-dropped-1", "event-dropped-2"} {
+		if got := allow(id, "api.example.test"); got != id {
+			t.Fatalf("a dropped event was handed %q", got)
+		}
+	}
+	if queued := <-buffer.input; queued.EventID != "event-filling" {
+		t.Fatalf("queued event = %+v", queued)
+	}
+	if got := allow("event-recorded", "api.example.test"); got != "event-recorded" {
+		t.Fatalf("the call after the dropped ones was handed %q", got)
+	}
+	if queued := <-buffer.input; queued.EventID != "event-recorded" || queued.Detail["repeats"] != 2 {
+		t.Fatalf("queued event = %+v, want repeats 2", queued)
+	}
+	if got := allow("event-counted", "api.example.test"); got != "event-recorded" {
+		t.Fatalf("a call of the recorded kind was handed %q", got)
+	}
+}
+
+// A refusal tells the client the ID of its event. When the event is one of a
+// kind already recorded, the ID is that of the recorded event, which is the
+// row a human will find in the Console.
+func TestARefusalOfAKindAlreadyRecordedNamesTheRecordedEvent(t *testing.T) {
+	const runtimeCapability = "runtime-repeat-capability"
+	client, shipped := eventConsole(t)
+	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "backend-repeat-capability"), runtimeCapability)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.destroy()
+	events, err := newEventBuffer(state, time.Hour, t.TempDir(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Stop()
+	clock := &testClock{now: time.Now()}
+	events.clock = clock.Now
+	proxy := &httpProxy{state: state, lockdown: true, events: events}
+	refused := func(path string) string {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "http://unbound.example.test"+path, nil)
+		setProxyCapability(request, runtimeCapability)
+		response := httptest.NewRecorder()
+		proxy.ServeHTTP(response, request)
+		if response.Code != http.StatusForbidden || response.Header().Get("X-Phase-Error-Code") != "unbound_host_blocked" {
+			t.Fatalf("GET %s: status=%d code=%s", path, response.Code, response.Header().Get("X-Phase-Error-Code"))
+		}
+		return response.Header().Get(eventIDHeader)
+	}
+	first := refused("/a")
+	if first == "" {
+		t.Fatal("the first refusal carries no event ID")
+	}
+	if second := refused("/b"); second != first {
+		t.Fatalf("a repeated refusal names event %q, want the recorded %q", second, first)
+	}
+	clock.advance(eventRepeatWindow)
+	third := refused("/c")
+	if third == "" || third == first {
+		t.Fatalf("the refusal after the window names event %q, want one of its own", third)
+	}
+	if err := events.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	recorded := shipped()
+	if len(recorded) != 2 || recorded[0].EventID != first || recorded[1].EventID != third || recorded[1].Detail["repeats"] != float64(1) {
+		t.Fatalf("recorded events = %+v, want the first and third refusals, the third with repeats 1", recorded)
 	}
 }

@@ -87,16 +87,19 @@ type requestFailure struct {
 	binding  *binding
 	// eventID is the credential-free ID of the event recorded for this
 	// request, returned to the client so a human can find it in the Console.
+	// For a request of a kind recorded lately it is that recorded event's.
 	eventID string
 	// details are added to the error envelope's details: what the access
 	// policy decided, and a request the Agent can send to get past it.
 	details map[string]any
 }
 
-// eventIDHeader carries the proxy's per-request event ID back to the client.
-// It contains no credential material and matches the event the proxy reports
-// to the Console, so a CLI invocation can be correlated with its upstream
-// forwarding, decision, and completion.
+// eventIDHeader carries the ID of a request's event back to the client. It
+// contains no credential material and matches an event the proxy reports to
+// the Console, so a CLI invocation can be correlated with its upstream
+// forwarding, decision, and completion. A request of a kind recorded lately is
+// counted and has no event of its own: it carries the ID of the recorded one
+// (eventBuffer.Emit).
 const eventIDHeader = "X-Phase-Event-Id"
 
 type tunnelAuthentication struct {
@@ -198,16 +201,12 @@ func (p *httpProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	result := p.process(withBodyReadDeadline(req, http.NewResponseController(w).SetReadDeadline), nil)
 	if result.failure != nil {
-		result.failure.eventID = result.event.EventID
-		p.events.Emit(result.event)
+		result.failure.eventID = p.events.Emit(result.event)
 		writeProxyError(w, result.failure)
 		return
 	}
-	if result.event.EventID != "" {
-		p.events.Emit(result.event)
-	}
 	defer result.response.Body.Close()
-	copyResponse(w, result.response, result.event.EventID)
+	copyResponse(w, result.response, p.events.Emit(result.event))
 }
 
 func (p *httpProxy) process(req *http.Request, tunnelAuth *tunnelAuthentication) processedResponse {
@@ -738,8 +737,7 @@ func (p *httpProxy) mitmConnect(w http.ResponseWriter, req *http.Request, host s
 		bodyWithheld := func() bool { return continueBody != nil && !continueBody.sent.Load() }
 		result := p.process(inner, &authentication)
 		if result.failure != nil {
-			result.failure.eventID = result.event.EventID
-			p.events.Emit(result.event)
+			result.failure.eventID = p.events.Emit(result.event)
 			_ = writeFailureResponse(tlsClient, inner, result.failure)
 			if bodyWithheld() {
 				return
@@ -754,12 +752,9 @@ func (p *httpProxy) mitmConnect(w http.ResponseWriter, req *http.Request, host s
 			p.handleWebSocket(tunnelContext, tlsClient, reader, inner, result, authentication.flow)
 			return
 		}
-		if result.event.EventID != "" {
-			p.events.Emit(result.event)
-		}
 		response := responseForMITMClient(result.response, inner)
-		if result.event.EventID != "" {
-			response.Header.Set(eventIDHeader, result.event.EventID)
+		if eventID := p.events.Emit(result.event); eventID != "" {
+			response.Header.Set(eventIDHeader, eventID)
 		}
 		writeErr := writeTunnelResponse(tlsClient, response)
 		result.response.Body.Close()

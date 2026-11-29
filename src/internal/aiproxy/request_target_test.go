@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -115,6 +116,7 @@ func TestTunnelRefusesARequestTargetThatIsNotAPath(t *testing.T) {
 		t.Fatalf("an ordinary request: status=%d forwarded=%d", response.StatusCode, seen())
 	}
 
+	handed := map[string]bool{}
 	for name, requestLine := range map[string]string{
 		"a path rule":                     "DELETE x:https://" + authority + "/admin/users/1",
 		"a class rule":                    "POST x:https://" + authority + "/graphql",
@@ -128,6 +130,7 @@ func TestTunnelRefusesARequestTargetThatIsNotAPath(t *testing.T) {
 			response.Header.Get("X-Phase-Event-Id") == "" || strings.Contains(body, packagedLive) {
 			t.Errorf("%s: status=%d code=%s body=%s", name, response.StatusCode, response.Header.Get("X-Phase-Error-Code"), body)
 		}
+		handed[response.Header.Get("X-Phase-Event-Id")] = true
 		if seen() != 1 {
 			t.Fatalf("%s reached the upstream: %v", name, forwarded)
 		}
@@ -156,8 +159,10 @@ func TestTunnelRefusesARequestTargetThatIsNotAPath(t *testing.T) {
 			t.Errorf("event for a refused request target = %+v", event)
 		}
 	}
-	if len(refused) != 6 {
-		t.Fatalf("events for refused request targets = %d, want 6", len(refused))
+	// The six refusals are of three kinds, one for each method, and a kind is
+	// recorded once. Each refusal named the recorded event of its kind.
+	if len(refused) != 3 || !reflect.DeepEqual(handed, refused) {
+		t.Fatalf("events for refused request targets = %v, want the 3 the refusals named: %v", refused, handed)
 	}
 }
 

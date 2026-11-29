@@ -1678,6 +1678,8 @@ func TestAWSResponseCarryingMintedCredentialsIsScrubbedAndRecorded(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The three calls below are of one kind, and the event of each is read.
+	recordEveryEvent(events)
 	body, contentType := stsBody, "text/xml"
 	proxy := &httpProxy{state: state, events: events, transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{
