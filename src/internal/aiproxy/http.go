@@ -430,15 +430,15 @@ func (p *httpProxy) authenticateProxyRequest(w http.ResponseWriter, req *http.Re
 		*req = *req.WithContext(context.WithValue(req.Context(), selectedConnectionContextKey{}, selection))
 		return true
 	}
+	// A request without the proxy's current password is refused and leaves no
+	// event. It is most often a program started before the proxy was replaced,
+	// still holding the old one: Phase's own plumbing, and nothing an Agent did
+	// with a Connection.
 	w.Header().Set("Proxy-Authenticate", `Basic realm="Phase Agent session"`)
-	failure := &requestFailure{
+	writeProxyError(w, &requestFailure{
 		status: http.StatusProxyAuthRequired, code: "invalid_runtime_capability",
-		message: "A valid Phase AI runtime capability is required.", decision: "auth_deny", reason: "invalid_runtime_capability",
-	}
-	if p.events != nil {
-		p.events.Emit(makeEvent(nil, req, failure.decision, "denied", failure.reason, failure.status, 0, ""))
-	}
-	writeProxyError(w, failure)
+		message: "A valid Phase AI runtime capability is required.",
+	})
 	return false
 }
 

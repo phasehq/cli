@@ -48,10 +48,13 @@ func (h *manifestHandler) ServeManifestHTTP(w http.ResponseWriter, req *http.Req
 		h.writeManifestFailure(w, req, http.StatusBadRequest, "invalid_agent_manifest_request", "unclassifiable_request")
 		return
 	}
-	h.serveManifest(w, req, ManifestHost, ManifestPath)
+	h.serveManifest(w, req)
 }
 
-func (h *manifestHandler) serveManifest(w http.ResponseWriter, req *http.Request, eventHost, eventPath string) {
+// serveManifest answers with the session's setup. A manifest that was served
+// leaves no event: it is Phase's own plumbing, asked for before every wrapped
+// command, and says nothing of what the Agent did. One that was refused does.
+func (h *manifestHandler) serveManifest(w http.ResponseWriter, req *http.Request) {
 	discover, err := h.state.client.Discover(req.Context(), h.state.sessionUID, h.state.currentBackendCredential())
 	if err != nil {
 		h.writeManifestFailure(w, req, http.StatusBadGateway, "agent_manifest_discover_failed", "backend_discover_failed")
@@ -108,9 +111,6 @@ func (h *manifestHandler) serveManifest(w http.ResponseWriter, req *http.Request
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	_, _ = w.Write(payload)
-	if h.events != nil {
-		h.events.Emit(newRequestEvent(nil, req.Method, eventHost, 80, eventPath, "allow", "ok", "agent_manifest", http.StatusOK, 0, "none"))
-	}
 }
 
 // withRetiredEnvironment puts back the variables that custom Connections

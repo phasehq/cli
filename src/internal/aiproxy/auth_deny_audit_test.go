@@ -2,116 +2,100 @@ package aiproxy
 
 import (
 	"bufio"
-	"encoding/json"
-	"io"
+	"encoding/base64"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/phasehq/cli/internal/agentapi"
 )
 
-// Anyone who can reach the listener can send a request without a capability.
-// The denial it produces is durable, so its request-derived fields must pass
-// Console's validation however the client shaped them; otherwise the refused
-// batch would block every later one until the spool filled and the proxy
-// stopped.
-func TestUnauthenticatedRequestsProduceDenialsConsoleAccepts(t *testing.T) {
-	identifier := regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
-	control := regexp.MustCompile(`[\x00-\x1f\x7f]`)
-	var rejected atomic.Int32
-	var mu sync.Mutex
-	accepted := map[string]struct{}{}
-	acceptedCount := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(accepted)
+// oddlyShapedRequests are requests whose method, authority or path the Console
+// would refuse in an event, or that hold a credential-shaped value. extra is
+// put in each as a header line.
+func oddlyShapedRequests(extra string) []string {
+	return []string{
+		"GET http://api.example.test/AKIA0123456789ABCDEF HTTP/1.1\r\nHost: api.example.test\r\n" + extra + "\r\n",
+		"GET! http://api.example.test/ HTTP/1.1\r\nHost: api.example.test\r\n" + extra + "\r\n",
+		"GET / HTTP/1.1\r\nHost: " + strings.Repeat("h", 513) + "\r\n" + extra + "\r\n",
+		"GET http://api.example.test/ HTTP/1.0\r\n" + extra + "\r\n",
+		strings.Repeat("M", 33) + " http://api.example.test/ HTTP/1.1\r\nHost: api.example.test\r\n" + extra + "\r\n",
 	}
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var batch agentapi.EventBatchRequest
-		_ = json.Unmarshal(body, &batch)
-		for _, event := range batch.Events {
-			// Console's rules for the request-derived fields.
-			if event.Method == "" || len(event.Method) > 32 || !identifier.MatchString(event.Method) ||
-				event.Host == "" || len(event.Host) > 512 || control.MatchString(event.Host) ||
-				len(event.Path) > 4096 {
-				rejected.Add(1)
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"error":{"code":"invalid_agent_event_batch","message":"invalid","retryable":false,"details":{}}}`))
-				return
-			}
-		}
-		// Delivery is idempotent by EventID: the spool may re-send a durable
-		// event before its acknowledgement lands, so count distinct events.
-		mu.Lock()
-		for _, event := range batch.Events {
-			accepted[event.EventID] = struct{}{}
-		}
-		mu.Unlock()
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"schemaVersion":1,"accepted":1,"duplicates":0}`))
-	}))
-	defer console.Close()
-	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
+}
+
+// sendRaw writes one request to the proxy as written and returns the status
+// line of the answer.
+func sendRaw(t *testing.T, address, raw string) string {
+	t.Helper()
+	connection, err := net.Dial("tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := connection.Write([]byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	status, err := bufio.NewReader(connection).ReadString('\n')
+	if err != nil {
+		t.Fatalf("request %q: %v", raw, err)
+	}
+	return status
+}
+
+// Anyone who can reach the listener can send a request without the proxy's
+// password, and a program started before the proxy was replaced sends its old
+// one with every call. Each is answered 407 and leaves no event: nothing is
+// kept on disk for it and nothing is sent to the Console, however the request
+// was shaped.
+func TestRequestsWithoutTheProxyPasswordAreRefusedAndLeaveNoEvent(t *testing.T) {
+	client, shipped := eventConsole(t)
 	state, err := newRuntimeStateWithCapability(emptyProxySession(t, client, "spool-capability"), "spool-runtime-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer state.destroy()
-	events, err := newEventBuffer(state, 10*time.Millisecond, t.TempDir(), 1<<20)
+	spoolDirectory := t.TempDir()
+	events, err := newEventBuffer(state, time.Hour, spoolDirectory, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer events.Stop()
-	proxy := httptest.NewServer(&httpProxy{state: state, events: events})
+	proxy := httptest.NewServer(&httpProxy{state: state, events: events, lockdown: true})
 	defer proxy.Close()
 
-	requests := []string{
-		"GET http://api.example.test/ HTTP/1.0\r\n\r\n",
-		"GET! http://api.example.test/ HTTP/1.1\r\nHost: api.example.test\r\n\r\n",
-		strings.Repeat("M", 33) + " http://api.example.test/ HTTP/1.1\r\nHost: api.example.test\r\n\r\n",
-		"GET / HTTP/1.1\r\nHost: " + strings.Repeat("h", 513) + "\r\n\r\n",
-		"GET http://api.example.test/AKIA0123456789ABCDEF HTTP/1.1\r\nHost: api.example.test\r\n\r\n",
+	stale := "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("phase:the-password-of-an-earlier-proxy")) + "\r\n"
+	for _, extra := range []string{"", stale} {
+		for _, raw := range oddlyShapedRequests(extra) {
+			if status := sendRaw(t, proxy.Listener.Addr().String(), raw); !strings.Contains(status, "407") {
+				t.Fatalf("request %q: status %q", raw, status)
+			}
+		}
 	}
-	for _, raw := range requests {
-		connection, dialErr := net.Dial("tcp", proxy.Listener.Addr().String())
-		if dialErr != nil {
-			t.Fatal(dialErr)
-		}
-		_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
-		if _, writeErr := connection.Write([]byte(raw)); writeErr != nil {
-			t.Fatal(writeErr)
-		}
-		status, readErr := bufio.NewReader(connection).ReadString('\n')
-		_ = connection.Close()
-		if readErr != nil || !strings.Contains(status, "407") {
-			t.Fatalf("request %q: status %q err %v", raw, status, readErr)
-		}
+	// The answer says what it always said.
+	request := httptest.NewRequest(http.MethodGet, "http://api.example.test/", nil)
+	response := httptest.NewRecorder()
+	(&httpProxy{state: state, events: events}).ServeHTTP(response, request)
+	if response.Code != http.StatusProxyAuthRequired || response.Header().Get("X-Phase-Error-Code") != "invalid_runtime_capability" ||
+		response.Header().Get("Proxy-Authenticate") != `Basic realm="Phase Agent session"` || response.Header().Get(eventIDHeader) != "" ||
+		!strings.Contains(response.Body.String(), `"code":"invalid_runtime_capability"`) ||
+		!strings.Contains(response.Body.String(), `"message":"A valid Phase AI runtime capability is required."`) {
+		t.Fatalf("refusal: status=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for acceptedCount() < len(requests) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	if files := spoolJSONFiles(t, spoolDirectory); len(files) != 0 {
+		t.Fatalf("refusals for a missing password spooled %d events, want none", len(files))
 	}
-	if got := acceptedCount(); got != len(requests) {
-		t.Fatalf("Console accepted %d distinct denials, want %d (rejected batches: %d)", got, len(requests), rejected.Load())
+	if err := events.Stop(); err != nil {
+		t.Fatal(err)
 	}
-	if rejected.Load() != 0 {
-		t.Fatalf("Console rejected %d batches", rejected.Load())
+	if recorded := shipped(); len(recorded) != 0 {
+		t.Fatalf("refusals for a missing password were recorded: %+v", recorded)
 	}
 	select {
 	case fatal := <-state.fatal:
-		t.Fatalf("unauthenticated requests stopped the proxy: %v", fatal)
+		t.Fatalf("requests without the password stopped the proxy: %v", fatal)
 	default:
 	}
 }

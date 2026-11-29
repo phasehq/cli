@@ -132,10 +132,10 @@ func (b *eventBuffer) safe(event *agentapi.Event) bool {
 }
 
 // Request-derived fields are the only part of an event the Agent controls, and
-// an unauthenticated client can put anything in them before it is refused. A
-// denial still has to be recorded, so an unsafe value is replaced instead of
-// treated as a redaction failure; every other field is written by the proxy,
-// and an unsafe value there still fails closed in safe().
+// it can put anything in them before its request is refused. A denial still
+// has to be recorded, so an unsafe value is replaced instead of treated as a
+// redaction failure; every other field is written by the proxy, and an unsafe
+// value there still fails closed in safe().
 func redactRequestFields(event *agentapi.Event, secrets []string, registered func(string) bool) {
 	if event.Method == "" || len(event.Method) > maxEventMethodLength ||
 		!eventIdentifier.MatchString(event.Method) || !safeEventText(event.Method, secrets) || registered(event.Method) {

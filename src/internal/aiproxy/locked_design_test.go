@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -274,6 +275,8 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 		liveSecret        = "live-upstream-secret"
 	)
 	var discoverCalls, roundTrips, dials atomic.Int32
+	var recordedMu sync.Mutex
+	recorded := map[string]agentapi.Event{}
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case strings.HasSuffix(req.URL.Path, "/discover/"):
@@ -286,6 +289,13 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 				"configEnv": map[string]string{"SAFE": "value"}, "connections": []any{},
 			})
 		case strings.HasSuffix(req.URL.Path, "/events/"):
+			var batch agentapi.EventBatchRequest
+			_ = json.NewDecoder(req.Body).Decode(&batch)
+			recordedMu.Lock()
+			for _, event := range batch.Events {
+				recorded[event.EventID] = event
+			}
+			recordedMu.Unlock()
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"schemaVersion":1,"accepted":1,"duplicates":0}`))
 		default:
@@ -419,6 +429,28 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 	}
 	if discoverCalls.Load() != 1 || roundTrips.Load() != 0 || dials.Load() != 0 {
 		t.Fatalf("invalid manifest request escaped boundary: discover=%d roundTrips=%d dials=%d", discoverCalls.Load(), roundTrips.Load(), dials.Load())
+	}
+
+	// The manifest that was served and the two requests without the proxy's
+	// password are Phase's own plumbing and leave no event. The manifest
+	// requests that were refused do.
+	if err := events.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	recordedMu.Lock()
+	defer recordedMu.Unlock()
+	refusedManifests := map[string]bool{}
+	for _, event := range recorded {
+		if event.Outcome == "ok" || event.StatusCode == http.StatusOK || event.StatusCode == http.StatusProxyAuthRequired ||
+			event.ProxyDecision == "auth_deny" || event.Reason == "agent_manifest" || event.Reason == "invalid_runtime_capability" {
+			t.Errorf("an event was recorded for Phase's own plumbing: %+v", event)
+		}
+		if event.Host == ManifestHost && event.Path == ManifestPath && event.Reason == "unclassifiable_request" && event.Outcome == "denied" {
+			refusedManifests[event.Method] = true
+		}
+	}
+	if !refusedManifests[http.MethodPost] || !refusedManifests[http.MethodGet] {
+		t.Fatalf("refused manifest requests were not recorded: %+v", recorded)
 	}
 }
 

@@ -252,7 +252,7 @@ func stringContainsAny(value string, candidates ...string) bool {
 	return false
 }
 
-func TestUnauthenticatedRequestFieldsAreRedactedInsteadOfStoppingTheProxy(t *testing.T) {
+func TestRequestFieldsOfADenialAreRedactedInsteadOfStoppingTheProxy(t *testing.T) {
 	var mu sync.Mutex
 	var received []agentapi.Event
 	var calls atomic.Int32
@@ -283,18 +283,18 @@ func TestUnauthenticatedRequestFieldsAreRedactedInsteadOfStoppingTheProxy(t *tes
 	}
 	defer buffer.Stop()
 
-	// Anyone can send a request without a capability; its path and authority
-	// are theirs to choose, and a credential-shaped value there must neither
-	// be recorded nor take the proxy down.
+	// A refused request's method, path and authority are its sender's to
+	// choose, and a credential-shaped value there must neither be recorded nor
+	// take the proxy down.
 	buffer.Emit(agentapi.Event{
-		EventID: "event-auth-deny", CreatedAt: time.Now().UTC(), EventType: "request", Protocol: "http",
+		EventID: "event-denial", CreatedAt: time.Now().UTC(), EventType: "request", Protocol: "http",
 		Method: "G\x00ET", Host: "psx_sess_forged_host", Path: "/AKIA0123456789ABCDEF/spool-capability",
-		ProxyDecision: "auth_deny", Outcome: "denied", Reason: "invalid_runtime_capability",
+		ProxyDecision: "block", Outcome: "denied", Reason: "lockdown_unbound_host",
 	})
 	waitForAtomic(t, &calls, 1)
 	select {
 	case err := <-state.fatal:
-		t.Fatalf("an unauthenticated request stopped the proxy: %v", err)
+		t.Fatalf("a refused request stopped the proxy: %v", err)
 	default:
 	}
 	mu.Lock()
@@ -304,11 +304,11 @@ func TestUnauthenticatedRequestFieldsAreRedactedInsteadOfStoppingTheProxy(t *tes
 	// must carry the redacted fields and none the original ones.
 	delivered := 0
 	for _, event := range received {
-		if event.EventID != "event-auth-deny" {
+		if event.EventID != "event-denial" {
 			t.Fatalf("unexpected event delivered: %+v", event)
 		}
 		delivered++
-		if event.Method != "UNKNOWN" || event.Host != "redacted.invalid" || event.Path != "/redacted" || event.ProxyDecision != "auth_deny" {
+		if event.Method != "UNKNOWN" || event.Host != "redacted.invalid" || event.Path != "/redacted" || event.ProxyDecision != "block" {
 			t.Fatalf("request fields were not redacted: %+v", event)
 		}
 	}
