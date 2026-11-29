@@ -29,9 +29,11 @@ import (
 //
 // And the proxy does not know of model traffic that is passing it unread, for the
 // tool the command runs under: a tool that keeps refusing the proxy's certificate
-// and is handed to its service as it came, or one that sends its model traffic to a
-// service the proxy cannot read. A command no tool started is answered yes while the
-// proxy is in the path, and told which tools are passing unread.
+// and is handed to its service as it came, one that sends its model traffic to a
+// service the proxy cannot read, or one that has just sent a model host something
+// the proxy could not read, where the host's rule counts that (countUnread). A
+// command no tool started is answered yes while the proxy is in the path, and told
+// which tools are passing unread.
 //
 // Nothing is asked of the command itself: not who started it, nor why.
 
@@ -165,6 +167,16 @@ func (g *leakGuard) toolUnread(match *leakHostMatch, reason string) (ended func(
 		return func() {}
 	}
 	return g.passing.passing(match.harness, match.key.host, reason)
+}
+
+// countUnread records, on a host whose rule counts it (leakHostRule.CountUnread),
+// that something a tool sent went on without being read. It is a moment and not
+// a connection, so the tool counts as unread for unreadPeriod from now.
+func (g *leakGuard) countUnread(scan *leakScan) {
+	if g == nil || scan == nil || scan.unread == "" || scan.match == nil || !scan.match.rule.CountUnread {
+		return
+	}
+	g.toolUnread(scan.match, scan.unread)()
 }
 
 // noteControl records that the connection from remoteAddr carries a control request

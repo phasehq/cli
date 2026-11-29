@@ -162,8 +162,9 @@ type InterceptionResponse struct {
 }
 
 // UnreadTool is an AI tool whose model traffic is passing the proxy unread: where
-// it is going, and why (tls_refused, model_host_elsewhere, or why a connection to
-// a host that takes only its own client's TLS was handed over).
+// it is going, and why (tls_refused, model_host_elsewhere, why a connection to
+// a host that takes only its own client's TLS was handed over, or why a body or a
+// message the tool sent a host that counts such things went on without being read).
 type UnreadTool struct {
 	Tool   string `json:"tool"`
 	Host   string `json:"host"`

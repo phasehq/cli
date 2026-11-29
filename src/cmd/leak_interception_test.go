@@ -106,11 +106,12 @@ func TestWhatARefusedAgentIsTold(t *testing.T) {
 		refusal interceptionRefusal
 		want    string
 	}{
-		"nothing took the values":          {interceptionRefusal{}, errLeakModelTrafficUnread.Error()},
-		"the tunnel carried nothing":       {interceptionRefusal{tunnel: true}, errLeakTunnelNotCapturing.Error()},
-		"leak protection off":              {interceptionRefusal{off: true, tunnel: true}, errLeakProtectionOff.Error()},
-		"the tool is unread, said first":   {interceptionRefusal{unread: &unread, tunnel: true, off: true}, "Phase is not reading OpenCode's model traffic right now: its connection to opencode.ai was handed on unread. So no secret values were handed out. Run phase status to see why."},
-		"a tool listed under another name": {interceptionRefusal{unread: &leakguard.Interception{Reason: leakguard.ReasonToolUnread, Tool: "claude"}}, errLeakModelTrafficUnread.Error()},
+		"nothing took the values":              {interceptionRefusal{}, errLeakModelTrafficUnread.Error()},
+		"the tunnel carried nothing":           {interceptionRefusal{tunnel: true}, errLeakTunnelNotCapturing.Error()},
+		"leak protection off":                  {interceptionRefusal{off: true, tunnel: true}, errLeakProtectionOff.Error()},
+		"the tool is unread, said first":       {interceptionRefusal{unread: &unread, tunnel: true, off: true}, "Phase is not reading OpenCode's model traffic right now: its connection to opencode.ai was handed on unread. So no secret values were handed out. Run phase status to see why."},
+		"the tool sent what could not be read": {interceptionRefusal{unread: &leakguard.Interception{Reason: leakguard.ReasonToolUnread, Tool: "claude", Unread: []leakguard.UnreadTool{{Tool: "claude", Host: "api.anthropic.com", Reason: "message_binary"}}}}, "Phase is not reading Claude Code's model traffic right now: something it sent to api.anthropic.com could not be read, reason message_binary. So no secret values were handed out. Values are handed out again once a minute has passed without that happening."},
+		"a tool listed under another name":     {interceptionRefusal{unread: &leakguard.Interception{Reason: leakguard.ReasonToolUnread, Tool: "claude"}}, errLeakModelTrafficUnread.Error()},
 	} {
 		if got := test.refusal.err().Error(); got != test.want {
 			t.Errorf("%s: %q", name, got)

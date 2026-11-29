@@ -298,6 +298,7 @@ func (p *httpProxy) pumpLeakFrames(reader *bufio.Reader, upstream io.Writer, dow
 			// The bytes say what the message is, as they do for a request body:
 			// JSON sent in a binary frame is JSON.
 			rewritten = guard.readPayload(scan, message, "message")
+			scan.leaveBinary(leakScopeMessage, request.URL.Path)
 		}
 		out := held
 		verdict := scan.verdict(rewritten != nil)

@@ -946,6 +946,20 @@ in a body or a message stops a request.
 | a body that cannot be decoded, on a host that speaks Connect | reported, and it is reported as unread; never blocks | reported as unread |
 | a body or message over 40 MiB, or a message in more than 4096 frames | not read: passes, reported as unread | |
 
+On a host whose entry says `countUnread`, which today is `api.anthropic.com`
+and no other, what goes on without being read also counts against the tool
+that sent it: a body or a message reported as unread for any reason in this
+document, and one that is not text and was not blocked, which is then
+reported as unread too (`body_binary`, `scope` `request`; `message_binary`,
+`scope` `message`). Conversation content there is text and nothing else, so
+other bytes may be content sent a way the proxy has no reader for. All of it
+is sent on exactly as it would be without the entry. The tool is listed as
+unread for a minute from the last time (`POST /v1/interception`, below), and
+it counts each time, whether or not an event was due. The entry's
+`binaryPaths` are the path prefixes where bytes that are not text are
+expected and are not counted: `/api/ws/speech_to_text/`, where Claude Code's
+dictation sends audio over a WebSocket.
+
 `observe` reads the same way and never replaces or blocks. A blocked request
 is refused:
 
@@ -1255,13 +1269,23 @@ asked for. The answer is yes when two things hold.
 
 **The proxy knows of no model traffic of the command's tool passing it
 unread.** A tool is listed as unread while one of its connections that goes on
-unread is open, and for a minute after one was opened:
+unread is open, and for a minute after one was opened; and for a minute after
+it last sent a host whose entry says `countUnread` something that went on
+without being read:
 
 | `reason` | The tool |
 |---|---|
 | `tls_refused` | keeps refusing the proxy's certificate, and its connection is handed to the service as it came |
 | `model_host_elsewhere` | sends its model traffic to a model service the proxy does not read: Amazon Bedrock, Google Vertex AI or Azure, by the host's name |
 | any reason a connection to a host that takes only its own client's TLS is handed over | as for that host in `GET /v1/status` |
+| `body_binary`, `message_binary` | sent a `countUnread` host a body or a WebSocket message that is not text, off the entry's `binaryPaths` |
+| any other `body_…` or `message_…` reason of an `unread` event (`body_undecodable`, `body_over_limit`, `body_streamed`, `message_compressed`) | sent a `countUnread` host a body or a message the proxy could not read |
+
+The last two say what the tool has just done, not what it will do: the body
+or message that could not be read has gone to the service by the time it
+counts. They stop further values being handed to a tool that is talking to
+its model in a way the proxy cannot read. They do not take back a value the
+tool already holds.
 
 The tool is the one the command runs under: for the engine, the nearest AI
 tool above the program that sent the question (`owner.ToolAbove`), which the

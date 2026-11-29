@@ -54,6 +54,10 @@ const (
 	// Why a body went on unread: its length was not stated, and its kind may
 	// never end or no byte of it came for leakBodyIdle.
 	leakReasonStreamed = "body_streamed"
+	// Why a body or a message that was looked at counts as unread on a host
+	// whose rule says so (leakHostRule.CountUnread): it is not text.
+	leakReasonBodyBinary    = "body_binary"
+	leakReasonMessageBinary = "message_binary"
 
 	// Why a whole connection to a host that takes only its own client's TLS
 	// was passed through unread: its first bytes were not one whole
@@ -242,6 +246,27 @@ func (s *leakScan) addFixed(matches []censor.Match, where string, canBlock bool)
 // leaveUnread marks the scan as covering something that was not read.
 func (s *leakScan) leaveUnread(reason, scope string) {
 	s.unread, s.scope = reason, scope
+}
+
+// leaveBinary marks what readPayload has just read as left unread when it was
+// not text, on a host whose rule counts that (leakHostRule.CountUnread) and
+// off the paths where the rule expects such bytes. They were looked at as
+// binary is and go on as they came. Bytes a known value was found in are not
+// marked: that is a finding, which blocks, and not something left unread.
+func (s *leakScan) leaveBinary(scope, path string) {
+	if s.text || s.block || s.match == nil || !s.match.rule.CountUnread {
+		return
+	}
+	for _, prefix := range s.match.rule.BinaryPaths {
+		if strings.HasPrefix(path, prefix) {
+			return
+		}
+	}
+	reason := leakReasonBodyBinary
+	if scope == leakScopeMessage {
+		reason = leakReasonMessageBinary
+	}
+	s.leaveUnread(reason, scope)
 }
 
 // replaced is how many distinct placeholders were actually put in place of a
@@ -531,6 +556,7 @@ func (p *httpProxy) inspectForLeaks(req, upstream *http.Request, binding *bindin
 		rewritten = guard.readProtobuf(scan, decoded, "body")
 	} else {
 		rewritten = guard.readPayload(scan, decoded, "body")
+		scan.leaveBinary(leakScopeRequest, req.URL.Path)
 	}
 	stopped := p.finishLeakScan(req, upstream, binding, host, port, scan, rewritten, encoding, started)
 	p.observeRead(scan, host, req.URL.EscapedPath(), original, rewritten, stopped != nil, began)
@@ -682,7 +708,12 @@ func (s *leakScan) stateKey(host string) leakStateKey {
 // history is sent with every model request, and an event per request would
 // say the same thing thousands of times.
 func (p *httpProxy) emitLeakEvent(binding *binding, req *http.Request, host string, port int, scan *leakScan, status int, started time.Time) {
-	if p.events == nil || p.leak == nil {
+	if p.leak == nil {
+		return
+	}
+	// What was left unread counts against its tool each time, reported or not.
+	p.leak.countUnread(scan)
+	if p.events == nil {
 		return
 	}
 	key, kept := scan.stateKey(host), p.leak.memoryOf(scan.match)

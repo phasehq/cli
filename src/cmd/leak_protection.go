@@ -74,6 +74,12 @@ func unreadWhy(unread leakguard.UnreadTool) (why, fix string) {
 		return "it sends its model traffic to " + unread.Host + ", which Phase cannot read",
 			"Point the tool back at its own provider to use secrets with it."
 	}
+	// One body or message that went on unread, which the proxy names body_… or
+	// message_…: nothing was handed over, and it clears by itself.
+	if strings.HasPrefix(unread.Reason, "body_") || strings.HasPrefix(unread.Reason, "message_") {
+		return "something it sent to " + unread.Host + " could not be read, reason " + unread.Reason,
+			"Values are handed out again once a minute has passed without that happening."
+	}
 	return "its connection to " + unread.Host + " was handed on unread", "Run phase status to see why."
 }
 

@@ -50,6 +50,18 @@ type leakHostRule struct {
 	// Any other body there is overwritten in place too unless its type says
 	// text or JSON, and nothing found in a body stops a request.
 	Connect bool `json:"connect,omitempty"`
+	// CountUnread says that what goes to this host without being read counts
+	// against the tool that sent it, as a connection handed on unread does:
+	// for unreadPeriod afterwards the tool's model traffic is not known to be
+	// read, and an Agent's commands under it are handed no values. It covers
+	// a body or a message left unread for any reason, and one that is not
+	// text: conversation content on such a host is text and nothing else, so
+	// other bytes may be content sent a way the proxy has no reader for. All
+	// of it is sent on as it would be without this.
+	CountUnread bool `json:"countUnread,omitempty"`
+	// BinaryPaths are the path prefixes of such a host where bytes that are
+	// not text are what is expected, and are not counted.
+	BinaryPaths []string `json:"binaryPaths,omitempty"`
 	// Reason says why an unread host is not inspected.
 	Reason string `json:"reason,omitempty"`
 }
@@ -68,9 +80,16 @@ type leakHostTable []leakHarness
 
 // A provider's API is the same host with the same paths whichever tool calls
 // it, so its rule is written once and listed under each tool that uses it.
+//
+// Anthropic's is the one host where what is not read counts against the tool
+// (CountUnread). Claude Code's dictation sends audio there over a WebSocket,
+// on the one path where bytes that are not text are expected.
 var (
-	anthropicAPIHost = leakHostRule{Host: "api.anthropic.com", Treatment: leakTreatmentInspect, ConversationPaths: []string{"/v1/messages"}}
-	openAIAPIHost    = leakHostRule{Host: "api.openai.com", Treatment: leakTreatmentInspect, ConversationPaths: []string{"/v1/responses", "/v1/chat/completions", "/v1/completions"}}
+	anthropicAPIHost = leakHostRule{
+		Host: "api.anthropic.com", Treatment: leakTreatmentInspect, ConversationPaths: []string{"/v1/messages"},
+		CountUnread: true, BinaryPaths: []string{"/api/ws/speech_to_text/"},
+	}
+	openAIAPIHost = leakHostRule{Host: "api.openai.com", Treatment: leakTreatmentInspect, ConversationPaths: []string{"/v1/responses", "/v1/chat/completions", "/v1/completions"}}
 )
 
 // The order of the tools matters behind the environment proxy, where a host
