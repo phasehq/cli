@@ -5,6 +5,7 @@
 - Provider-specific failures may keep the provider's native error format.
 - Proxy control failures use a structured Phase error with a `code`. `agent_control_forward_failed` means the proxy could not reach the Phase Console to forward a control call; try again later or tell the human.
 - `agent_access_policy_ask`, `agent_access_policy_blocked`, and `agent_access_expired` are decisions about this Workflow's access, not outages: see `phase ai guide access-rules`. Do not retry unchanged and do not switch credentials.
+- `agent_access_revoked`: Phase has ended this access altogether. The Agent or its Workflow was disabled or deleted, or its token was deleted or has expired. The proxy stops when it learns this, and trying again does not help. Tell the human: a member restores the access in the Phase Console, or the human signs in again with `phase auth`. Do not look for other credentials.
 - `ambiguous_agent_binding`: several Connections match the call; choose one (below) or ask the human which to use.
 - `unbound_host_blocked`: no Connection covers the host; see "Hosts without a Connection" in `phase ai guide custom-http`.
 - TLS or CA errors while Phase is active mean bootstrap or trust is broken; never add an insecure flag. Keep hostname verification enabled. If a managed client cannot use Phase's trust configuration, stop that Phase operation and surface the error.

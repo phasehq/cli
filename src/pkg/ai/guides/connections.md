@@ -20,7 +20,7 @@ phase ai exec --connection <connection-id> -- <provider-command> [args...]
 
 When exactly one suitable Connection exists, `--connection` may be omitted. `phase ai exec` establishes or reuses the authenticated runtime itself and must not be wrapped in another Phase command. It is the explicit managed-execution boundary, not a workaround for a broken hook, sandbox, TLS setup, or unrelated command. Never silently retry it with ambient credentials.
 
-The durable Phase login token and backend session credential stay inside the Phase CLI. The proxy URL password authenticates only to the active `phase ai run`, `phase ai exec` or hook runtime. Never inspect, print, log, persist, or transmit decoys, the authenticated proxy URL, or credential-like environment values.
+The durable Phase login token stays inside the Phase CLI. The proxy URL password authenticates only to the active `phase ai run`, `phase ai exec` or hook runtime. Never inspect, print, log, persist, or transmit decoys, the authenticated proxy URL, or credential-like environment values.
 
 ## Discover what Phase can manage
 
@@ -87,7 +87,7 @@ Content-Type: application/json
 
 `credential_update` must not include `serviceType`. Base the request on the provider error and the human's requested operation. Ask for the narrowest practical provider permission; do not claim Phase can edit the third-party account itself.
 
-Without an `action`, only `setup` and `credential_update` are valid request kinds. Do not send a session ID, credential values, matchers, or fields not shown here. `relatedRequestId` may link a credential update to an earlier request. Requests with an `action` are described in the custom-http, access-rules, app-secrets and workflow-context guides.
+Without an `action`, only `setup` and `credential_update` are valid request kinds. Do not send a Workflow ID, credential values, matchers, or fields not shown here: the proxy names the Workflow itself. `relatedRequestId` may link a credential update to an earlier request. Requests with an `action` are described in the custom-http, access-rules, app-secrets and workflow-context guides.
 
 ## Show the Console link and wait
 
@@ -111,4 +111,4 @@ After a resolved request, retry the original command. If it still fails, fetch s
 
 ## The manifest is not for Agents
 
-The runtime fetches the full manifest itself when it builds a managed command environment. Do not fetch it from an Agent shell, print it, or write it to disk; `/v1/status` is the inspection surface. The manifest holds public CA data, destinations, stable decoys, and the process environment plan; it never holds live credentials, the login token, the backend session credential, or the CA private key.
+The runtime fetches the full manifest itself when it builds a managed command environment. Do not fetch it from an Agent shell, print it, or write it to disk; `/v1/status` is the inspection surface. The manifest holds public CA data, destinations, stable decoys, and the process environment plan; it never holds live credentials, the login token, or the CA private key.

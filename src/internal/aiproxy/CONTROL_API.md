@@ -25,7 +25,7 @@ All IDs, URLs and values in the examples are dummies.
 | Content type | JSON in, JSON out. `Cache-Control: no-store` on every control response. |
 | Query strings | Rejected (400 `invalid_control_query`) except `?wait=` on request creation/polling and `?serviceType=` on context. |
 | Browser safety | A `POST` carrying `Origin`, `Referer` or a `Sec-Fetch-Site` other than `none` is refused with 403 `browser_control_mutation_rejected`. |
-| Control intent | `POST /v1/revoke` and `POST /v1/rotate` take no body, so a client that follows an upstream's redirect could send one with the Agent's proxy credentials. They require `X-Phase-Control: 1`, which the CLI's own callers set and a redirected request does not carry; without it they answer 403 `control_intent_required`. |
+| Control intent | `POST /v1/stop` takes no body, so a client that follows an upstream's redirect could send one with the Agent's proxy credentials. It requires `X-Phase-Control: 1`, which the CLI's own callers set and a redirected request does not carry; without it the route answers 403 `control_intent_required`. |
 | Limits | Request bodies ≤ 128 KiB. IDs match `^[A-Za-z0-9._-]{1,128}$`. `markdown` ≤ 16 KiB. `title` ≤ 120 characters. A Workflow context ≤ 16384 characters. `wait` is 0–300 whole seconds. |
 
 Missing or wrong capability on **any** proxied request:
@@ -50,16 +50,16 @@ which says nothing of what an Agent did with a Connection.
 | The Agent, following the `phase-cli` skill and its guides | `GET /v1/capabilities`, `GET /v1/status` | When the human asks for Phase, or to find out whether Phase can manage a service. In transparent mode the per-prompt status line already names the ready Connections, so this is mostly for service discovery. |
 | The Agent | `GET /v1/context?serviceType=…` | Before using a service through Phase: provider-specific instructions and limitations, rendered by Console. |
 | The Agent | `POST /v1/requests`, `GET /v1/requests/{id}?wait=60`, `GET /v1/requests`, `POST /v1/requests/{id}/cancel` | No suitable Connection exists (`setup`), the provider rejected the credential (`credential_update`), or the Agent requests a change with an `action`: to a custom HTTP Connection, to this Workflow's access (allow a call the policy asks about, renew time-limited access), or to the Workflow's saved context. The Agent prints `approvalUrl` for the human, then long-polls. |
-| The Agent | `GET /v1/connections`, `GET /v1/connections/{id}` | To read what its Connections are, and to get the current definition of a custom HTTP Connection before requesting a change. Served from the session the proxy already holds. |
+| The Agent | `GET /v1/connections`, `GET /v1/connections/{id}` | To read what its Connections are, and to get the current definition of a custom HTTP Connection before requesting a change. Served from the config the proxy already holds. |
 | The Agent | `POST /v1/refresh` | After a member replaced the secret of a custom HTTP Connection, to use the new value now instead of at the next periodic refresh. |
 | The Agent | `GET /v1/presets` | To ask for a Connection to a well-known service by preset ID instead of writing a definition. |
 | The Agent | `GET /v1/hints` | After a refusal whose body its client hid, or after a service answered 401 or 403 on a host no Connection covers: the ready-to-send requests for recent dead ends. |
 | `phase ai exec --connection <id>` (the CLI, not the Agent) | `GET /v1/connections/{id}/environment` | Builds the per-Connection process environment (decoys + scoped proxy URL) for one command. Sensitive: contains the proxy password. |
 | Hook wrapper `phase ai __harness-exec` and `phase ai exec` attach | `GET /.well-known/agents` (manifest) | Right before running a wrapped command, to fetch the exact process environment of the live runtime. Sensitive; the skill forbids the Agent from fetching it. |
 | Claude Code hooks in transparent mode | nothing | SessionStart and heartbeat read local files only; the shell sources `~/.phase/ai/env.sh`. |
-| `phase ai disable`, daemon replacement | `POST /v1/revoke` | Authenticated local shutdown: Console revokes the session, the proxy stops. |
+| `phase ai disable` and daemon replacement on Windows, and the CLI stopping a daemon an earlier build left running | `POST /v1/stop` | Authenticated local stop, where the CLI does not signal the daemon's process: the proxy stops. The Console is asked nothing. |
 | A CLI command that hands out secret values (`phase run`, `phase secrets export` and `get`, a lease) | `POST /v1/inventory/key`, `POST /v1/inventory`, then for an Agent-token login `POST /v1/interception` | Before any value leaves the command: the values are registered with every proxy found, and an Agent is handed them when one of those proxies says its interception is working. |
-| Nothing today | `POST /v1/rotate`, `GET /v1/discover` | Lifecycle/diagnostic routes kept for tooling and tests. |
+| Nothing today | `GET /v1/discover` | A diagnostic route kept for tooling and tests. |
 
 ## 3. Error envelope
 
@@ -166,7 +166,7 @@ a value.
 A proxy it finds may be running as another login: a daemon started before
 `phase users switch`, or a command with another account's token in its
 environment. So nothing is decided by the proxy's login alone. The proxy
-knows who its own session is from the session the Console opened for it, the
+knows whose it is from the config the Console sent when it started, the
 command says who it is, and where a registration goes follows from the two:
 
 | The command states | It is handed | The proxy does |
@@ -174,13 +174,12 @@ command says who it is, and where a registration goes follows from the two:
 | the proxy's tenant and the proxy's login | The stored keys of that login, the tenant's lookup key and the login's confirming key, and a live key of this proxy process. | Matches the values by their entries under the live key, as the proxy did before there was a store, and writes them as `ph:<type>:<id>`; stores their entries under the stored keys, under that login. |
 | anything else: another login of the proxy's tenant, another tenant, nothing, or anything that is not a well-formed identity | Keys of this proxy process alone, with nothing of the store in them. | A guest: protects the values in memory only, until this proxy process exits or the guests' share drops them for newer ones, as `ph:<type>` with no id, in the request and in events. Nothing is stored, for the proxy's login, for the login the command stated or for anyone, and nothing is counted but the registration itself (`unstored`). |
 
-A proxy whose own session the Console did not name, as an older Console's
-does not, has no tenant and no login to keep apart, so the table does not
-apply to it. Every command, whatever it states, is handed the one key that
+A proxy whose config names no organisation or no principal has no tenant and
+no login to keep apart, so the table does not apply to it. Every command, whatever it states, is handed the one key that
 proxy process made, and its values are held as they were before there was a
 store: with their ids, fragments matched, the whole index theirs, and nothing
 stored. A proxy never hands out the keys of, and never writes into, the
-stored partition of a login other than its session's own.
+stored partition of a login other than its own.
 
 What a proxy loads is wider than what it writes. At start it loads the stored
 entries of every login of its tenant, each written by that login's own proxy,
@@ -307,7 +306,7 @@ a reboot still has its values replaced before anything registers them again:
 - Everything is kept apart by tenant. A tenant is a Console and an
   organisation id, and a Console is the whole address it is served at:
   scheme, host, port and the path it is served under. A login is its kind
-  (`user`, `service_account` or `agent`, the principal types of a session)
+  (`user`, `service_account` or `agent`, the principal types of a config)
   and its id: an Agent's id, a service account's, and for a user the
   organisation member's id. One function writes both, for the proxy, for
   every registering command and for a logout
@@ -317,33 +316,33 @@ a reboot still has its values replaced before anything registers them again:
   `/service/public/v1/agents`) are one tenant. Another host, port, scheme or
   path is another: two Consoles served under different paths of one origin
   share nothing, even with the same organisation and account ids, as a
-  copied database has. The path is read as the client that opens the
-  session reads it (`agentapi.DeploymentPath`), so the proxy
+  copied database has. The path is read as the client that fetches the
+  config reads it (`agentapi.DeploymentPath`), so the proxy
   (`agentapi.Client.Host`) and a command say the same of one login. An
   address that can be read two ways (one that ends in the API's path twice)
   names no tenant, and nothing is kept for such a login.
-- The proxy's identity is what the session it opened says
-  (`airuntime.Runtime`): the response that opens a session carries
+- The proxy's identity is what the config it started with says
+  (`airuntime.Runtime`): the Console's answer to the config call carries
   `"organisation":{"id":...}` and `"principal":{"type":"agent"|"user","id":...}`,
   where the id is the Agent's or, for a user's token, the organisation
   member's. The proxy asks no other route for it and reads no login file, so
   a token from the environment has a tenant like any other, and so has a
-  proxy that serves a peer elsewhere. A session that names no organisation or
-  no principal, as an older Console's does not, or a principal of another
-  kind than its token, has no identity: its inventory is in memory only
+  proxy that serves a peer elsewhere. A config that names no organisation or
+  no principal, or a principal of another kind than its token, gives the
+  proxy no identity: its inventory is in memory only
   (`no_tenant`), nothing is read from or written to the store, and every
   command is its own (above). Nothing is guessed and no other route is
-  tried. A runtime whose first session named nobody stays so for its life.
-- A registering command has no session, and states its own identity: a saved
+  tried. A runtime whose first config named nobody stays so for its life.
+- A registering command fetches no config, and states its own identity: a saved
   login's from its own record, as the Console gave it when it was saved, read
   for the account the command's token was read for; a token from the
   environment asks the Console (the Agent identity route, `agent.id` and
   `organization.id`, or the route a login is saved from,
   `GET /service/secrets/tokens/`: `user_id` or `account_id`, and
-  `organisation.id`). The ids are the session's: `user_id` there is the
+  `organisation.id`). The ids are the config's: `user_id` there is the
   organisation member's id. A command that cannot tell states nothing.
   The proxy never takes a tenant or a login from a command as its own.
-- A proxy process serves one identity for its life. A session of another
+- A proxy process serves one identity for its life. A start for another
   tenant or login is refused before anything is opened for it.
 - One account never matches what another account's organisation registered:
   - a proxy derives its own tenant's keys from the master and no other
@@ -1089,8 +1088,8 @@ whatever its entry says. On an HTTP/2 tunnel:
   Connection covers, over HTTP/2 when it offers it;
 - when the tunnel's connection ends, every stream on it ends, and the proxy
   lets go of the tunnel once the last one has. The proxy ends the connection
-  itself when the session is revoked, expires or is no longer validated, as
-  it ends a raw tunnel.
+  itself when it stops serving (its access was revoked, or its config is no
+  longer validated), as it ends a raw tunnel.
 
 **Bodies.** On a host whose entry says `connect` the `Content-Type` says what
 a body is (the type alone: `application/connect+proto; charset=utf-8` is
@@ -1316,15 +1315,15 @@ not list. Their commands are answered yes while the proxy is in the path.
 ### GET /v1/connections and GET /v1/connections/{connectionId}
 
 What the Agent may read about its Connections. Both are answered from the
-session configuration the proxy already holds: no Console call, so they cost
+configuration the proxy already holds: no Console call, so they cost
 nothing against the plan rate limit. They never carry a secret, a decoy, or
-session material; a payload that would is refused with 502
-`unsafe_connection_response`. A decoy, a session credential or a packaged
+the proxy's own password; a payload that would is refused with 502
+`unsafe_connection_response`. A decoy, the proxy's password or a packaged
 Connection's live value is looked for anywhere in the payload. A custom
 Connection's value is one a member chose and may read like an ordinary word,
 so it is compared only with what the Console said about that Connection (its
 name, definition and policy). A match refuses that Connection's own read and
-the list, never the read of another Connection; in a session opened through
+the list, never the read of another Connection; in a config fetched from
 the Console such a value has already been withheld (`material_exposed`,
 below), so the reads answer and show the Connection as `unavailable`.
 
@@ -1392,13 +1391,13 @@ ends. A Connection whose access has ended is listed with `state: "expired"`,
 for `POST /v1/requests` that asks a member to renew it, sent unchanged. That
 covers both a Connection whose time ran out since the last refresh and those
 Console lists as expired in the last 30 days (`expiredConnections` in the
-session payload); the latter have no other members.
+config payload); the latter have no other members.
 
 An app Connection gives access to an app's secrets: `serviceType`
 `phase_app`, `state` `active` (or `expired`, as above), and `app`,
 `environments` and `access`, the effect (`allow`, `ask` or `block`, with
 `until` on a temporary allow) of each class of secrets call (`read`, `create`,
-`update`, `delete`). It comes from `appConnections` in the session payload and
+`update`, `delete`). It comes from `appConnections` in the config payload and
 is listed only: `phase secrets` and `phase run` call the Console's secrets API
 with the Agent token, never through the proxy. `/v1/status` lists it the same
 way.
@@ -1415,7 +1414,7 @@ way.
 value cannot be used, `stateReason` names why, for example
 `sealed_material_host_mismatch` (the value was entered for a different set of
 hosts and a member must enter it again),
-`sealed_material_agent_key_unavailable`, `material_missing` (the session
+`sealed_material_agent_key_unavailable`, `material_missing` (the config
 carried no value for it) or `material_exposed` (the proxy withheld the value
 and a member must enter a different one: it also appears inside something the
 Agent can see, such as an identifier, a decoy, or the Connection's own name,
@@ -1449,7 +1448,6 @@ usually involves); they never grant anything.
   "schemaVersion": 1,
   "matcherSchemaVersion": 1,
   "kind": "phase.ai.capabilities",
-  "sessionUid": "sess_01HZX9K3M2",
   "services": [
     {
       "serviceType": "aws",
@@ -1494,7 +1492,6 @@ parameter; omit it for the general context.
 ```json
 {
   "schemaVersion": 1,
-  "sessionUid": "sess_01HZX9K3M2",
   "serviceType": "aws",
   "markdown": "Requests are re-signed with the live key. Presigned URLs and credential-minting calls (sts:GetSessionToken, iam:CreateAccessKey, …) are refused. …"
 }
@@ -1745,8 +1742,8 @@ reach the Agent's environment, so they apply to the running session: `retry`,
 and the refused call goes through when repeated. The same holds for every
 change to a policy, to a Connection's `secretGuard`, to `grantExpiresAt` and to
 the list of expired Connections,
-whoever made it: they apply at the next refresh, never
-recycle the session, and are not compared by the manifest or by discover.
+whoever made it: they apply at the next refresh and never
+recycle the session. The manifest and discover show them as the proxy holds them.
 Only a renewal that creates a new grant for a Connection that exports
 something answers `restart_required`. An approved `context_update` changes
 nothing in the proxy and answers `retry`.
@@ -1921,8 +1918,10 @@ session is unavailable.
 ### GET /.well-known/agents (manifest)
 
 The full runtime manifest: endpoints, the CA certificate PEM, the control links,
-the default process environment (same shape as above, username `phase`) and the
-Console `discover` payload. Fetched by the hook wrapper and by `phase ai exec`
+the default process environment (same shape as above, username `phase`) and
+`discover`, what the proxy holds as `GET /v1/discover` shows it. The proxy
+fetches its config from the Console again before it answers, so the manifest
+describes the Workflow as it is now. Fetched by the hook wrapper and by `phase ai exec`
 when attaching to a running daemon. **Sensitive**; the skill forbids Agents from
 fetching, printing or storing it. A manifest that was served leaves no event in
 the Console; one that was refused does.
@@ -1930,14 +1929,13 @@ the Console; one that was refused does.
 ```json
 {
   "schemaVersion": 1,
-  "sessionUid": "sess_01HZX9K3M2",
   "configGeneration": 4,
   "proxy": { "host": "127.0.0.1", "port": 9543, "tls": false, "tlsServerName": "" },
   "postgres": { "host": "127.0.0.1", "port": 9544, "tls": true, "tlsServerName": "127.0.0.1" },
   "caCertificatePem": "-----BEGIN CERTIFICATE-----\nMIIB…\n-----END CERTIFICATE-----\n",
   "links": { "status": "http://phase.invalid/v1/status", "…": "…" },
   "processEnvironment": { "set": { "…": "…" }, "unset": ["…"] },
-  "discover": { "schemaVersion": 1, "sessionUid": "sess_01HZX9K3M2", "configGeneration": 4, "configEnv": {}, "connections": [ "…" ] }
+  "discover": { "schemaVersion": 1, "configGeneration": 4, "configEnv": {}, "connections": [ "…" ] }
 }
 ```
 
@@ -1952,49 +1950,72 @@ X-Phase-Error-Code: agent_manifest_refresh_required
 {"error":{"code":"agent_manifest_refresh_required","message":"The Phase AI session is refreshing.","retryable":true,"details":{}}}
 ```
 
-Decoys are minted per backend session. A proxy process keeps one proxy
+A manifest whose config fetch fails is refused with 502
+`agent_manifest_refresh_failed`, and nothing else changes unless the failure is
+one that ends the proxy (see `POST /v1/refresh`).
+
+A grant's decoys stay the same for as long as the grant exists; a Connection
+that is granted again gets new ones. A proxy process keeps one proxy
 credential for its lifetime and remembers every decoy generation it handed out,
-so a client started before a session recycle keeps working: requests carrying
+so a client started before such a change keeps working: requests carrying
 an older decoy are translated to the live credential of the same Connection.
 
 ### GET /v1/discover
 
-The Console discovery payload for this session: Connections with hosts,
+What the proxy holds, as an Agent may see it: Connections with hosts,
 injection action, identifiers, decoys and bindings, never live material. A
-diagnostic view of what the proxy is configured to do. `policy`,
-`grantExpiresAt` and `expiredConnections` are forwarded as Console sent them
-and are not checked against the proxy's configuration.
+diagnostic view of what the proxy is configured to do. There is no Console
+call of its own behind it: the proxy fetches its config again, as
+`POST /v1/refresh` does, and answers from what it then holds. `policy`,
+`grantExpiresAt` and `expiredConnections` are shown as the Console sent them
+in that config, which is the copy the proxy enforces. If the config cannot be
+fetched, the answer is that failure and nothing is shown from the config held
+before.
 
 ### POST /v1/refresh
 
 Body empty or `{}`. Asks the proxy to re-pull the Workflow configuration now.
 This is how an Agent picks up a secret a member has just replaced on a custom
 HTTP Connection. The proxy also refreshes on its own every 15 seconds, and once
-(at most every 30 seconds per session) right after an upstream answers 401 or
+(at most every 30 seconds) right after an upstream answers 401 or
 403 to a request it injected a custom Connection's credential into; that request
 is returned as it is, never retried or delayed.
 
 ```json
-{ "schemaVersion": 1, "sessionUid": "sess_01HZX9K3M2", "configGeneration": 5, "refreshed": true }
+{ "schemaVersion": 1, "configGeneration": 5, "refreshed": true }
 ```
 
-### POST /v1/rotate
+A refresh is one call to the Console, authenticated by the Phase token alone.
+The Console keeps nothing for one run of the proxy, so there is nothing to
+open when the proxy starts, nothing to renew while it runs and nothing to
+close when it stops. The proxy has no time limit of its own: it runs until
+its command ends, or until the Console says its access is revoked.
 
-No body; requires `X-Phase-Control: 1`. Rotates the proxy's *backend* session
-credential with Console. The process-local capability does not change.
+- **Access revoked.** A refresh answered with HTTP 401, or with the error code
+  `agent_access_revoked`, is final: the Agent or its Workflow was disabled or
+  deleted, or the token was deleted or has expired. The proxy stops, and says
+  so in plain words. Nothing retries it; a member restores the access or the
+  human signs in again, and the proxy is started again.
+- **Any other failure** (the Console cannot be reached, 409
+  `agent_config_changed`, a rate limit) is tried again at the next refresh.
+  After a periodic refresh that failed the proxy serves nothing until one
+  succeeds; `POST /v1/refresh` behaves the same.
+- **A config that changes what the proxy's processes were given** ends this
+  run of the proxy, so that nothing keeps running on an environment that no
+  longer holds. The hook-owned daemon starts its proxy again at once, as
+  described under the manifest; `phase ai run` and `phase ai exec` must be run
+  again.
+
+### POST /v1/stop
+
+No body; requires `X-Phase-Control: 1`. Stops this proxy. It is how the CLI
+stops its own background proxy where it does not signal the process: on
+Windows for `phase ai disable` and a hook replacing an outdated daemon, and
+everywhere for a daemon an earlier build left running. The Console is asked
+nothing.
 
 ```json
-{ "schemaVersion": 1, "sessionUid": "sess_01HZX9K3M2", "expiresAt": "2026-10-17T10:12:30Z", "configGeneration": 5, "rotated": true }
-```
-
-### POST /v1/revoke
-
-No body; requires `X-Phase-Control: 1`. Revokes the session in Console and
-stops the proxy; used by `phase ai disable` and by a hook replacing an outdated
-daemon.
-
-```json
-{ "schemaVersion": 1, "sessionUid": "sess_01HZX9K3M2", "revokedAt": "2026-10-17T10:13:02Z" }
+{ "schemaVersion": 1, "stopping": true }
 ```
 
 ## 5. Proxied traffic (for contrast)
@@ -2020,7 +2041,8 @@ it), `agent_access_policy_ask` and
 `agent_access_policy_blocked` (403, below), `agent_access_expired` (403,
 time-limited access ended), `agent_credential_injection_failed` (403, e.g. the
 request was not signed with the decoy), `agent_binding_unavailable` (503, session
-recycling), `upstream_unavailable` (502), `unbound_host_blocked` (403, lockdown),
+recycling), `agent_proxy_unavailable` (503, the proxy is not serving: its last
+refresh failed, or its access was revoked), `upstream_unavailable` (502), `unbound_host_blocked` (403, lockdown),
 `invalid_proxy_request` (400, the request cannot be judged or forwarded as it
 is written).
 
@@ -2094,7 +2116,7 @@ never enforced in part. The Connection is `unavailable` with `stateReason`
 `agent_access_policy_unsupported` with a message to update the Phase CLI. A
 temporary allow this CLI cannot read is left out, so the call it covered keeps
 asking. Keys this CLI does not know anywhere else are ignored: beside a
-policy's own members, on a Connection, and in the rest of the session payload.
+policy's own members, on a Connection, and in the rest of the config payload.
 Other parts of a Connection are read in full too, and refuse only that
 Connection when they cannot be, with 403 `agent_connection_unsupported`
 (`PhaseAccessDenied` in the AWS envelope) and a message that also ends "Update
@@ -2108,7 +2130,7 @@ credential names stay reserved and its hosts still go through the proxy, which
 refuses its calls. The session and its other Connections work as usual; a
 refresh that brings one recycles the session, as any change to what the
 Agent's processes were given does. Protocols and injection actions need none
-of this: the CLI lists the ones it supports when it opens a session, and the
+of this: the CLI lists the ones it supports with every call to the Console, and the
 Console sends no Connection that needs another. The Console raises `version`
 whenever it adds anything an older CLI has to enforce, so an older CLI refuses
 that Connection instead of enforcing less than a member set.
