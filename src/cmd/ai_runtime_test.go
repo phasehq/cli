@@ -277,6 +277,21 @@ func TestPrepareAIChildCommandInjectsClaudeContext(t *testing.T) {
 	}
 }
 
+// Claude Code's Remote Control server refuses to start when a prompt option
+// comes before its verb, so the command is passed as the person wrote it.
+func TestClaudeRemoteControlIsStartedAsWritten(t *testing.T) {
+	command := []string{"claude", "remote-control", "--name", "build box"}
+	prepared := prepareAIChildCommand(command)
+	if strings.Join(prepared, "\x00") != strings.Join(command, "\x00") {
+		t.Fatalf("Remote Control was given arguments it refuses: %#v", prepared)
+	}
+	// The flag form starts an ordinary session, which takes the context.
+	prepared = prepareAIChildCommand([]string{"claude", "--remote-control"})
+	if len(prepared) != 4 || prepared[1] != "--append-system-prompt" || prepared[3] != "--remote-control" {
+		t.Fatalf("a session with Remote Control on lost the Phase context: %#v", prepared)
+	}
+}
+
 func TestPrepareAIChildCommandDoesNotInjectUnsupportedHarness(t *testing.T) {
 	t.Setenv("CLAUDECODE", "1")
 	t.Setenv("CODEX", "")

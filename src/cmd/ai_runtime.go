@@ -399,9 +399,19 @@ func prepareHookRuntime(
 	return true, nil
 }
 
+// claudeRemoteControlVerb is the Claude Code command that serves sessions to
+// claude.ai/code and the Claude apps.
+const claudeRemoteControlVerb = "remote-control"
+
 func prepareAIChildCommand(command []string) []string {
 	prepared := append([]string(nil), command...)
 	if len(prepared) == 0 || ai.DetectAIAgentExecutable(prepared) != "claude-code" {
+		return prepared
+	}
+	// Remote Control's server refuses to start with a prompt option before its
+	// verb: it cannot carry one over to the sessions it starts. Those sessions
+	// still start behind this proxy, from the environment the server was given.
+	if len(prepared) > 1 && prepared[1] == claudeRemoteControlVerb {
 		return prepared
 	}
 	for index := 1; index < len(prepared); index++ {
