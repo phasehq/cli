@@ -19,6 +19,7 @@ import (
 
 	"github.com/phasehq/cli/internal/aiproxy"
 	"github.com/phasehq/cli/internal/airuntime"
+	"github.com/phasehq/cli/internal/tunnel/owner"
 	"github.com/phasehq/cli/pkg/ai"
 	"github.com/phasehq/cli/pkg/config"
 	"github.com/spf13/cobra"
@@ -92,11 +93,18 @@ func executeAIRuntimeCommand(cmd *cobra.Command, childCommand []string, kind aiR
 		}
 	}
 	harnessLabel := ""
+	replace := false
 	if kind == aiRuntimeHarnessChild {
 		var err error
 		harnessLabel, err = resolveAIRunHarness(cmd, childCommand)
 		if err != nil {
 			return err
+		}
+		// Before anything is stopped or opened: an AI tool is told no.
+		if replace = aiRunReplaces(cmd); replace {
+			if tool := aiRunStartedBy(); tool != "" {
+				return errReplaceFromTool(tool)
+			}
 		}
 	}
 	if err := validateAIRuntimePorts(cmd); err != nil {
@@ -129,7 +137,7 @@ func executeAIRuntimeCommand(cmd *cobra.Command, childCommand []string, kind aiR
 	if err := engine.Ready(); err != nil {
 		return err
 	}
-	if err := prepareManualAIRuntime(cmd.Context()); err != nil {
+	if err := handOffHookRuntime(cmd, kind, childCommand, replace); err != nil {
 		return err
 	}
 	sweepAIDirectoryQuietly(cmd.Context(), false)
@@ -302,10 +310,6 @@ func resolveAIRunHarness(cmd *cobra.Command, command []string) (string, error) {
 // keeps ownership of the fixed ports. An idle daemon is stopped only through
 // its authenticated state plus matching ownership lock. Dead state is cleaned
 // without signalling its recorded PID.
-func prepareManualAIRuntime(ctx context.Context) error {
-	return prepareManualAIRuntimeWithStop(ctx, stopHookRuntimeState, stopHookRuntime)
-}
-
 func prepareManualAIRuntimeWithStop(
 	ctx context.Context,
 	stopState func(context.Context, string, hookRuntimeState) error,
@@ -331,9 +335,36 @@ func prepareHookRuntime(
 	stopStartup func(context.Context) error,
 	allowSessionLeases bool,
 ) (bool, error) {
+	stopped, _, err := prepareHookRuntimeCounting(ctx, stopState, stopStartup, allowSessionLeases)
+	return stopped, err
+}
+
+// hookRuntimeInUseMessage is what a command is told when the hook daemon is
+// serving sessions and may not be stopped for it.
+const hookRuntimeInUseMessage = "Phase AI is already serving one or more active Agent sessions through its hook-owned proxy; close those sessions and retry this setup command"
+
+// errHookRuntimeCommandInFlight means a wrapped command is running through the
+// hook daemon right now. Nothing stops the daemon under it.
+var errHookRuntimeCommandInFlight = errors.New(hookRuntimeInUseMessage)
+
+// hookRuntimeInUseError means sessions hold the hook daemon and the caller
+// did not ask to stop it under them. sessions is how many.
+type hookRuntimeInUseError struct{ sessions int }
+
+func (*hookRuntimeInUseError) Error() string { return hookRuntimeInUseMessage }
+
+// prepareHookRuntimeCounting is prepareHookRuntime, and also says how many
+// sessions held the daemon: in the error when they kept it, and beside a nil
+// error when it was stopped under them.
+func prepareHookRuntimeCounting(
+	ctx context.Context,
+	stopState func(context.Context, string, hookRuntimeState) error,
+	stopStartup func(context.Context) error,
+	allowSessionLeases bool,
+) (bool, int, error) {
 	directory, err := hookRuntimeDir()
 	if err != nil {
-		return false, fmt.Errorf("inspect hook-managed Phase AI runtime: %w", err)
+		return false, 0, fmt.Errorf("inspect hook-managed Phase AI runtime: %w", err)
 	}
 	statePath := filepath.Join(directory, hookRuntimeStateFile)
 	lockPath := filepath.Join(directory, hookRuntimeLockFile)
@@ -343,60 +374,174 @@ func prepareHookRuntime(
 		// publishing authenticated state. The existing stop path handles that
 		// short startup window conservatively. A recycling daemon withdraws its
 		// state too, so its leases still decide ownership.
+		displaced := 0
 		if lock, lockErr := readHookRuntimeLock(lockPath); lockErr == nil && lock.PID > 0 && processIsAlive(lock.PID) {
-			sessions, commands, err := activeSessionLeases(directory, lock.Generation, time.Now())
+			sessions, commands, err := countActiveLeases(directory, lock.Generation, time.Now())
 			if err != nil {
-				return false, fmt.Errorf("inspect hook-managed Phase AI session leases: %w; close active Agent harness sessions, then retry this setup command", err)
+				return false, 0, fmt.Errorf("inspect hook-managed Phase AI session leases: %w; close active Agent harness sessions, then retry this setup command", err)
 			}
-			if commands || (sessions && !allowSessionLeases) {
-				return false, errors.New("Phase AI is already serving one or more active Agent sessions through its hook-owned proxy; close those sessions and retry this setup command")
+			if commands > 0 {
+				return false, 0, errHookRuntimeCommandInFlight
 			}
+			if sessions > 0 && !allowSessionLeases {
+				return false, sessions, &hookRuntimeInUseError{sessions: sessions}
+			}
+			displaced = sessions
 		}
 		if err := stopStartup(ctx); err != nil {
-			return false, fmt.Errorf("prepare hook-managed Phase AI runtime handoff: %w", err)
+			return false, 0, fmt.Errorf("prepare hook-managed Phase AI runtime handoff: %w", err)
 		}
-		return false, nil
+		return false, displaced, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("inspect hook-managed Phase AI runtime: %w; close active Agent harness sessions, then retry this setup command", err)
+		return false, 0, fmt.Errorf("inspect hook-managed Phase AI runtime: %w; close active Agent harness sessions, then retry this setup command", err)
 	}
 
 	if probeErr := probeHookRuntimeState(ctx, state, ""); probeErr != nil {
 		if processIsAlive(state.PID) {
-			return false, errors.New("the harness hook-owned Phase AI runtime is recorded as live but cannot be authenticated; close the active Agent harness sessions, then retry this setup command instead of starting a second proxy")
+			return false, 0, errors.New("the harness hook-owned Phase AI runtime is recorded as live but cannot be authenticated; close the active Agent harness sessions, then retry this setup command instead of starting a second proxy")
 		}
 		// The recorded process is gone. Remove only artifacts bound to this
 		// generation, then reconcile any newer startup lock through the same
 		// ownership-aware path used by disable.
 		if err := removeStateIfGeneration(statePath, state.Generation); err != nil {
-			return false, fmt.Errorf("remove stale hook-managed Phase AI state: %w", err)
+			return false, 0, fmt.Errorf("remove stale hook-managed Phase AI state: %w", err)
 		}
 		if err := removeLeasesForGeneration(directory, state.Generation); err != nil {
-			return false, fmt.Errorf("remove stale hook-managed Phase AI leases: %w", err)
+			return false, 0, fmt.Errorf("remove stale hook-managed Phase AI leases: %w", err)
 		}
 		if err := releaseHookRuntimeLock(lockPath, state.Generation); err != nil {
-			return false, fmt.Errorf("remove stale hook-managed Phase AI lock: %w", err)
+			return false, 0, fmt.Errorf("remove stale hook-managed Phase AI lock: %w", err)
 		}
 		if err := stopStartup(ctx); err != nil {
-			return false, fmt.Errorf("prepare hook-managed Phase AI runtime handoff: %w", err)
+			return false, 0, fmt.Errorf("prepare hook-managed Phase AI runtime handoff: %w", err)
 		}
-		return false, nil
+		return false, 0, nil
 	}
 
-	sessions, commands, err := activeSessionLeases(directory, state.Generation, time.Now())
+	sessions, commands, err := countActiveLeases(directory, state.Generation, time.Now())
 	if err != nil {
-		return false, fmt.Errorf("inspect hook-managed Phase AI session leases: %w; close active Agent harness sessions, then retry this setup command", err)
+		return false, 0, fmt.Errorf("inspect hook-managed Phase AI session leases: %w; close active Agent harness sessions, then retry this setup command", err)
 	}
-	if commands || (sessions && !allowSessionLeases) {
-		return false, errors.New("Phase AI is already serving one or more active Agent sessions through its hook-owned proxy; close those sessions and retry this setup command")
+	if commands > 0 {
+		return false, 0, errHookRuntimeCommandInFlight
+	}
+	if sessions > 0 && !allowSessionLeases {
+		return false, sessions, &hookRuntimeInUseError{sessions: sessions}
 	}
 	if err := stopState(ctx, directory, state); err != nil {
-		if sessions {
-			return false, fmt.Errorf("stop hook-managed Phase AI runtime: %w", err)
+		if sessions > 0 {
+			return false, 0, fmt.Errorf("stop hook-managed Phase AI runtime: %w", err)
 		}
-		return false, fmt.Errorf("stop idle hook-managed Phase AI runtime: %w", err)
+		return false, 0, fmt.Errorf("stop idle hook-managed Phase AI runtime: %w", err)
 	}
-	return true, nil
+	return true, sessions, nil
+}
+
+// aiRunReplaceFlag is the phase ai run flag that stops the hook daemon under
+// the sessions it serves, so this command can have the proxy's fixed address.
+const aiRunReplaceFlag = "replace"
+
+// aiRunStartedBy names the AI tool this command was started by, or "" when
+// there is none Phase knows above it.
+var aiRunStartedBy = func() string { return owner.ToolAbove(os.Getpid()) }
+
+// aiRunPrepareHookRuntime takes the proxy's address from the hook daemon.
+var aiRunPrepareHookRuntime = func(ctx context.Context, replace bool) (bool, int, error) {
+	return prepareHookRuntimeCounting(ctx, stopHookRuntimeState, stopHookRuntime, replace)
+}
+
+func aiRunReplaces(cmd *cobra.Command) bool {
+	if cmd.Flags().Lookup(aiRunReplaceFlag) == nil {
+		return false
+	}
+	replace, _ := cmd.Flags().GetBool(aiRunReplaceFlag)
+	return replace
+}
+
+// errReplaceFromTool refuses --replace to a command an AI tool started. The
+// hook daemon's refusal to be stopped under its sessions is also what keeps a
+// model from starting a proxy of its own beside the tool it runs in, whose
+// model traffic that proxy would never see. Only the tools Phase knows are
+// told apart from a person (owner.ToolAbove).
+func errReplaceFromTool(tool string) error {
+	return fmt.Errorf("--%s stops the Phase proxy that other AI tool sessions on this machine use, so only a person may ask for it, and this command was started by %s. Ask the human to run it in a terminal of their own.", aiRunReplaceFlag, leakToolName(tool))
+}
+
+// handOffHookRuntime takes the proxy's fixed address for a run or exec. The
+// hook daemon keeps it while sessions use it, unless the person asked for
+// this command to replace it: those sessions then carry on without Phase and
+// start the daemon again once this command has ended. A wrapped command in
+// flight is never stopped under.
+func handOffHookRuntime(cmd *cobra.Command, kind aiRuntimeChildKind, childCommand []string, replace bool) error {
+	_, sessions, err := aiRunPrepareHookRuntime(cmd.Context(), replace)
+	var inUse *hookRuntimeInUseError
+	switch {
+	case err == nil:
+		if sessions > 0 {
+			fmt.Fprintln(cmd.ErrOrStderr(), replacedSessionsNotice(sessions))
+		}
+		return nil
+	case kind == aiRuntimeHarnessChild && errors.As(err, &inUse):
+		return errors.New(replaceHint(cmd, childCommand, inUse.sessions))
+	case replace && errors.Is(err, errHookRuntimeCommandInFlight):
+		return errors.New("A Phase-managed command is running in another AI tool session right now, and Phase does not stop its proxy under it. Wait for that command to finish, two minutes at most, then run this again.")
+	}
+	return err
+}
+
+func aiToolSessions(count int) string {
+	if count == 1 {
+		return "1 AI tool session"
+	}
+	return strconv.Itoa(count) + " AI tool sessions"
+}
+
+// replaceHint is what phase ai run says when sessions hold the proxy: the
+// command to run instead, and what it costs those sessions.
+func replaceHint(cmd *cobra.Command, childCommand []string, sessions int) string {
+	return "Phase's background proxy is in use by " + aiToolSessions(sessions) + " on this machine, and one Phase proxy runs at a time. To stop it and run here, add --" + aiRunReplaceFlag + ":\n\n" +
+		"  " + replaceCommandLine(cmd, childCommand) + "\n\n" +
+		"Those sessions carry on without Phase until this command ends: their Phase Connections stop working, and a program they started earlier with Phase's proxy settings needs a restart. A person has to run this; an AI tool is refused."
+}
+
+func replacedSessionsNotice(sessions int) string {
+	return "Phase stopped its background proxy to run here. " + aiToolSessions(sessions) + " that used it carry on without Phase until this command ends."
+}
+
+// replaceCommandLine is the command as it was given, with --replace added.
+func replaceCommandLine(cmd *cobra.Command, childCommand []string) string {
+	words := []string{"phase", "ai", "run", "--" + aiRunReplaceFlag}
+	for _, name := range []string{"workflow", "listen", "harness"} {
+		if flag := cmd.Flags().Lookup(name); flag != nil && flag.Changed {
+			words = append(words, "--"+name, shellWord(flag.Value.String()))
+		}
+	}
+	if flag := cmd.Flags().Lookup("lockdown"); flag != nil && flag.Changed && flag.Value.String() == "true" {
+		words = append(words, "--lockdown")
+	}
+	words = append(words, "--")
+	for _, argument := range childCommand {
+		words = append(words, shellWord(argument))
+	}
+	return strings.Join(words, " ")
+}
+
+// shellWord writes one argument so that a shell reads it back as it was.
+func shellWord(value string) string {
+	plain := value != ""
+	for _, character := range value {
+		switch {
+		case character >= 'a' && character <= 'z', character >= 'A' && character <= 'Z', character >= '0' && character <= '9':
+		case strings.ContainsRune("_@%+=:,./-", character):
+		default:
+			plain = false
+		}
+	}
+	if plain {
+		return value
+	}
+	return ai.QuotePOSIXShell(value)
 }
 
 // claudeRemoteControlVerb is the Claude Code command that serves sessions to
@@ -490,6 +635,7 @@ func init() {
 	aiRunCmd.Flags().String("listen", aiproxy.DefaultProxyListenAddress, "Loopback HTTP proxy listen address")
 	aiRunCmd.Flags().Bool("lockdown", false, "Block unbound hosts instead of passing them through")
 	aiRunCmd.Flags().String("harness", "", "Harness label override for a custom or desktop Agent launcher")
+	aiRunCmd.Flags().Bool(aiRunReplaceFlag, false, "Stop the Phase proxy that other AI tool sessions are using and run here; they carry on without Phase until this command ends")
 	aiExecCmd.Flags().String("connection", "", "Connection ID to use for this command; required for multiple identities of one service")
 	aiExecCmd.Flags().String("workflow", "", "Agent Workflow ID (defaults to ai.json; omitted for Agent-token login)")
 	aiExecCmd.Flags().String("listen", aiproxy.DefaultProxyListenAddress, "Loopback HTTP proxy listen address")

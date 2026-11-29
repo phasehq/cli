@@ -997,7 +997,15 @@ func hasActiveSessionLease(directory, generation string, now time.Time) (bool, e
 // (wrapped commands in flight) for one daemon generation, pruning every lease
 // that is invalid, expired, or bound to another generation.
 func activeSessionLeases(directory, generation string, now time.Time) (bool, bool, error) {
-	sessions, commands := false, false
+	sessions, commands, err := countActiveLeases(directory, generation, now)
+	return sessions > 0, commands > 0, err
+}
+
+// countActiveLeases is activeSessionLeases with the numbers. A session that
+// ended without saying so keeps its lease until it lapses, so sessions is how
+// many used the daemon lately, which may be more than are open.
+func countActiveLeases(directory, generation string, now time.Time) (int, int, error) {
+	sessions, commands := 0, 0
 	err := withLeaseRegistryLock(context.Background(), directory, func() error {
 		paths, err := filepath.Glob(filepath.Join(directory, sessionLeaseGlob))
 		if err != nil {
@@ -1027,9 +1035,9 @@ func activeSessionLeases(directory, generation string, now time.Time) (bool, boo
 				}
 				if lease.Generation == generation {
 					if lease.Purpose == harnessCommandLeasePurpose {
-						commands = true
+						commands++
 					} else {
-						sessions = true
+						sessions++
 					}
 					return nil
 				}
