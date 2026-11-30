@@ -120,7 +120,7 @@ func TestControlCapabilitiesAreRegistryDerivedAndCredentialFree(t *testing.T) {
 			return
 		}
 		var envelope agentapi.RuntimeEnvelope
-		if envelopeOf(t, request, &envelope); envelope.Run != testRun || envelope.WorkflowID != "workflow-test" || envelope.SchemaVersion != 1 {
+		if envelopeOf(t, request, &envelope); envelope.Run != testRun || envelope.WorkflowID != "workflow-test" || envelope.SchemaVersion != 1 || envelope.Refresh {
 			t.Errorf("capabilities envelope = %+v", envelope)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{

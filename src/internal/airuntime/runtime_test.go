@@ -244,6 +244,9 @@ func TestEachStartFetchesOneConfigUnderARunLabelOfItsOwn(t *testing.T) {
 		if len(envelope.Run) < 8 || len(envelope.Run) > 128 || strings.Trim(envelope.Run, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
 			t.Fatalf("run label %q is not 8 to 128 URL-safe characters", envelope.Run)
 		}
+		if envelope.Refresh {
+			t.Fatalf("a proxy that is starting said its fetch is a refresh: %+v", envelope)
+		}
 		handed := engine.sessions[index]
 		if !reflect.DeepEqual(handed.envelope, envelope) || handed.configRun != envelope.Run {
 			t.Fatalf("start %d: the engine was handed %+v with a config for %q", index, handed.envelope, handed.configRun)

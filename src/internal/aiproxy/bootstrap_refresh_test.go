@@ -44,6 +44,11 @@ func configConsole(t *testing.T, config func(w http.ResponseWriter) any) (*agent
 		if err := json.NewDecoder(req.Body).Decode(&envelope); err != nil || envelope.Run != testRun || envelope.WorkflowID != "workflow-test" {
 			t.Errorf("config call envelope = %+v, %v", envelope, err)
 		}
+		// The proxy is running: its fetch says so, so that a Connection
+		// granted since that it cannot enforce is left out, not refused.
+		if !envelope.Refresh {
+			t.Errorf("a running proxy fetched its config without saying it is a refresh: %+v", envelope)
+		}
 		fetches.Add(1)
 		if payload := config(w); payload != nil {
 			_ = json.NewEncoder(w).Encode(payload)

@@ -616,6 +616,11 @@ type RuntimeEnvelope struct {
 	// authorizes nothing and the Console keeps no row for it.
 	Run          string `json:"run"`
 	HarnessLabel string `json:"harnessLabel,omitempty"`
+	// Refresh says the proxy is already running and is fetching its config
+	// again. The Console then leaves out a Connection this client cannot
+	// enforce; a proxy that is starting is refused over one, and told what
+	// it lacks. Only the config call reads it.
+	Refresh bool `json:"refresh,omitempty"`
 }
 
 // NewRunLabel makes the label of one start of the proxy: 36 URL-safe

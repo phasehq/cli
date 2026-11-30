@@ -543,7 +543,11 @@ func (s *runtimeState) refreshConfig(ctx context.Context) (*agentapi.RuntimeConf
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 
-	config, err := s.client.FetchConfig(ctx, s.envelope)
+	// A running proxy says so: a Connection granted since that this client
+	// cannot enforce is then left out, and the rest keep working.
+	envelope := s.envelope
+	envelope.Refresh = true
+	config, err := s.client.FetchConfig(ctx, envelope)
 	if err != nil {
 		return nil, err
 	}
