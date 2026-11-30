@@ -216,7 +216,8 @@ func TestStatusSaysWhatGoesThroughPhaseAndWhatIsRead(t *testing.T) {
 		relayed.Counts = map[string]int{"read": 4, "unread_by_proxy": 3}
 		got := print(capturing(nil), &relayed)
 		if !strings.HasSuffix(got, "   Model flows: 4 read, 0 left unread for other programs, 0 left unread because the program wasn't found in time.\n"+
-			"   3 more went through Phase's proxy unread: it stops reading a host for a while when the tool keeps refusing Phase's certificate there.\n") {
+			"   3 more went through Phase's proxy unread: it stops reading a host for a while when the tool keeps refusing Phase's certificate there.\n"+
+			"   A tool started before Phase's certificate authority was last made refuses it until the tool is started again.\n") {
 			t.Fatalf("got:\n%s", got)
 		}
 		if got := print(capturing(nil), running); strings.Contains(got, "proxy unread") {

@@ -328,6 +328,9 @@ func ensureTunnelCATrust(out io.Writer) error {
 		// The keystore answered, but wouldn't keep the key.
 		return errTunnelNeedsKeystore
 	}
+	if paths.Renewed {
+		fmt.Fprintln(out, "   Phase's certificate authority was renewed. "+caRenewedRestartNotice)
+	}
 	if tool := phaseproxy.UserCATrustAvailability(goruntime.GOOS); tool != nil {
 		return fmt.Errorf("trust Phase's certificate authority: %s", phaseproxy.UserCATrustToolHint(tool))
 	}
@@ -969,5 +972,7 @@ func printModelTraffic(out io.Writer, status *engine.Status) {
 	// The proxy took the flow and only relayed it.
 	if relayed := status.Counts["unread_by_proxy"]; relayed > 0 {
 		fmt.Fprintf(out, "   %d more went through Phase's proxy unread: it stops reading a host for a while when the tool keeps refusing Phase's certificate there.\n", relayed)
+		// The usual reason, and the one thing that puts it right.
+		fmt.Fprintln(out, "   A tool started before Phase's certificate authority was last made refuses it until the tool is started again.")
 	}
 }

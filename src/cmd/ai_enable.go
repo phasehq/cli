@@ -263,6 +263,12 @@ func trustVerifiedCA(certificatePEM []byte) (phaseproxy.UserCATrustResult, error
 	return trustCAForCurrentUser(path)
 }
 
+// caRenewedRestartNotice is said wherever a person is shown that the CA was
+// replaced. An AI tool reads the CA once, when its process starts, so one that
+// was already running refuses the new CA's certificates: with the tunnel up
+// its requests fail a certificate check until it is started again.
+const caRenewedRestartNotice = "AI tools that are already running keep the previous CA until they are started again: restart them."
+
 // prepareAIEnableCA creates or loads the per-installation CA, whose key is in
 // the system keystore, and offers to trust its public certificate.
 func prepareAIEnableCA(cmd *cobra.Command) error {
@@ -278,6 +284,7 @@ func prepareAIEnableCA(cmd *cobra.Command) error {
 	fmt.Printf("🔐 Phase AI CA ready: %s\n", caPaths.Certificate)
 	if caPaths.Renewed {
 		fmt.Println("   The CA was renewed. Trusting the new one below replaces the previous CA in your trust store.")
+		fmt.Println("   " + caRenewedRestartNotice)
 	}
 
 	trustFlag, _ := cmd.Flags().GetBool("trust-ca")
