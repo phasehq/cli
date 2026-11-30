@@ -207,10 +207,11 @@
 // size) and scanned; a match there replaces the whole run. Pattern rules, from
 // the shipped rules.yaml or ParseRules, then catch credential formats: Phase's
 // own tokens, those of cloud and model providers, source hosts, package
-// registries and other services, private keys, JWTs and high-entropy values
-// written after a secret-sounding name. Key names count as keywords only under
-// the request's conversation fields. ScanOptions.Rules limits one call to some
-// of the rules (see Rules.Only); indexed values are found whatever it holds.
+// registries and other services, private keys, JWTs, the password in a URL and
+// high-entropy values written after a secret-sounding name. Key names count as
+// keywords only under the request's conversation fields. ScanOptions.Rules
+// limits one call to some of the rules (see Rules.Only); indexed values are
+// found whatever it holds.
 //
 // A rule is a format's prefix, length and alphabet, and where the format has a
 // checksum or a structure of its own, a validator for it. A validator that
@@ -220,7 +221,11 @@
 // format that is a secret under one name and public under another, as a Google
 // API key is, only under a name that says which. A name that runs on past its
 // keyword to say the value is something else (secretName, token_file,
-// tokenizer) is not a secret's name. Documentation examples and test-mode
+// tokenizer) is not a secret's name. The password in a URL's userinfo
+// (scheme://user:password@host) needs no keyword: it is replaced, and nothing
+// else of the URL, when it is 16 characters or more with a letter and a digit
+// and as random as a value after a keyword has to be, which a stand-in, a
+// template and a variable are not. Documentation examples and test-mode
 // values are left alone.
 //
 // Where matches that will be replaced overlap, their union is replaced, under
@@ -420,7 +425,12 @@
 //     under 12 bytes there is not protected, where the same text indexed whole
 //     was at times found by the lines around it, and nothing in a comment is.
 //   - Pattern rules see a format only when it is written plainly; a random value
-//     with no known format is found by them only next to a keyword.
+//     with no known format is found by them only next to a keyword, or as the
+//     password in a URL. There it has to be written as a URL writes one, in
+//     letters, digits, %XX and . _ ~ ! $ & * + = : @ -. One that holds anything
+//     else as itself (a quote, a bracket, a comma, a semicolon, '/', '?', '#',
+//     a letter outside ASCII) is not found, and neither is one under 16
+//     characters, with no digit, or over 512.
 //   - Entries are tested against with keys, and who holds which decides what
 //     a party can do. A chunk's entry in scheme 2 is 24 bits of its rolling
 //     hash, under the lookup key, and a keyed SHA-256 truncated to 128 bits,

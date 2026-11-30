@@ -403,6 +403,7 @@ func TestRuleCostStaysLinear(t *testing.T) {
 		"the starts of Phase tokens":      "pss_service:v1",
 		"names of AWS secrets":            "aws_secret_access_key=",
 		"names of Azure keys":             "AccountKey=",
+		"URLs with half a password":       "https://ci@host:Zq8Lm2Zr6Tx4Nb9W1 ",
 	} {
 		filler := strings.Repeat(unit, size/len(unit))
 		body := []byte("first " + key + filler + "\nlast " + key)

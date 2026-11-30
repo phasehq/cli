@@ -140,6 +140,7 @@ func formatCases(t testing.TB) []formatCase {
 	imageTagText := "2024.11." + random("123456789", 1) + random(decimal, 1) + "-build." + random(decimal, 4)
 	awsID := token(func() string { return "AKIA" + random("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16) })
 	npmrc := checksummed(t, "npm_")
+	urlHex, urlMixed := hexPassword(t), mixedPassword(t)
 
 	cases := []formatCase{
 		{
@@ -426,6 +427,26 @@ func formatCases(t testing.TB) []formatCase {
 			},
 			nearMisses: map[string]string{"15 characters": "use secret-token:" + random(lowerHex, 15) + " for now", "an image tag": "image: registry.example.com/tools/secret-token:v1.2.3"},
 			examples:   map[string]string{"the RFC's own": "Authorization: Bearer secret-token:" + "E92FB7EB-D882-47A4-A265-A0B6135DC842%20foo"},
+		},
+		{
+			// Fires only through scoring: 30 for the shape and 20 from its validator,
+			// with no keyword. url_password_test.go has what else it takes and leaves.
+			rule: "url-password", label: "url_password", score: 50,
+			positives: []formatSample{
+				{text: "is this " + urlWith("postgresql", "app_user", urlHex, "db.internal:5432/telemetry") + " correct?", secret: urlHex},
+				{text: "REDIS_URL=" + urlWith("redis", "", urlMixed, "cache.internal:6379/0"), secret: urlMixed},
+			},
+			nearMisses: map[string]string{
+				"15 characters":                plain(urlWith("postgres", "app", token(func() string { return "Q" + random(alnum, 13) + "7" }), "db.internal:5432/app")),
+				"no digit":                     plain(urlWith("postgres", "app", random(asciiLetters, 24), "db.internal:5432/app")),
+				"a port, and an @ in the path": plain("http://localhost:3000/" + urlMixed + "@acme.io"),
+				"an address after the URL":     plain("http://localhost:3000 " + urlMixed + "@acme.io"),
+				"a variable":                   plain(urlWith("postgres", "app", "${POSTGRES_PASSWORD_V2}", "db.internal:5432/app")),
+			},
+			examples: map[string]string{
+				"MongoDB's documented password": urlWith("mongodb", "myDatabaseUser", "D1fficultP"+"%40ssw0rd", "mongodb0.example.com:27017/?authSource=admin"),
+				"a stand-in":                    plain(urlWith("postgres", "app", "changeme-"+urlMixed, "db.internal:5432/app")),
+			},
 		},
 	}
 	return cases

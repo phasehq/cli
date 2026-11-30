@@ -127,6 +127,8 @@ scoring:
     - e92fb7eb-d882-47a4-a265-a0b6135dc842
     # the start of the Azure storage emulator's account key, the same on every machine
     - eby8vdm02xnocqflquwjpllmetlcdxj1ouzft50u
+    # the password in the connection strings of MongoDB's documentation
+    - 'd1fficultp%40ssw0rd'
   # Things written after a keyword that aren't secrets: references to one, URLs
   # without credentials, cloud resource names, and code identifiers. These apply to
   # keyword_value candidates only; the values and substrings above apply to all rules.
@@ -436,6 +438,34 @@ rules:
     score: 10
     alert_at: 25
     label: jwt
+
+  # The password in a URL, scheme://user:password@host, whatever the scheme and with
+  # or without a user (redis://:password@host). Only the password is replaced. It is
+  # read from the first ':' after "://" to the last '@' that follows in the
+  # characters a URL writes a password in, %XX among them. White space, '/', '?' and
+  # '#' are not among those, so a port, an '@' in a path and an email address
+  # further along the line are no password; nor are quotes, brackets, ',' and ';',
+  # so neither is a template: ${DB_PASSWORD}, {{ .Values.password }}, <password>,
+  # {password}. One that begins with '$' is a shell variable. The rule is tried at
+  # each "://" of text that holds an '@'.
+  # Fires only through scoring. The shape scores under alert_at, and what takes it
+  # to redact_at is its validator: 16 characters or more with a letter and a digit,
+  # once %XX is read as its byte, which with min_entropy is what the keyword rule
+  # below asks of a value. So postgres:postgres, root:root and USER:PASSWORD are
+  # left as they are. A keyword before the URL takes it there as well; a name that
+  # holds one makes the whole URL the keyword rule's value, as it always did, and
+  # the two are then replaced as one. A token with a rule of its own scores higher
+  # under that rule, and keeps its label.
+  - id: url-password
+    description: the password in a URL, scheme://user:password@host, when it is 16 characters or more with a letter and a digit
+    regex: '://[A-Za-z0-9._~%!$&*+=@-]{0,64}:(?P<secret>[A-Za-z0-9._~%!&*+=:@-][A-Za-z0-9._~%!$&*+=:@-]{15,511})@'
+    hints: ['@']
+    min_entropy: 3.5
+    score: 30
+    redact_at: 50
+    alert_at: 50
+    validator: url_password
+    label: url_password
 
   # Fires only through scoring: a high-entropy value with a letter and a digit,
   # assigned right after a keyword. With no keyword nearby there is no candidate at

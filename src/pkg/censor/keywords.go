@@ -424,6 +424,7 @@ var validators = map[string]func([]byte) bool{
 	"github_crc32":  githubChecksum,
 	"npm_crc32":     npmChecksum,
 	"pypi_macaroon": pypiMacaroon,
+	"url_password":  strongURLPassword,
 	// The names two of them had at first, for a rule file written then.
 	"aws-key-id":      awsKeyID,
 	"github-checksum": githubChecksum,
@@ -526,6 +527,35 @@ func pypiMacaroon(value []byte) bool {
 	const identifierField = 2
 	field, length := decoded[len(pypiMacaroonHeader)], int(decoded[len(pypiMacaroonHeader)+1])
 	return field == identifierField && length > 0 && length < 0x80 && len(pypiMacaroonHeader)+2+length <= n
+}
+
+// minURLPassword is the shortest password of a URL that counts as strong: the
+// length the keyword rule asks of a value.
+const minURLPassword = 16
+
+// strongURLPassword checks a URL's password as the URL writes it, with %XX read
+// as the byte it stands for: 16 bytes or more, with a letter and a digit among
+// them, as plausibleSecret asks. A shorter one is a stand-in more often than
+// not (postgres, guest, PASSWORD), and a long one with no digit a phrase or the
+// name of a variable.
+func strongURLPassword(value []byte) bool {
+	var length int
+	var digit, letter bool
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if b == '%' && i+2 < len(value) && classHex[value[i+1]] && classHex[value[i+2]] {
+			b = unhex(value[i+1])<<4 | unhex(value[i+2])
+			i += 2
+		}
+		length++
+		switch {
+		case b >= '0' && b <= '9':
+			digit = true
+		case lowerTable[b] >= 'a' && lowerTable[b] <= 'z':
+			letter = true
+		}
+	}
+	return length >= minURLPassword && digit && letter
 }
 
 const base62Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
