@@ -288,7 +288,9 @@ func prepareAIEnableCA(cmd *cobra.Command) error {
 	// the offer with an install hint instead of failing the whole enable after
 	// the user accepted it.
 	trustTool := phaseproxy.UserCATrustAvailability(goruntime.GOOS)
-	if trustTool == nil && trustAttemptPossible(trustFlagChanged, trustFlag, interactive) {
+	// macOS's dialog is not announced here: the prompt says what the trust is
+	// for. Windows's reads as a security warning, so it still is.
+	if trustTool == nil && goruntime.GOOS != "darwin" && trustAttemptPossible(trustFlagChanged, trustFlag, interactive) {
 		if notice := phaseproxy.UserCATrustNotice(goruntime.GOOS); notice != "" {
 			fmt.Println("   If the CA is not trusted yet: " + notice)
 		}
@@ -646,7 +648,7 @@ func promptForAIEnableTunnel() (bool, error) {
 
 func promptForAIEnableCATrust() (bool, error) {
 	prompt := promptui.Prompt{
-		Label:     "Trust the Phase AI CA for this user",
+		Label:     "Trust the Phase AI CA for this user (required for phase ai integration)",
 		IsConfirm: true,
 		Default:   "y",
 	}
