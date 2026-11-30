@@ -80,10 +80,13 @@ func runSecretsGet(cmd *cobra.Command, args []string) error {
 		keySet[k] = true
 	}
 
-	var results, shown []sdk.SecretResult
+	// What is shown is handed out; what is masked is still told to leak
+	// protection, which then knows it if someone pastes it into the chat.
+	var results, shown, masked []sdk.SecretResult
 	for _, s := range secrets {
 		if keySet[s.Key] {
 			if ai.ShouldRedact(s.Type) {
+				masked = append(masked, s)
 				s.Value = "[REDACTED]"
 			} else {
 				shown = append(shown, s)
@@ -94,6 +97,7 @@ func runSecretsGet(cmd *cobra.Command, args []string) error {
 	if err := protectSecrets(cmd.Context(), p, shown); err != nil {
 		return err
 	}
+	learnSecrets(cmd.Context(), p, masked)
 
 	if len(results) == 0 {
 		if path != "" {

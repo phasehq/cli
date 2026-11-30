@@ -355,7 +355,9 @@ func TestAgentSecretsListGetAndExport(t *testing.T) {
 	}
 	calls := console.takeCalls()
 	list := secretsCalls(calls)
-	if len(calls) != 2 || calls[0].path != "/service/public/v1/agents/app-access/" || len(list) != 1 ||
+	// The masked values are told to leak protection, which is told whose they
+	// are: a token from the environment has the Console say so.
+	if len(calls) != 3 || calls[0].path != "/service/public/v1/agents/app-access/" || calls[2].path != "/service/public/v1/agents/identity/" || len(list) != 1 ||
 		list[0].method != "GET" || list[0].query.Get("raw") != "true" || list[0].query.Has("path") ||
 		list[0].query.Get("app_id") != "app-orders" || list[0].query.Get("env") != "Development" {
 		t.Fatalf("list calls = %+v", calls)

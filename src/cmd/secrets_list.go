@@ -66,17 +66,22 @@ func listSecrets(p phase.SecretsBackend, envName, appName, appID, tags, path str
 		return err
 	}
 
-	if show {
-		var shown []sdk.SecretResult
-		for _, secret := range secrets {
-			if !ai.ShouldRedact(secret.Type) {
-				shown = append(shown, secret)
-			}
+	// What is shown is handed out; what stays masked is still told to leak
+	// protection, which then knows it if someone pastes it into the chat.
+	var shown, masked []sdk.SecretResult
+	for _, secret := range secrets {
+		if show && !ai.ShouldRedact(secret.Type) {
+			shown = append(shown, secret)
+		} else {
+			masked = append(masked, secret)
 		}
+	}
+	if len(shown) > 0 {
 		if err := protectSecrets(context.Background(), p, shown); err != nil {
 			return err
 		}
 	}
+	learnSecrets(context.Background(), p, masked)
 	appLabel, envLabel := contextNames(p, secrets, appName, envName, appID)
 	display.RenderSecretsTree(secrets, show, appLabel, envLabel, emptyResultHint(path, tags, "list", true))
 	return nil

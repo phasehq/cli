@@ -1993,3 +1993,57 @@ func TestEachProxyIsToldWhoTheCommandIsAndHandsItsOwnKeys(t *testing.T) {
 		}
 	}
 }
+
+// A masked list or get reads values and shows none of them. Leak protection is
+// told all the same, so a value someone pastes into the chat is known; and
+// since nothing is handed out, nothing can refuse or warn.
+func TestMaskedValuesAreLearnedAndNeverRefused(t *testing.T) {
+	warnings := captureLeakWarnings(t)
+	previousEnvironment := leakguard.Environment
+	leakguard.Environment = func(string) string { return "" }
+	t.Cleanup(func() { leakguard.Environment = previousEnvironment })
+
+	calls := 0
+	var registered []leakguard.Value
+	previous := leakRegister
+	leakRegister = func(_ context.Context, _ leakguard.Proxy, values []leakguard.Value) (leakguard.Result, error) {
+		calls++
+		registered = values
+		return leakguard.Result{Added: len(values)}, nil
+	}
+	t.Cleanup(func() { leakRegister = previous })
+
+	// No proxy runs: nothing to tell, and nothing is said.
+	learnSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets)
+	if calls != 0 {
+		t.Fatalf("registered with no proxy running: %d calls", calls)
+	}
+
+	// A session whose proxy is the hook's, which reads no model traffic: an
+	// Agent's hand-out is refused there, and a masked read still teaches it.
+	downSession(t)
+	if err := protectSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets); err == nil {
+		t.Fatal("the hand-out this test compares against was not refused")
+	}
+	calls, registered = 0, nil
+	template := sdk.SecretResult{Key: "DATABASE_URL", Value: "postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST}/app", Type: "secret", Path: "/"}
+	sealed := sdk.SecretResult{Key: "SIGNING_KEY", Value: "Vq8Lm2Zr6Tx4Nb9Wc1Ke7Hy3Pd5Sg0Uj", Type: "sealed", Path: "/"}
+	learnSecrets(context.Background(), &phase.AgentBackend{}, append(append([]sdk.SecretResult{}, leakTestSecrets...), template, sealed))
+	if calls != 1 {
+		t.Fatalf("a masked read was registered %d times, want once", calls)
+	}
+	// The config value and the template stay out: a template's text is what
+	// configuration files hold, and is no secret.
+	if len(registered) != 2 || registered[0].ID != "STRIPE_KEY" || registered[1].ID != "SIGNING_KEY" || registered[1].Type != "sealed" {
+		t.Fatalf("learned: %+v", registered)
+	}
+
+	// A proxy that cannot take them changes nothing for the command.
+	leakRegister = func(context.Context, leakguard.Proxy, []leakguard.Value) (leakguard.Result, error) {
+		return leakguard.Result{}, errors.New("unreachable")
+	}
+	learnSecrets(context.Background(), &phase.AgentBackend{}, leakTestSecrets)
+	if warnings.Len() != 0 {
+		t.Fatalf("a masked read warned: %q", warnings.String())
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -594,11 +595,67 @@ func failedProxyWarning(source string, several, full bool) string {
 // secret's placeholder id is its Phase id when the backend knows it, otherwise
 // its key name, and the registration says which it is.
 func protectSecrets(ctx context.Context, backend phase.SecretsBackend, secrets []sdk.SecretResult) error {
-	typed, agent := backend.(*phase.AgentBackend)
+	_, agent := backend.(*phase.AgentBackend)
 	proxies := leakLocate()
 	if len(proxies) == 0 && !agent {
 		return nil
 	}
+	values := leakValuesOf(backend, secrets)
+	// Only a session treats an Agent login differently, and outside one only
+	// the backend says whether this is an Agent login, so nothing else is read
+	// for a command that registers nothing.
+	if inSession(proxies) && !agent {
+		agent = phase.ActiveLoginIsAgent()
+	}
+	return protectValuesWith(ctx, proxies, agent, values)
+}
+
+// learnSecrets tells leak protection about secrets a command read and does not
+// show: a list without --show, or values masked for an Agent or under an AI
+// tool. The CLI holds them all the same, and a person may paste one into the
+// chat from somewhere else, so every proxy that runs is given them. Nothing is
+// handed out here, so nothing is asked, refused or warned about: a proxy that
+// could not take them knows what it knew before.
+func learnSecrets(ctx context.Context, backend phase.SecretsBackend, secrets []sdk.SecretResult) {
+	if len(secrets) == 0 {
+		return
+	}
+	proxies := leakLocate()
+	if len(proxies) == 0 {
+		return
+	}
+	// These commands read a value as it is stored. One that refers to another
+	// secret is a template, and its text is what configuration files hold too:
+	// only what it resolves to is a secret, and that is registered when it is
+	// handed out.
+	var values []leakguard.Value
+	for _, value := range leakValuesOf(backend, secrets) {
+		if !secretReference.MatchString(value.Value) {
+			values = append(values, value)
+		}
+	}
+	if len(values) == 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	identity := leakIdentity(ctx)
+	for _, proxy := range proxies {
+		proxy.Identity = identity
+		_, _ = leakRegister(ctx, proxy, values)
+	}
+}
+
+// secretReference is a reference to another secret in a stored value: ${KEY},
+// ${env.KEY} or ${app::env.KEY}.
+var secretReference = regexp.MustCompile(`\$\{[^}]+\}`)
+
+// leakValuesOf is the secrets of a command as leak protection takes them: all
+// but those of a type it leaves alone, each under its Phase id when the
+// backend knows it and its key name otherwise.
+func leakValuesOf(backend phase.SecretsBackend, secrets []sdk.SecretResult) []leakguard.Value {
+	typed, agent := backend.(*phase.AgentBackend)
 	values := make([]leakguard.Value, 0, len(secrets))
 	for _, secret := range secrets {
 		value := leakguard.Value{Type: secret.Type, ID: secret.Key, KeyName: true, Value: secret.Value}
@@ -615,13 +672,7 @@ func protectSecrets(ctx context.Context, backend phase.SecretsBackend, secrets [
 		}
 		values = append(values, value)
 	}
-	// Only a session treats an Agent login differently, and outside one only
-	// the backend says whether this is an Agent login, so nothing else is read
-	// for a command that registers nothing.
-	if inSession(proxies) && !agent {
-		agent = phase.ActiveLoginIsAgent()
-	}
-	return protectValuesWith(ctx, proxies, agent, values)
+	return values
 }
 
 // protectLeaseCredentials registers the credentials of the leases in a
