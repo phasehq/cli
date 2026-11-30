@@ -100,6 +100,16 @@ type ProxySession struct {
 	// engine names them. Like a Connection's own hosts they must reach the
 	// proxy, so an inherited NO_PROXY entry that covers one is dropped.
 	ReadHosts []string
+	// RunEnvironmentFile is the file the command this proxy was started for
+	// loads its current environment from, as the engine names it. The compiled
+	// environment names it in proxy.RunEnvironmentKey. Empty for a proxy that
+	// runs no command.
+	RunEnvironmentFile string
+	// Renew fetches the config again and returns the session of the proxy's
+	// next start under a command that is still running: the same login, CA
+	// and inventory, with a run label of its own. Only a session started for
+	// a command has it.
+	Renew func(context.Context) (*ProxySession, error)
 }
 
 func New(workflowOverride string) (*Runtime, error) {
@@ -256,16 +266,18 @@ func advertisedFeatures(engineFeatures []string, client *agentapi.Client) []stri
 	return features
 }
 
-// ServeManaged runs one start of the proxy without translating lifecycle
-// errors into foreground-harness restart guidance. Hook-owned daemons use this
-// entry point to drain one proxy engine completely before starting a
-// successor in the same supervising process. Run and Exec retain their
-// terminal semantics because their child environments are immutable after
-// launch.
+// ServeManaged runs one start of the proxy and returns what ended it, as it
+// is. Hook-owned daemons use this entry point to drain one proxy engine
+// completely before starting a successor in the same supervising process.
+// Run and Exec do not return while their command runs: the engine starts the
+// proxy again under it, with the session Renew gives it.
 func (r *Runtime) ServeManaged(ctx context.Context, engine Engine) error {
 	return r.withSession(ctx, engine, nil)
 }
 
+// Run starts an Agent harness behind the proxy and returns when the harness
+// has ended. A config that changes what the harness was given does not end
+// it: see ProxySession.Renew.
 func (r *Runtime) Run(ctx context.Context, engine Engine, command []string) error {
 	if len(command) == 0 {
 		return errors.New("an Agent harness command is required")
@@ -273,15 +285,11 @@ func (r *Runtime) Run(ctx context.Context, engine Engine, command []string) erro
 	if r.HarnessLabel == "" {
 		r.HarnessLabel = ai.DetectAIAgentCommand(command)
 	}
-	err := r.withSession(ctx, engine, command)
-	if errors.Is(err, ErrSessionReprovisionRequired) {
-		return fmt.Errorf("%w; the managed child was terminated because the environment it was started with cannot be replaced while it runs; run phase ai run again", err)
-	}
-	return err
+	return r.withSession(ctx, engine, command)
 }
 
-// Exec runs one command through a transient start of the proxy. Unlike Run, it
-// does not classify or prepare the command as an Agent harness; attribution is
+// Exec runs one command behind a proxy started for it. Unlike Run, it does
+// not classify or prepare the command as an Agent harness; attribution is
 // inherited only from the invoking harness environment.
 func (r *Runtime) Exec(ctx context.Context, engine Engine, command []string) error {
 	if len(command) == 0 {
@@ -290,11 +298,7 @@ func (r *Runtime) Exec(ctx context.Context, engine Engine, command []string) err
 	if r.HarnessLabel == "" {
 		r.HarnessLabel = ai.DetectAIAgent()
 	}
-	err := r.withSession(ctx, engine, command)
-	if errors.Is(err, ErrSessionReprovisionRequired) {
-		return fmt.Errorf("%w; the one-off command was terminated because the environment it was started with cannot be replaced while it runs; run phase ai exec again", err)
-	}
-	return err
+	return r.withSession(ctx, engine, command)
 }
 
 func (r *Runtime) withSession(ctx context.Context, engine Engine, command []string) error {
@@ -310,11 +314,10 @@ func (r *Runtime) withSession(ctx context.Context, engine Engine, command []stri
 	if err != nil {
 		return err
 	}
-	defer func() {
-		for i := range config.Connections {
-			config.Connections[i].SecretMaterial.Destroy()
-		}
-	}()
+	// held is the config of the proxy's current start. A command's proxy may
+	// be started again with another, which then takes its place here.
+	held := config
+	defer func() { destroySecretMaterial(held) }()
 	if err := agentapi.ValidateAgentVisibleEnvironment(config.ConfigEnv, config.Connections); err != nil {
 		return fmt.Errorf("reject unsafe Agent environment: %w", err)
 	}
@@ -324,16 +327,50 @@ func (r *Runtime) withSession(ctx context.Context, engine Engine, command []stri
 	if err != nil {
 		return err
 	}
-	// The inventory is the config's tenant's: the proxy opens no other.
-	identity := r.identify(config)
-	proxySession := &ProxySession{Config: config, Envelope: envelope, Client: r.Client, CA: ca, CAPaths: paths,
-		Inventory: &proxy.InventoryStore{Directory: caStore.Directory, Keyring: caStore.Keyring, Tenant: identity.Tenant}, Identity: identity}
+	session := func(config *agentapi.RuntimeConfig, envelope agentapi.RuntimeEnvelope) *ProxySession {
+		// The inventory is the config's tenant's: the proxy opens no other.
+		identity := r.identify(config)
+		return &ProxySession{Config: config, Envelope: envelope, Client: r.Client, CA: ca, CAPaths: paths,
+			Inventory: &proxy.InventoryStore{Directory: caStore.Directory, Keyring: caStore.Keyring, Tenant: identity.Tenant}, Identity: identity}
+	}
+	proxySession := session(config, envelope)
 	if command == nil {
 		return engine.Serve(ctx, proxySession)
 	}
 	// Only a proxy started for one command knows whose traffic it carries.
 	proxySession.HarnessLabel = r.HarnessLabel
+	// The command trusts the CA it was started with and cannot be handed
+	// another, so every later start of its proxy keeps this one.
+	var renew func(context.Context) (*ProxySession, error)
+	renew = func(ctx context.Context) (*ProxySession, error) {
+		config, envelope, err := r.start(ctx, engine.Capabilities())
+		if errors.Is(err, ErrAuthenticationRequired) {
+			// This proxy was running: its access is gone, as a refresh would
+			// have found.
+			return nil, ErrAccessRevoked
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := agentapi.ValidateAgentVisibleEnvironment(config.ConfigEnv, config.Connections); err != nil {
+			destroySecretMaterial(config)
+			return nil, fmt.Errorf("reject unsafe Agent environment: %w", err)
+		}
+		// The start that used the config before this one has ended.
+		destroySecretMaterial(held)
+		held = config
+		next := session(config, envelope)
+		next.HarnessLabel, next.Renew = r.HarnessLabel, renew
+		return next, nil
+	}
+	proxySession.Renew = renew
 	return engine.Run(ctx, proxySession, command)
+}
+
+func destroySecretMaterial(config *agentapi.RuntimeConfig) {
+	for i := range config.Connections {
+		config.Connections[i].SecretMaterial.Destroy()
+	}
 }
 
 // CompileProcessEnvironment is the single config-to-process compiler used by
@@ -357,6 +394,7 @@ func (s *ProxySession) CompileProcessEnvironment(proxyURL string, base []string,
 		ScopedTrustKeys:       inputs.scopedTrustKeys,
 		EnvironmentBindings:   inputs.environmentBindings,
 		ProxyRequiredHosts:    inputs.proxyRequiredHosts,
+		RunEnvironmentFile:    s.RunEnvironmentFile,
 	})
 }
 

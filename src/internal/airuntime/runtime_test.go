@@ -987,3 +987,155 @@ func TestTheEngineIsToldTheHarnessOnlyWhenItServesOne(t *testing.T) {
 		t.Fatalf("the engine was told %q, want %q", engine.labels, want)
 	}
 }
+
+// renewingEngine runs its command by renewing the session it was handed as
+// often as it is told, as an engine does whose proxy is started again under a
+// running command. It keeps every session, and what the last renewal said.
+type renewingEngine struct {
+	countingServeEngine
+	renewals int
+	sessions []*ProxySession
+	renewErr error
+}
+
+func (e *renewingEngine) Run(ctx context.Context, session *ProxySession, _ []string) error {
+	e.sessions = append(e.sessions, session)
+	for range e.renewals {
+		next, err := session.Renew(ctx)
+		if err != nil {
+			e.renewErr = err
+			return err
+		}
+		e.sessions = append(e.sessions, next)
+		session = next
+	}
+	return nil
+}
+
+// A proxy started for a command can be started again under it. Each renewal
+// is one config fetch under a run label of its own, as a start is, and the
+// session it returns keeps what the running command was given and cannot be
+// handed again: the CA, where its bundle is, and whose traffic it is. A proxy
+// that runs no command is one start, and is handed no way to renew.
+func TestACommandsSessionRenewsWithTheSameCAUnderARunLabelOfItsOwn(t *testing.T) {
+	console := newTestConsole(t, emptyConfig)
+	runtime := console.runtime(t)
+	runtime.HarnessLabel = "claude-code"
+	engine := &renewingEngine{countingServeEngine: countingServeEngine{calls: &atomic.Int32{}}, renewals: 2}
+	if err := runtime.Run(context.Background(), engine, []string{"/usr/local/bin/claude"}); err != nil {
+		t.Fatal(err)
+	}
+	sent := console.sent()
+	if len(sent) != 3 || len(engine.sessions) != 3 {
+		t.Fatalf("config fetches=%d sessions=%d, want 3 each", len(sent), len(engine.sessions))
+	}
+	first := engine.sessions[0]
+	runs := map[string]bool{}
+	for index, session := range engine.sessions {
+		if session.Renew == nil {
+			t.Fatalf("session %d cannot be renewed", index)
+		}
+		if session.CA != first.CA || session.CAPaths != first.CAPaths || session.Client != first.Client {
+			t.Fatalf("session %d was handed another CA, bundle or login", index)
+		}
+		if session.HarnessLabel != "claude-code" || session.Inventory == nil || session.Inventory.Directory != first.Inventory.Directory {
+			t.Fatalf("session %d = harness %q, inventory %+v", index, session.HarnessLabel, session.Inventory)
+		}
+		if session.Envelope.Run == "" || session.Config.Run != session.Envelope.Run || runs[session.Envelope.Run] || sent[index].Run != session.Envelope.Run {
+			t.Fatalf("session %d has run label %q, the Console was sent %q", index, session.Envelope.Run, sent[index].Run)
+		}
+		if sent[index].Refresh {
+			t.Fatalf("fetch %d said it was a refresh of a running proxy", index)
+		}
+		runs[session.Envelope.Run] = true
+	}
+
+	var served *ProxySession
+	if err := console.runtime(t).ServeManaged(context.Background(), sessionCapture{&served}); err != nil {
+		t.Fatal(err)
+	}
+	if served == nil || served.Renew != nil {
+		t.Fatalf("a proxy that runs no command was handed a way to renew: %+v", served)
+	}
+}
+
+type sessionCapture struct{ session **ProxySession }
+
+func (sessionCapture) Ready() error                     { return nil }
+func (sessionCapture) Capabilities() EngineCapabilities { return EngineCapabilities{} }
+func (c sessionCapture) Serve(_ context.Context, session *ProxySession) error {
+	*c.session = session
+	return nil
+}
+func (sessionCapture) Run(context.Context, *ProxySession, []string) error { return nil }
+
+// What the Console answers a renewal with decides whether the command lives.
+// Access that is gone is final, and says so as a refresh of the running proxy
+// would have: the proxy was running. Anything else is returned as it is, for
+// the engine to try again.
+func TestARenewalTellsRevokedAccessFromAConsoleThatCannotBeReached(t *testing.T) {
+	for name, test := range map[string]struct {
+		status  int
+		body    string
+		revoked bool
+	}{
+		"401":                 {http.StatusUnauthorized, `{"error":"Token expired or deleted"}`, true},
+		"the code under 403":  {http.StatusForbidden, `{"error":{"code":"agent_access_revoked","message":"The Agent is disabled.","retryable":false,"details":{}}}`, true},
+		"the Console is down": {http.StatusServiceUnavailable, `{"error":{"code":"unavailable","message":"unavailable","retryable":true,"details":{}}}`, false},
+		"rate limited":        {http.StatusTooManyRequests, `{"error":{"code":"throttled","message":"slow down","retryable":true,"details":{}}}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fetches atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var envelope agentapi.RuntimeEnvelope
+				_ = json.NewDecoder(r.Body).Decode(&envelope)
+				if fetches.Add(1) == 1 {
+					_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "run": envelope.Run, "configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{}})
+					return
+				}
+				w.WriteHeader(test.status)
+				_, _ = w.Write([]byte(test.body))
+			}))
+			defer server.Close()
+			client, err := agentapi.NewClient(server.URL, testToken("pss_user:v1:"), server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime := &Runtime{Client: client, WorkflowID: "workflow-1",
+				CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}}}
+			engine := &renewingEngine{countingServeEngine: countingServeEngine{calls: &atomic.Int32{}}, renewals: 1}
+			err = runtime.Run(context.Background(), engine, []string{"/usr/local/bin/claude"})
+			if err == nil || err != engine.renewErr || len(engine.sessions) != 1 {
+				t.Fatalf("run error = %v, renewal error = %v, sessions = %d", err, engine.renewErr, len(engine.sessions))
+			}
+			if test.revoked && err != ErrAccessRevoked {
+				t.Fatalf("renewal error = %v, want the revoked access message alone", err)
+			}
+			if !test.revoked && (errors.Is(err, ErrAccessRevoked) || errors.Is(err, ErrAuthenticationRequired) || AccessRevoked(err)) {
+				t.Fatalf("a failure that may pass was reported as final: %v", err)
+			}
+		})
+	}
+}
+
+// A run and a one-off command return what their engine returned, as it is.
+// Nothing tells the human to start anything again: an engine that keeps its
+// command running through a changed config never returns that at all.
+func TestRunAndExecAddNothingToWhatTheEngineReturned(t *testing.T) {
+	console := newTestConsole(t, emptyConfig)
+	want := fmt.Errorf("the config changed: %w", ErrSessionReprovisionRequired)
+	for name, run := range map[string]func(*Runtime, Engine, []string) error{
+		"run":  func(r *Runtime, e Engine, c []string) error { return r.Run(context.Background(), e, c) },
+		"exec": func(r *Runtime, e Engine, c []string) error { return r.Exec(context.Background(), e, c) },
+	} {
+		got := run(console.runtime(t), &runErrorEngine{err: want}, []string{"/usr/local/bin/claude"})
+		if got != want {
+			t.Fatalf("%s error = %v, want %v unchanged", name, got, want)
+		}
+		for _, forbidden := range []string{"terminated", "again"} {
+			if strings.Contains(got.Error(), forbidden) {
+				t.Fatalf("%s error tells the human to start again (%q): %v", name, forbidden, got)
+			}
+		}
+	}
+}

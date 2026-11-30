@@ -66,6 +66,10 @@ type EnvironmentOptions struct {
 	// must never survive in NO_PROXY/no_proxy. The reserved manifest origin is
 	// protected automatically.
 	ProxyRequiredHosts []string
+	// RunEnvironmentFile is the file a phase ai run or phase ai exec keeps its
+	// current environment in. When set, the plan names it in
+	// RunEnvironmentKey. The hook daemon has no such file and leaves it empty.
+	RunEnvironmentFile string
 }
 
 // EnvironmentBinding is the small, resolved portion of the Console binding
@@ -111,6 +115,7 @@ var protectedEnvironmentKeys = map[string]struct{}{
 	"PHASE_AI_CA_BUNDLE":               {},
 	"PHASE_AI_CONTROL_URL":             {},
 	ReservedEnvironmentKey:             {},
+	RunEnvironmentKey:                  {},
 	"HTTP_PROXY":                       {},
 	"HTTPS_PROXY":                      {},
 	"ALL_PROXY":                        {},
@@ -136,6 +141,13 @@ var protectedEnvironmentKeys = map[string]struct{}{
 // and reads the names it must not let an app secret replace here.
 const ReservedEnvironmentKey = "PHASE_AI_RESERVED_ENV"
 
+// RunEnvironmentKey names the file a phase ai run or phase ai exec keeps its
+// current environment in. The command is started once and keeps the
+// environment it was started with, while the proxy may be started again under
+// it with other Connections; a shell the command starts later loads this file
+// to get what the proxy holds now.
+const RunEnvironmentKey = "PHASE_AI_RUN_ENVIRONMENT"
+
 // phaseCredentialEnvironmentKeys are Phase's own credential variables. Every
 // provider's come with its Connections (CredentialEnvironment).
 var phaseCredentialEnvironmentKeys = []string{"PHASE_SERVICE_TOKEN", "PHASE_AGENT_TOKEN"}
@@ -160,7 +172,7 @@ var customCABundleEnvironmentKeys = map[string]struct{}{
 // in place of a Phase-managed Connection.
 func RuntimeControlEnvironmentKey(key string) bool {
 	switch strings.ToUpper(strings.TrimSpace(key)) {
-	case "PHASE_AI_ENABLED", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+	case "PHASE_AI_ENABLED", RunEnvironmentKey, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
 		return true
 	}
 	return TrustEnvironmentKey(key)
@@ -682,6 +694,9 @@ func CompileProcessEnvironment(options EnvironmentOptions) (ProcessEnvironmentPl
 		// Always set, so a value inherited from an outer session never stands;
 		// its value is filled in once the plan is complete.
 		ReservedEnvironmentKey: "",
+	}
+	if options.RunEnvironmentFile != "" {
+		controls[RunEnvironmentKey] = options.RunEnvironmentFile
 	}
 	noProxy := sanitizedNoProxy(options.Base, options.ProxyRequiredHosts)
 	controls["NO_PROXY"] = noProxy

@@ -1798,7 +1798,7 @@ polling):
 | value | meaning | what happens |
 |---|---|---|
 | `retry` | live material hot-swapped, Agent-visible plan unchanged | retry the operation, nothing else |
-| `restart_required` | decoys, identifiers, routes or environment changed | the hook-owned daemon recycles its session and rewrites `env.sh`; the next command picks it up. `phase ai run/serve` must be relaunched by the human |
+| `restart_required` | decoys, identifiers, routes or environment changed | this start of the proxy ends and the proxy is started again; no AI tool is. The hook-owned daemon rewrites `env.sh` and the next command picks it up. `phase ai run` and `phase ai exec` keep their command running, start the proxy again under it and rewrite the file of the run (see below) |
 
 If the approval cannot be applied safely the proxy answers 502
 `approved_request_refresh_failed` (`retryable: true`) and the Agent must wait
@@ -2001,10 +2001,25 @@ its command ends, or until the Console says its access is revoked.
   After a periodic refresh that failed the proxy serves nothing until one
   succeeds; `POST /v1/refresh` behaves the same.
 - **A config that changes what the proxy's processes were given** ends this
-  run of the proxy, so that nothing keeps running on an environment that no
-  longer holds. The hook-owned daemon starts its proxy again at once, as
-  described under the manifest; `phase ai run` and `phase ai exec` must be run
-  again.
+  start of the proxy, and the proxy is started again with the new config. The
+  hook-owned daemon does so at once, as described under the manifest.
+  `phase ai run` and `phase ai exec` do the same under the command they
+  started, which keeps running: the proxy comes back on the same address,
+  with the same password and CA, and still accepts the decoys it handed out
+  before. While the Console cannot be reached the start is tried again, after
+  one second and then at growing intervals up to thirty, for as long as the
+  command lives. The command is stopped only when that is final: the access
+  was revoked, the run was interrupted, or the address could not be listened
+  on again.
+
+  The command itself keeps the environment it was started with. Each start
+  writes the environment the proxy now gives to an owner-only file of that
+  run, `run/<pid>-<id>/env.sh` (with `env.json` beside it) in the Phase AI
+  directory, and the command is told the path in `PHASE_AI_RUN_ENVIRONMENT`.
+  Claude Code's loader sources that file before every shell command and the
+  OpenCode plugin applies it, so a later command has the Connections the
+  proxy holds now. `phase ai exec -- <command>` inside the session gives a
+  command the same from any tool. The file is removed when the run ends.
 
 ### POST /v1/stop
 

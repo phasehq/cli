@@ -13,6 +13,7 @@ import (
 
 	"github.com/phasehq/cli/pkg/ai"
 	"github.com/phasehq/cli/pkg/config"
+	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 	"github.com/spf13/cobra"
 )
 
@@ -83,8 +84,10 @@ func runAIClaudeHook(cmd *cobra.Command, args []string) error {
 		return emitClaudeHookFailure(cmd)
 	}
 	if claudeLauncherEnvironment() {
-		// phase ai run already gave this harness a complete environment; the
-		// loader defers to it and no second runtime is started.
+		// phase ai run already gave this harness a complete environment, and no
+		// second runtime is started. The loader only has the session's commands
+		// follow the run's own file.
+		installClaudeRunEnvironmentLoader()
 		return emitClaudeHookContext(cmd, claudeInheritedPhaseAIContext)
 	}
 	directory, err := hookRuntimeDir()
@@ -104,6 +107,22 @@ func runAIClaudeHook(cmd *cobra.Command, args []string) error {
 	}
 	health := kickClaudeRuntime(cmd.Context(), directory, hookInput.SessionID, hookKickBudget)
 	return emitClaudeHookContext(cmd, sessionContext+"\n"+runtimeStatusLine(health))
+}
+
+// installClaudeRunEnvironmentLoader gives a session started by phase ai run
+// the loader, when the run names the file it keeps its environment in. The
+// tool itself keeps the environment it was started with; its commands then
+// get what the run's proxy holds now, such as a Connection approved since. A
+// launcher that names no file is left exactly as it was.
+func installClaudeRunEnvironmentLoader() {
+	if os.Getenv(phaseproxy.RunEnvironmentKey) == "" {
+		return
+	}
+	directory, err := hookRuntimeDir()
+	if err != nil {
+		return
+	}
+	_ = installClaudeEnvironmentLoader(os.Getenv("CLAUDE_ENV_FILE"), runtimeEnvironmentPath(directory))
 }
 
 // claudeLauncherEnvironment reports whether Claude inherited a complete Phase
@@ -158,6 +177,8 @@ func runClaudeHeartbeat(cmd *cobra.Command, sessionID string) error {
 	leaseID := harnessLeaseID(ai.HarnessClaudeCode, sessionID)
 	_ = touchSessionLease(leaseID)
 	if claudeLauncherEnvironment() {
+		// Repairs a session whose SessionStart could not install the loader.
+		installClaudeRunEnvironmentLoader()
 		return nil
 	}
 	directory, err := hookRuntimeDir()
@@ -196,20 +217,31 @@ func init() {
 	aiCmd.AddCommand(aiClaudeHookCmd, aiClaudeEventCmd)
 }
 
-const claudeEnvironmentLoaderMark = "# phase-ai-env-loader v1"
+const claudeEnvironmentLoaderMark = "# phase-ai-env-loader v2"
 
 // claudeEnvironmentLoaderSnippet is the only content Phase writes into the
-// harness-owned environment file. It names a path; no Phase value enters that
-// file. An environment inherited from `phase ai run` (PHASE_AI_ENABLED=1) wins
-// unless it was copied from this file, and a missing or unreadable file is a
-// silent no-op.
+// harness-owned environment file. It names paths; no Phase value enters that
+// file. A session started by `phase ai run` names the file of its run in
+// PHASE_AI_RUN_ENVIRONMENT: that file is sourced and nothing else, so a
+// command gets what the run's proxy holds now and not only what the tool was
+// started with. In any other session the hook daemon's file is sourced. There
+// an environment inherited from a launcher that names no file
+// (PHASE_AI_ENABLED=1) wins unless it was copied from the daemon's file. A
+// missing or unreadable file is a silent no-op.
 func claudeEnvironmentLoaderSnippet(environmentPath string) string {
 	quoted := ai.QuotePOSIXShell(environmentPath)
+	run := `"${` + phaseproxy.RunEnvironmentKey + `}"`
 	return claudeEnvironmentLoaderMark + "\n" +
-		`if { [ "${PHASE_AI_ENABLED:-}" != 1 ] || [ -n "${` + hookRuntimeMarker + `:-}" ]; } && [ -r ` + quoted + ` ]; then . ` + quoted + `; fi` + "\n"
+		`if [ -n "${` + phaseproxy.RunEnvironmentKey + `:-}" ]; then if [ -f ` + run + ` ] && [ -r ` + run + ` ]; then . ` + run + `; fi; ` +
+		`elif { [ "${PHASE_AI_ENABLED:-}" != 1 ] || [ -n "${` + hookRuntimeMarker + `:-}" ]; } && [ -r ` + quoted + ` ]; then . ` + quoted + `; fi` + "\n"
 }
 
-// installClaudeEnvironmentLoader appends the loader snippet to loaderPath once.
+// installClaudeEnvironmentLoader appends the loader snippet to loaderPath
+// once. A file that holds the line an earlier build wrote (v1) gets this one
+// after it and is not rewritten: the file is the harness's. The earlier line
+// only ever sources the daemon's file, which this one sources too in a
+// session of the daemon's; in a session that names its run's file, the run's
+// file is sourced last and so decides.
 func installClaudeEnvironmentLoader(loaderPath, environmentPath string) error {
 	loaderPath = strings.TrimSpace(loaderPath)
 	if loaderPath == "" {

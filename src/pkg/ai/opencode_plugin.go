@@ -136,14 +136,14 @@ function phaseProcessAlive(pid) {
   }
 }
 
-// Reads the daemon-published environment. Decoys and adapter endpoints apply
-// whenever the file exists; proxy routing and trust overrides apply only while
-// the proxy process that wrote them is alive, so a crashed proxy never strands
-// a shell behind a dead port.
-function phaseEnvironment() {
+// Reads a published environment: the daemon's, or a launcher's own.
+// Decoys and adapter endpoints apply whenever the file exists; proxy routing
+// and trust overrides apply only while the proxy process that wrote them is
+// alive, so a crashed proxy never strands a shell behind a dead port.
+function phaseEnvironment(file) {
   let payload
   try {
-    payload = JSON.parse(readFileSync(phaseEnvironmentFile, "utf8"))
+    payload = JSON.parse(readFileSync(file, "utf8"))
   } catch {
     return null
   }
@@ -177,13 +177,23 @@ function phaseKick() {
   }
 }
 
-// Applies the Phase AI environment to one shell's environment object. An
-// environment inherited from a Phase-managed launcher already carries everything.
+// Applies the Phase AI environment to one shell's environment object. A
+// session started by a Phase-managed launcher that keeps a file of its own
+// names the shell file in PHASE_AI_RUN_ENVIRONMENT; the JSON file beside it
+// holds what that launcher's proxy gives commands now, and nothing else is
+// done. Any other environment inherited from a launcher already carries
+// everything.
 function phaseApplyEnvironment(env) {
   if (!env || typeof env !== "object") return
-  if (env.PHASE_AI_ENABLED === "1") return
-  phaseKick()
-  const phaseEnv = phaseEnvironment()
+  const runFile = env.PHASE_AI_RUN_ENVIRONMENT || process.env.PHASE_AI_RUN_ENVIRONMENT
+  let phaseEnv
+  if (typeof runFile === "string" && runFile !== "") {
+    phaseEnv = phaseEnvironment(runFile.replace(/\.sh$/, ".json"))
+  } else {
+    if (env.PHASE_AI_ENABLED === "1") return
+    phaseKick()
+    phaseEnv = phaseEnvironment(phaseEnvironmentFile)
+  }
   if (!phaseEnv) return
   if (process.platform === "win32") {
     // Windows variable names ignore case: drop every spelling, including

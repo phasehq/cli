@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -73,6 +74,14 @@ type Engine struct {
 	// goes through the proxy. It is not set for a single command run behind a
 	// proxy, nor for a proxy that runs no command.
 	Harness bool
+	// RunEnvironmentFile is where the caller keeps the current environment
+	// of the command Run starts, written from OnStarted at every start of the
+	// proxy. The command is given the path in phaseproxy.RunEnvironmentKey.
+	RunEnvironmentFile string
+	// RestartBackoff is the first wait before the proxy is started again under
+	// a running command after an attempt that failed. Each further failure
+	// doubles it, up to thirty times this. Zero means one second.
+	RestartBackoff time.Duration
 
 	runtime *engineRuntime
 }
@@ -284,14 +293,235 @@ func (e *Engine) Serve(ctx context.Context, session *airuntime.ProxySession) err
 	return e.execute(ctx, session, nil)
 }
 
-func (e *Engine) Run(ctx context.Context, session *airuntime.ProxySession, command []string) error {
+// Run starts command behind the proxy and returns when the command has ended.
+// The command is started once, with the environment of the proxy's first
+// start. A config that changes what the command was given ends only that
+// start of the proxy: the session is renewed and the proxy is started again
+// under the running command, on the same address and with the same password,
+// so the command never has to be started again for a Connection that was
+// approved, changed, removed or has expired.
+func (e *Engine) Run(parent context.Context, session *airuntime.ProxySession, command []string) error {
 	if len(command) == 0 {
 		return errors.New("a child command is required")
 	}
-	return e.execute(ctx, session, command)
+	// The command outlives a start of the proxy, so an interrupt is caught for
+	// as long as the command runs, between two starts as well.
+	ctx, release := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	defer release()
+	child := &managedChild{argv: command, stdout: e.Stdout, stderr: e.Stderr}
+	// The proxy's address is kept from the first start to the end of the run.
+	defer child.releaseAddress()
+	// Whatever ends the run ends the command with it.
+	defer child.stop()
+	attempt := 0
+	for {
+		err := e.execute(ctx, session, child)
+		if child.settled || !child.started() || session.Renew == nil {
+			return err
+		}
+		next, err := e.renewUnder(ctx, session, child, err, &attempt)
+		if next == nil {
+			return err
+		}
+		session = next
+	}
 }
 
-func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession, command []string) error {
+// renewUnder returns the session of the proxy's next start under a command
+// that is still running. ended is what closed the last start, or kept one
+// from beginning. A changed environment is followed at once. Anything else is
+// tried again after a wait that doubles from RestartBackoff, for as long as
+// the command lives: a Console that cannot be reached never stops it. No
+// session is returned when the run is over: the command ended by itself
+// meanwhile, and its result is the run's, or what went wrong is final.
+func (e *Engine) renewUnder(ctx context.Context, session *airuntime.ProxySession, child *managedChild, ended error, attempt *int) (*airuntime.ProxySession, error) {
+	backoff := e.RestartBackoff
+	if backoff <= 0 {
+		backoff = time.Second
+	}
+	for {
+		if errors.Is(ended, airuntime.ErrSessionReprovisionRequired) {
+			*attempt = 0
+		} else {
+			if endsCommand(ended) {
+				return nil, ended
+			}
+			wait := time.NewTimer(min(backoff<<min(*attempt, 5), 30*backoff))
+			*attempt++
+			select {
+			case <-child.done:
+				wait.Stop()
+				return nil, child.err
+			case <-ctx.Done():
+				wait.Stop()
+				return nil, interrupted(ctx)
+			case <-wait.C:
+			}
+		}
+		// The fetch is given up as soon as the command ends: nothing is left
+		// to start the proxy for, and its exit code must not wait on the Console.
+		fetch, cancel := context.WithCancel(ctx)
+		go func() {
+			select {
+			case <-child.done:
+				cancel()
+			case <-fetch.Done():
+			}
+		}()
+		next, err := session.Renew(fetch)
+		cancel()
+		select {
+		case <-child.done:
+			return nil, child.err
+		default:
+		}
+		if ctx.Err() != nil {
+			return nil, interrupted(ctx)
+		}
+		if err == nil {
+			return next, nil
+		}
+		ended = err
+	}
+}
+
+// endsCommand reports whether what kept the proxy from starting again is
+// final, so that the command it ran is stopped: the login or the Agent's
+// access is gone.
+func endsCommand(err error) bool {
+	return errors.Is(err, airuntime.ErrAccessRevoked) || errors.Is(err, airuntime.ErrAuthenticationRequired) ||
+		airuntime.AccessRevoked(err)
+}
+
+// interrupted is what a run that was interrupted between two starts of the
+// proxy returns: nothing, as one interrupted while the proxy served.
+func interrupted(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil
+	}
+	return ctx.Err()
+}
+
+// startListener is one start's use of the address a run's proxy keeps. Closing
+// it ends that start's Accept and leaves the address bound, so that between two
+// starts of the proxy under a running command nothing else can take it (the
+// hook daemon would, on another session's next prompt) and a connection made
+// meanwhile waits for the next start instead of being refused.
+type startListener struct {
+	held   *net.TCPListener
+	closed atomic.Bool
+}
+
+func (l *startListener) Accept() (net.Conn, error) {
+	conn, err := l.held.Accept()
+	if l.closed.Load() {
+		// Woken by Close, or accepted as this start ended.
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, net.ErrClosed
+	}
+	return conn, err
+}
+
+// Close wakes a waiting Accept by a deadline that has passed. The next start
+// clears it.
+func (l *startListener) Close() error {
+	if l.closed.Swap(true) {
+		return nil
+	}
+	return l.held.SetDeadline(time.Now())
+}
+
+func (l *startListener) Addr() net.Addr { return l.held.Addr() }
+
+// managedChild is the command phase ai run or phase ai exec runs behind the
+// proxy. It is started once, with the environment of the proxy's first start,
+// and keeps running while the proxy is started again under it.
+type managedChild struct {
+	argv           []string
+	stdout, stderr io.Writer
+	// cancel kills the command.
+	cancel context.CancelFunc
+	// done is closed when the command has ended, and err is then what it ended
+	// with. It is nil until the command is started.
+	done chan struct{}
+	err  error
+	// settled says a start of the proxy saw the command end, or ended it
+	// itself: what that start returned is the result of the run.
+	settled bool
+	// address is the proxy's listener, kept from the first start to the end of
+	// the run. The command was told this address and cannot be told another.
+	address *net.TCPListener
+}
+
+// listen gives one start of the proxy its listener on the run's address.
+func (c *managedChild) listen(address string) (net.Listener, error) {
+	if c.address == nil {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			return nil, err
+		}
+		tcp, ok := listener.(*net.TCPListener)
+		if !ok {
+			return listener, nil
+		}
+		c.address = tcp
+	}
+	// The start before this one woke its Accept with a deadline.
+	if err := c.address.SetDeadline(time.Time{}); err != nil {
+		return nil, err
+	}
+	return &startListener{held: c.address}, nil
+}
+
+func (c *managedChild) releaseAddress() {
+	if c.address != nil {
+		_ = c.address.Close()
+	}
+}
+
+func (c *managedChild) started() bool { return c.done != nil }
+
+func (c *managedChild) start(environment []string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	command := exec.CommandContext(ctx, c.argv[0], c.argv[1:]...)
+	command.Env = environment
+	command.Stdin, command.Stdout, command.Stderr = os.Stdin, c.stdout, c.stderr
+	if command.Stdout == nil {
+		command.Stdout = os.Stdout
+	}
+	if command.Stderr == nil {
+		command.Stderr = os.Stderr
+	}
+	if err := command.Start(); err != nil {
+		cancel()
+		return fmt.Errorf("start proxy-managed child: %w", err)
+	}
+	c.cancel, c.done = cancel, make(chan struct{})
+	go func() {
+		c.err = command.Wait()
+		close(c.done)
+		cancel()
+	}()
+	return nil
+}
+
+// stop kills the command if it is still running, and returns once it has ended.
+func (c *managedChild) stop() {
+	if !c.started() {
+		return
+	}
+	c.cancel()
+	<-c.done
+}
+
+// execute is one start of the proxy. With a child it serves that command:
+// the first start launches it, and a later one finds it running.
+func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession, child *managedChild) error {
+	// A later start under a running command says nothing on the terminal: the
+	// command owns it.
+	restart := child != nil && child.started()
 	if err := e.Ready(); err != nil {
 		return err
 	}
@@ -319,7 +549,12 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	state.decoys.remember(session.Config.Connections)
 	startedWith := state.connectionHosts()
 
-	proxyListener, err := net.Listen("tcp", defaultAddress(e.ListenAddress))
+	var proxyListener net.Listener
+	if child != nil {
+		proxyListener, err = child.listen(defaultAddress(e.ListenAddress))
+	} else {
+		proxyListener, err = net.Listen("tcp", defaultAddress(e.ListenAddress))
+	}
 	if err != nil {
 		return fmt.Errorf("listen for Phase AI HTTP proxy: %w", err)
 	}
@@ -370,7 +605,7 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	if prepareErr != nil {
 		return prepareErr
 	}
-	if !preparedCABundle.Complete {
+	if !preparedCABundle.Complete && !restart {
 		writer := e.Stderr
 		if writer == nil {
 			writer = os.Stderr
@@ -386,6 +621,7 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	// A model host named in an inherited NO_PROXY would never reach the
 	// proxy, and nothing sent to it would be read.
 	session.ReadHosts = leak.readHostNames()
+	session.RunEnvironmentFile = e.RunEnvironmentFile
 	processEnvironment, environmentErr := session.CompileProcessEnvironment(proxyURL, baseEnvironment, adapters.environment)
 	if environmentErr != nil {
 		return environmentErr
@@ -426,7 +662,7 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	// read either way, and in the same way. A label that names no listed tool
 	// leaves the tool unknown.
 	tool := leak.hosts.toolFor(session.HarnessLabel)
-	control := &controlHandler{state: state, environments: environments, leak: leak, flows: e.flowNotes(), harness: e.Harness && command != nil, tool: tool}
+	control := &controlHandler{state: state, environments: environments, leak: leak, flows: e.flowNotes(), harness: e.Harness && child != nil, tool: tool}
 	httpHandler := &httpProxy{
 		state: state, ca: session.CA, transport: transport,
 		dial: dial, lockdown: e.Lockdown, events: events, manifest: manifest, control: control, lifecycle: ctx,
@@ -459,39 +695,38 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	}()
 
 	var runErr error
-	if command == nil {
+	if child == nil {
 		select {
 		case <-ctx.Done():
 			runErr = ctx.Err()
 		case runErr = <-state.fatal:
 		}
 	} else {
-		environment, envErr := phaseproxy.ApplyProcessEnvironment(baseEnvironment, processEnvironment)
-		if envErr != nil {
-			return envErr
+		if !child.started() {
+			environment, envErr := phaseproxy.ApplyProcessEnvironment(baseEnvironment, processEnvironment)
+			if envErr != nil {
+				return envErr
+			}
+			if err := child.start(environment); err != nil {
+				return err
+			}
 		}
-		child := exec.CommandContext(ctx, command[0], command[1:]...)
-		child.Env = environment
-		child.Stdin, child.Stdout, child.Stderr = os.Stdin, e.Stdout, e.Stderr
-		if child.Stdout == nil {
-			child.Stdout = os.Stdout
-		}
-		if child.Stderr == nil {
-			child.Stderr = os.Stderr
-		}
-		if err := child.Start(); err != nil {
-			return fmt.Errorf("start proxy-managed child: %w", err)
-		}
-		childDone := make(chan error, 1)
-		go func() { childDone <- child.Wait() }()
 		select {
-		case runErr = <-childDone:
+		case <-child.done:
+			runErr, child.settled = child.err, true
 		case runErr = <-state.fatal:
-			cancel()
-			<-childDone
+			// A config that changes what the command was given ends only this
+			// start of the proxy: the command keeps running, and Run starts the
+			// proxy again under it. Anything else that ends the proxy ends the
+			// command too.
+			if !errors.Is(runErr, airuntime.ErrSessionReprovisionRequired) {
+				child.stop()
+				child.settled = true
+			}
 		case <-ctx.Done():
 			runErr = ctx.Err()
-			<-childDone
+			child.stop()
+			child.settled = true
 		}
 	}
 

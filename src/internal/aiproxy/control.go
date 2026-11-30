@@ -669,9 +669,10 @@ func sessionConfigHasTarget(config *agentapi.RuntimeConfig, grantID, connectionI
 
 // applyRequestRuntimeAction runs only after the approved response has been
 // encoded. A newly fulfilled credential changes Agent-visible decoys and
-// provider environment, so the current engine cannot be mutated safely. A
-// hook-owned supervisor drains that engine and starts the proxy again in the
-// same daemon; foreground run/serve retain their restart-required error.
+// provider environment, so the current engine cannot be mutated safely. This
+// start of the proxy ends and its supervisor starts it again: the hook-owned
+// daemon in the same process, phase ai run and phase ai exec under the command
+// they keep running.
 func (h *controlHandler) applyRequestRuntimeAction(response *agentapi.RequestResponse, forwardErr error) {
 	if forwardErr != nil || response == nil ||
 		response.RuntimeAction != agentapi.RequestRuntimeActionRestartRequired {

@@ -180,6 +180,8 @@ func TestInstalledOpenCodePluginAppliesPublishedEnvironmentOnlyWhileProxyIsAlive
 	}
 	home := t.TempDir()
 	isolateHarnessHome(t, home)
+	// This test is of a session that no launcher started.
+	t.Setenv("PHASE_AI_RUN_ENVIRONMENT", "")
 	pluginPath := filepath.Join(home, OpenCodePluginName+".js")
 	helper := filepath.Join(home, "phase-hook-v1")
 	kickLog := filepath.Join(home, "kicks.log")
@@ -260,6 +262,93 @@ check(Object.keys(missing.env).length === 1 && missing.env.ONLY === "1", "missin
 	}
 	if strings.Count(string(kicks), "__opencode-session") != 1 {
 		t.Fatalf("daemon kick was not throttled: %s", kicks)
+	}
+}
+
+// OpenCode started by a launcher that keeps a file of its own names the shell
+// file in PHASE_AI_RUN_ENVIRONMENT. Every shell then gets the JSON file beside
+// it, which holds what the launcher's proxy gives commands now, and nothing
+// of the hook daemon's: its file is not read and it is not kicked. A file that
+// is gone leaves the shell as it was.
+func TestInstalledOpenCodePluginAppliesTheLaunchersOwnEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test helper uses a POSIX script")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	home := t.TempDir()
+	isolateHarnessHome(t, home)
+	t.Setenv("PHASE_AI_RUN_ENVIRONMENT", "")
+	pluginPath := filepath.Join(home, OpenCodePluginName+".js")
+	helper := filepath.Join(home, "phase-hook-v1")
+	kickLog := filepath.Join(home, "kicks.log")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+strconv.Quote(kickLog)+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	daemonPath := filepath.Join(home, ".phase", "ai", "env.json")
+	runDirectory := filepath.Join(home, ".phase", "ai", "run", "4242-0123456789abcdef")
+	if err := os.MkdirAll(runDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallOpenCodePlugin(pluginPath, helper, daemonPath); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(pluginPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := append([]byte(nil), source...)
+	module = append(module, []byte(`
+import { writeFileSync, unlinkSync } from "node:fs"
+const daemonFile = `+strconv.Quote(daemonPath)+`
+const runShellFile = `+strconv.Quote(filepath.Join(runDirectory, "env.sh"))+`
+const runFile = `+strconv.Quote(filepath.Join(runDirectory, "env.json"))+`
+const inherited = { PHASE_AI_ENABLED: "1", PHASE_AI_RUN_ENVIRONMENT: runShellFile, HTTPS_PROXY: "http://phase:run@127.0.0.1:9600", REPORTS_API_KEY: "reports-decoy", GH_ENTERPRISE_TOKEN: "ambient" }
+function check(condition, message) { if (!condition) throw new Error(message) }
+writeFileSync(daemonFile, JSON.stringify({ schema: 1, pid: process.pid, proxyLive: true, set: { AWS_ACCESS_KEY_ID: "AKIADAEMON" }, proxy: { HTTPS_PROXY: "http://phase:daemon@127.0.0.1:9543", PHASE_AI_ENABLED: "1" }, unset: [] }))
+writeFileSync(runFile, JSON.stringify({ schema: 1, pid: process.pid, proxyLive: true, set: { REPORTS_API_KEY: "reports-decoy", GITHUB_TOKEN: "github-decoy-added-later" }, proxy: { HTTPS_PROXY: "http://phase:run@127.0.0.1:9600", PHASE_AI_ENABLED: "1", PHASE_AI_RUN_ENVIRONMENT: runShellFile }, unset: ["GH_ENTERPRISE_TOKEN"] }))
+const plugin = await phaseAIPlugin.server()
+// The shell is handed the variable.
+const named = { env: { ...inherited } }
+await plugin["shell.env"]({}, named)
+check(named.env.GITHUB_TOKEN === "github-decoy-added-later" && named.env.REPORTS_API_KEY === "reports-decoy" && named.env.HTTPS_PROXY === "http://phase:run@127.0.0.1:9600" && !("GH_ENTERPRISE_TOKEN" in named.env) && named.env.AWS_ACCESS_KEY_ID === undefined, "the launcher's environment was not applied: " + JSON.stringify(named.env))
+// OpenCode itself was started with the variable, and hands the shell nothing.
+process.env.PHASE_AI_RUN_ENVIRONMENT = runShellFile
+const bare = { env: {} }
+await plugin["shell.env"]({}, bare)
+check(bare.env.GITHUB_TOKEN === "github-decoy-added-later" && bare.env.AWS_ACCESS_KEY_ID === undefined, "the launcher's environment was not applied from the process: " + JSON.stringify(bare.env))
+// OpenCode 2.x.
+const hooks = {}
+await phaseAIPlugin.setup({
+  tool: { hook: async (name, callback) => { hooks["tool:" + name] = callback } },
+  shell: { hook: async (name, callback) => { hooks["shell:" + name] = callback } },
+})
+const shell = { command: "gh api user", env: { ...inherited } }
+await hooks["shell:create.before"](shell)
+check(shell.env.GITHUB_TOKEN === "github-decoy-added-later" && shell.command === "gh api user", "2.x shell environment was not applied: " + JSON.stringify(shell))
+// The Connection is removed again: the next shell is not given it.
+writeFileSync(runFile, JSON.stringify({ schema: 1, pid: process.pid, proxyLive: true, set: { REPORTS_API_KEY: "reports-decoy" }, proxy: { HTTPS_PROXY: "http://phase:run@127.0.0.1:9600", PHASE_AI_ENABLED: "1" }, unset: ["GH_ENTERPRISE_TOKEN"] }))
+const later = { env: { ...inherited } }
+await plugin["shell.env"]({}, later)
+check(later.env.GITHUB_TOKEN === undefined && later.env.REPORTS_API_KEY === "reports-decoy", "a removed Connection was still exported: " + JSON.stringify(later.env))
+// The run has ended and taken its file away: the shell is left as it was,
+// and the daemon's file is not used in its place.
+unlinkSync(runFile)
+const ended = { env: { ...inherited } }
+await plugin["shell.env"]({}, ended)
+check(JSON.stringify(ended.env) === JSON.stringify(inherited), "a missing file changed the shell: " + JSON.stringify(ended.env))
+`)...)
+	modulePath := filepath.Join(home, "phase-ai-run-environment.mjs")
+	if err := os.WriteFile(modulePath, module, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(node, modulePath).CombinedOutput(); err != nil {
+		t.Fatalf("OpenCode run environment injection failed: %v\n%s", err, output)
+	}
+	if kicks, err := os.ReadFile(kickLog); err == nil {
+		t.Fatalf("a session of a launcher kicked the hook daemon: %s", kicks)
 	}
 }
 

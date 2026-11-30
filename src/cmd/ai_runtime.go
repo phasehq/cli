@@ -142,10 +142,7 @@ func executeAIRuntimeCommand(cmd *cobra.Command, childCommand []string, kind aiR
 	}
 	sweepAIDirectoryQuietly(cmd.Context(), false)
 	preparedChild := prepareAIRuntimeChild(kind, childCommand)
-	if kind == aiRuntimeOneOffChild {
-		return preserveAIChildExitCode(runtimeInstance.Exec(cmd.Context(), engine, preparedChild))
-	}
-	return preserveAIChildExitCode(runtimeInstance.Run(cmd.Context(), engine, preparedChild))
+	return preserveAIChildExitCode(runAIRuntimeChild(cmd.Context(), runtimeInstance, engine, kind, preparedChild))
 }
 
 func explicitAIExecRuntimeFlag(cmd *cobra.Command) string {
@@ -188,17 +185,56 @@ func preserveAIChildExitCode(err error) error {
 	return &aiChildExitError{cause: err, code: code}
 }
 
+// runAIExecInheritedCommand runs a command inside a session that already has
+// a proxy. The session's tool was started once, and its proxy may have been
+// started again since with other Connections, so the command is given the
+// environment the proxy holds now on top of the one it inherited: a Connection
+// added after the tool started is usable here from any harness. When the
+// proxy cannot say, the command runs with what it inherited.
 func runAIExecInheritedCommand(cmd *cobra.Command, command []string) error {
 	rawProxy := firstEnvironmentValue("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
-	var ownedPlan *phaseproxy.ProcessEnvironmentPlan
-	if selectedAIExecConnection(cmd) != "" {
-		plan, err := loadPhaseRuntimePlanFromProxy(cmd.Context(), rawProxy)
-		if err != nil {
+	environment := os.Environ()
+	plan, err := loadInheritedRuntimePlan(cmd.Context(), rawProxy)
+	if err != nil {
+		if selectedAIExecConnection(cmd) != "" {
 			return errors.New("Phase AI inherited environment is unavailable")
 		}
-		ownedPlan = &plan
+		return runAIExecCommandWithEnvironment(cmd, command, environment, rawProxy, nil)
 	}
-	return runAIExecCommandWithEnvironment(cmd, command, os.Environ(), rawProxy, ownedPlan)
+	if selectedAIExecConnection(cmd) == "" {
+		if current, applyErr := phaseproxy.ApplyProcessEnvironment(environment, plan); applyErr == nil {
+			environment = current
+		}
+	}
+	return runAIExecCommandWithEnvironment(cmd, command, environment, rawProxy, &plan)
+}
+
+// inheritedPlanWait bounds how long an inherited command waits for a proxy
+// that has just said it is starting again.
+var inheritedPlanWait = 10 * time.Second
+
+// loadInheritedRuntimePlan asks the session's proxy for its current
+// environment. Asking makes the proxy fetch its config, and one that changes
+// what its processes are given starts the proxy again: that answer is waited
+// out, for a bounded time, so the command gets the new environment. Any other
+// failure is returned at once.
+func loadInheritedRuntimePlan(ctx context.Context, rawProxy string) (phaseproxy.ProcessEnvironmentPlan, error) {
+	plan, err := loadPhaseRuntimePlanFromProxy(ctx, rawProxy)
+	if err == nil || !harnessExplicitManifestRefresh(err) {
+		return plan, err
+	}
+	deadline := time.Now().Add(inheritedPlanWait)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return phaseproxy.ProcessEnvironmentPlan{}, ctx.Err()
+		case <-time.After(hookPollInterval):
+		}
+		if plan, retryErr := loadPhaseRuntimePlanFromProxy(ctx, rawProxy); retryErr == nil {
+			return plan, nil
+		}
+	}
+	return phaseproxy.ProcessEnvironmentPlan{}, err
 }
 
 func selectedAIExecConnection(cmd *cobra.Command) string {

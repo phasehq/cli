@@ -30,6 +30,7 @@ import (
 //	ai/secret-inventory.lock, .queue             inventory store                   serialize the proxies' reads and writes, the    kept
 //	                                                                               second for whoever waits for the first
 //	ai/env.sh, env.json, env-status.json         hook daemon                       environment harness shells and plugins load     phase ai disable
+//	ai/run/<pid>-<id>/env.sh, env.json           phase ai run, phase ai exec       environment later commands of that run load     run end; sweep when the run's process is gone
 //	ai/runtime.json                              hook daemon                       running daemon's PID, generation, proxy URL     daemon exit
 //	ai/runtime.lock                              hooks starting the daemon         daemon ownership                                daemon exit
 //	ai/runtime-<generation>.error.json           hook daemon                       why a daemon failed, for hooks and status       read by the waiting hook, or sweep
@@ -84,10 +85,11 @@ var (
 )
 
 // sweepAIDirectory removes leftovers from ~/.phase/ai: leases whose session or
-// daemon is gone, empty event-spool folders, failure records of other daemons,
-// stale temporary files and the names earlier builds wrote. It touches only
-// names in the inventory above, directly inside the directory (and
-// event-spool), never follows symlinks, and is safe beside live sessions:
+// daemon is gone, empty event-spool folders, the environment folders of runs
+// that are gone, failure records of other daemons, stale temporary files and
+// the names earlier builds wrote. It touches only names in the inventory
+// above, directly inside the directory (and event-spool and run), never
+// follows symlinks, and is safe beside live sessions:
 // leases are judged under the lease registry lock, CA files under the CA lock,
 // lock files are removed only while held, and spool folders only when empty
 // and idle. formerHook also removes the top-level helper of earlier builds
@@ -151,6 +153,7 @@ func sweepAIDirectory(directory string, formerHook bool) error {
 		}
 	}
 	errs = append(errs, sweepEventSpool(filepath.Join(directory, eventSpoolDirectory), now))
+	errs = append(errs, sweepRunEnvironments(filepath.Join(directory, runEnvironmentDirectory)))
 	if formerHook {
 		errs = append(errs, removeFormerTopLevelHook(directory))
 	}

@@ -79,6 +79,8 @@ func TestClaudeHookReusesInheritedPhaseEnvironment(t *testing.T) {
 	// environment: its own proxy replaced the daemon's.
 	t.Setenv("HTTPS_PROXY", "http://phase:run-capability@127.0.0.1:9600")
 	t.Setenv(hookRuntimeMarker, hookRuntimeMarkerValue("http://phase:daemon-capability@127.0.0.1:9543"))
+	// A launcher that names no file of its own.
+	t.Setenv(phaseproxy.RunEnvironmentKey, "")
 	t.Setenv("CLAUDE_ENV_FILE", filepath.Join(t.TempDir(), "claude.env"))
 	originalEnsure := hookEnsureRuntime
 	t.Cleanup(func() { hookEnsureRuntime = originalEnsure })
