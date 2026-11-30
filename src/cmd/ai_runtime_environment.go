@@ -404,13 +404,19 @@ func kickHarnessRuntime(ctx context.Context, directory, harness, sessionID strin
 }
 
 // modelTrafficNotice is added to the status line when Phase does not read the
-// session's model traffic: the Agent learns why a secrets command was refused,
-// and that the human, not it, turns the reading on.
+// session's model traffic: the Agent learns why a secrets command is refused,
+// and that the human, not it, turns the reading on. It is said where the
+// session is told its status in full: at session start, and on a prompt only
+// when the proxy had to be started again. A prompt that finds the proxy
+// healthy does not repeat it (runClaudeHeartbeat reads the state and asks
+// nothing), and a command that is refused says the same in its own message.
+// Connections need no reading, so the Agent is told to raise it only when the
+// task needs secret values, and then once.
 func modelTrafficNotice(health hookRuntimeHealth) string {
 	if !health.modelTrafficUnread {
 		return ""
 	}
-	return " Phase is not reading this session's model traffic: commands that hand out secret values are refused for an Agent login until the human turns that on " + modelTrafficHow() + ". Tell the human; do not work around it."
+	return " Phase is not reading this session's model traffic. Connections work as they are; only commands that hand out secret values are refused for an Agent login, until the human turns the reading on " + modelTrafficHow() + ". Tell the human once, when the task needs secret values from Phase; do not work around it."
 }
 
 // runtimeStatusLine is the printable, credential-free status handed

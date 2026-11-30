@@ -248,3 +248,19 @@ func TestRuntimeStatusLineSaysWhenModelTrafficIsNotRead(t *testing.T) {
 		t.Fatalf("unavailable: %q", line)
 	}
 }
+
+// The notice is for the session's start. A prompt that finds the proxy healthy
+// reads its state and nothing else, so it never repeats the notice, whether or
+// not anything reads the model traffic; and the notice tells the Agent to
+// raise it once, only when the task needs secret values.
+func TestThePromptOfAHealthySessionDoesNotRepeatTheModelTrafficNotice(t *testing.T) {
+	if inspectHookRuntime(t.TempDir()).modelTrafficUnread {
+		t.Fatal("reading the runtime's state said the model traffic is unread")
+	}
+	line := runtimeStatusLine(hookRuntimeHealth{ready: true, modelTrafficUnread: true})
+	for _, want := range []string{"Connections work as they are", "Tell the human once, when the task needs secret values from Phase"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("the notice lacks %q: %q", want, line)
+		}
+	}
+}

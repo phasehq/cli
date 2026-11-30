@@ -57,6 +57,7 @@ A blocked call cannot be requested: tell the human what the task needs and do no
 - Inside a Phase AI session, `phase run` does not inject a secret whose name the session reserves (proxy, CA and Phase variables, provider credential variables); it names the ones it skipped on stderr.
 - Create, update, rotate, and delete only when the human asks, and confirm the app, environment, path, and key before deleting. Set a sensitive value only with `--random`.
 - With a personal or service account token nothing is refused. An Agent token gives AI tools narrower access; the human can switch with `phase auth --mode token`.
+- If the status line says Phase is not reading this session's model traffic, Connections still work. Commands that hand out secret values (`phase run`, `phase secrets export`) are refused for an Agent login until the human runs `phase up` or starts the AI tool with `phase ai run -- <tool>`. Tell the human once, when the task needs those values, and carry on with what does not. Never run either command yourself, and never look for another way to the values.
 
 ## When Phase is unavailable
 
