@@ -919,6 +919,11 @@ func printTunnelStatus(out io.Writer, helperStatus *control.Status, pid int, sta
 	if unknown := status.Counts["connection_owner_unknown"]; unknown > 0 {
 		fmt.Fprintf(out, "   %d to Connection hosts went on without their credential because no program of yours was found behind them%s.\n", unknown, upWords.unfoundExample)
 	}
+	// A site that only lives behind a Connection host's name, such as one whose
+	// address is an alias of an AWS load balancer.
+	if others := status.Counts["connection_other_site"]; others > 0 {
+		fmt.Fprintf(out, "   %d were for another site behind a Connection host's name, so they went on unread and got no credential.\n", others)
+	}
 	if refused := status.Counts["dns_no_address"]; refused > 0 {
 		fmt.Fprintf(out, "   %d DNS lookups of names sent to Phase failed because every tunnel address was still in use for another name.\n", refused)
 	}

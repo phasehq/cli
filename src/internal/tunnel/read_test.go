@@ -1481,3 +1481,50 @@ func TestAnotherUsersFlowToAPostgresHostSkipsTheAdapter(t *testing.T) {
 		})
 	}
 }
+
+// A Connection's hosts can take in names that are not its service's own: AWS's are
+// everything under amazonaws.com, and a load balancer there is the front door of
+// somebody else's site, reached through an alias (app.site.example is a CNAME of
+// site-ingress.elb.amazonaws.com). The system asks the tunnel's resolver for the
+// balancer's name and is handed a tunnel address, but what the program opens is the
+// site: its hello says so, and expects that site's certificate. Such a flow is no
+// Connection traffic. It goes on to the real host unread, whole.
+func TestAnotherSiteBehindAConnectionHostsNameGoesOnUnread(t *testing.T) {
+	const balancer, site = "site-ingress-1234.us-east-1.elb.amazonaws.com", "app.site.example"
+	aws := Rule{ConnectionID: "aws", Protocol: "http", Host: agentapi.HostRule{Match: "suffix", Value: ".amazonaws.com"}}
+	openAs := func(setup *readSetup, hello string) {
+		setup.owners.process = browser
+		setup.router.Upstream.Override[balancer+":443"] = setup.ends.destination
+		address, ok := setup.address(balancer)
+		if !ok || !TunnelPrefix.Contains(address) {
+			t.Fatalf("%s didn't resolve into the tunnel: %v", balancer, address)
+		}
+		setup.run(hello, Flow{Source: netip.AddrPortFrom(LocalAddress, uint16(50000+nextSourcePort.Add(1))), Dest: netip.AddrPortFrom(address, 443)})
+	}
+
+	t.Run("the site behind the name", func(t *testing.T) {
+		setup := newReadSetup(t, aws)
+		openAs(setup, site)
+		wholeHello(t, setup.arrives(setup.ends.atDestination).hello, site)
+		select {
+		case seen := <-setup.ends.atProxy:
+			t.Fatalf("another site's flow went to the proxy: CONNECT %s", seen.authority)
+		default:
+		}
+		setup.counts(map[string]int{"tcp": 1, "connection_other_site": 1})
+	})
+	// The name itself, and any other name of the Connection's, is still the proxy's,
+	// and the proxy is sent the hello whole.
+	for _, hello := range []string{balancer, "sts.us-east-1.amazonaws.com"} {
+		t.Run("asked for "+hello, func(t *testing.T) {
+			setup := newReadSetup(t, aws)
+			openAs(setup, hello)
+			seen := setup.arrives(setup.ends.atProxy)
+			if seen.authority != balancer+":443" {
+				t.Fatalf("CONNECT %s", seen.authority)
+			}
+			wholeHello(t, seen.hello, hello)
+			setup.counts(map[string]int{"proxy": 1})
+		})
+	}
+}

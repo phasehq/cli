@@ -353,7 +353,7 @@ func (r *Router) HandleTCP(client net.Conn, flow Flow) {
 	case "postgres":
 		if !r.ownFlow(flow) {
 			// The adapter signs in with the Connection's credential.
-			r.relayOut(client, net.JoinHostPort(name, strconv.Itoa(port)))
+			r.relayOut(client, net.JoinHostPort(name, strconv.Itoa(port)), nil)
 			return
 		}
 		r.count("postgres")
@@ -381,6 +381,23 @@ func (r *Router) byName(client net.Conn, flow Flow, name string, port int) {
 	connection := r.capturedName(name)
 	reader, _ := r.reading()
 	reads := reader != nil && reader.ReadsHost(name)
+	// The name is the one the address was handed out for, and that is not always
+	// what the program is opening. A Connection's hosts can take in names that are
+	// not its service's own: AWS's are everything under amazonaws.com, and a load
+	// balancer there is the front door of somebody else's site, reached through an
+	// alias. The program then asks for the site in its hello and expects the site's
+	// certificate. A hello that names something no Connection has is that: the flow
+	// goes on to the real host unread, as it would have without the tunnel.
+	var head []byte
+	if connection && !reads && port == 443 {
+		asked, read, _ := peekClientHello(client, r.helloWait)
+		head = read
+		if asked != "" && !strings.EqualFold(asked, name) && !r.capturedName(asked) {
+			r.count("connection_other_site")
+			r.relayOut(client, authority, head)
+			return
+		}
+	}
 	tool := ""
 	var toProxy bool
 	switch {
@@ -393,7 +410,7 @@ func (r *Router) byName(client net.Conn, flow Flow, name string, port int) {
 	if !toProxy {
 		// Not its own tool's flow to a model host, or not this user's flow to what
 		// only the proxy serves: it leaves from here unread.
-		r.relayOut(client, authority)
+		r.relayOut(client, authority, head)
 		return
 	}
 	// A model host's flow is at the proxy only to be read, and works without it.
@@ -405,17 +422,24 @@ func (r *Router) byName(client net.Conn, flow Flow, name string, port int) {
 	if err != nil {
 		if !needed {
 			r.count(unreadBecause(err))
-			r.relayOut(client, authority)
+			r.relayOut(client, authority, head)
 		}
 		return
 	}
 	defer upstream.Close()
+	// What was read of the flow to find its name goes on first.
+	if len(head) > 0 {
+		if _, err := upstream.Write(head); err != nil {
+			return
+		}
+	}
 	relayTCP(client, upstream, &r.Traffic.TCPUp, &r.Traffic.TCPDown)
 }
 
 // relayOut reaches a named host from here and relays the flow unread. It's for a flow
 // that came to a tunnel address, so there was no real address to reach beforehand.
-func (r *Router) relayOut(client net.Conn, authority string) {
+// head is what was already read of the flow to find its name, and goes on first.
+func (r *Router) relayOut(client net.Conn, authority string, head []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	upstream, err := r.Upstream.DialContext(ctx, "tcp", authority)
 	cancel()
@@ -424,7 +448,7 @@ func (r *Router) relayOut(client net.Conn, authority string) {
 		return
 	}
 	defer upstream.Close()
-	r.relayUnread(client, upstream, nil)
+	r.relayUnread(client, upstream, head)
 }
 
 // passThrough relays a flow that came to a real address. The only thing read is the

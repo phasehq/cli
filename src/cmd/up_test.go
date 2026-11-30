@@ -197,6 +197,18 @@ func TestStatusSaysWhatGoesThroughPhaseAndWhatIsRead(t *testing.T) {
 			t.Fatalf("got:\n%s", got)
 		}
 	})
+	// A site that only lives behind a Connection host's name is counted apart.
+	t.Run("another site behind a Connection host's name", func(t *testing.T) {
+		behind := *running
+		behind.Counts = map[string]int{"tcp": 4, "connection_other_site": 4}
+		got := print(capturing(nil), &behind)
+		if !strings.Contains(got, "   4 were for another site behind a Connection host's name, so they went on unread and got no credential.\n") {
+			t.Fatalf("got:\n%s", got)
+		}
+		if got := print(capturing(nil), running); strings.Contains(got, "another site") {
+			t.Fatalf("got:\n%s", got)
+		}
+	})
 
 	t.Run("another proxy set where phase up was started", func(t *testing.T) {
 		proxied := *running

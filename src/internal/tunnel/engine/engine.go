@@ -127,6 +127,8 @@ type Status struct {
 	// it is one of Phase's own proxies, which already put on their own credentials
 	// (for a Connection's flow too), "connection_owner_unknown"
 	// for a Connection's flow that got none because its program wasn't found,
+	// "connection_other_site" for a flow to a Connection host's address whose
+	// hello named a site no Connection has,
 	// "unread_no_peer_rule" when the peer it came from has no way to name its tool,
 	// "unread_no_proxy" when the proxy couldn't take it, "unread_not_noted" when
 	// the proxy couldn't be told whose it was, and "unread_by_proxy" when the proxy
