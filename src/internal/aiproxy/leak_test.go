@@ -23,7 +23,10 @@ import (
 )
 
 // Values used across the leak protection tests. They are fake, random-looking
-// and long enough to be indexed.
+// and long enough to be indexed. Each also has a format a rule reads: the first
+// is a Stripe key, and the second holds a URL's password, which the
+// url-password rule replaces wherever the whole value is not known. A test of a
+// value the proxy must pass on untouched uses one no rule reads (leakSecretSix).
 const (
 	leakSecretOne = "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"
 	leakSecretTwo = "postgres://app:Vq8Lm2Zr6Tx4Nb9Wc1Ke7Hy3@db.internal:5432/app"

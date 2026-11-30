@@ -569,7 +569,7 @@ func TestAnotherTenantsValuesAreNeverMatched(t *testing.T) {
 	store := newTestInventoryStore(t)
 	const idOfB = "7a2b-id-of-tenant-b"
 	asB := newStoredLeakRigAs(t, store, leakLoginB)
-	if answer := registerThroughControl(t, asB.proxy, []leakguard.Value{{Type: "sealed", ID: idOfB, Value: leakSecretTwo}}, phaseIDs(1)); answer == nil || answer.Added != 1 {
+	if answer := registerThroughControl(t, asB.proxy, []leakguard.Value{{Type: "sealed", ID: idOfB, Value: leakSecretSix}}, phaseIDs(1)); answer == nil || answer.Added != 1 {
 		t.Fatalf("B's registration: %+v", answer)
 	}
 	asB.proxy.CloseHijacked()
@@ -588,7 +588,7 @@ func TestAnotherTenantsValuesAreNeverMatched(t *testing.T) {
 		if ownA.Key == ownB.Key || ownA.ConfirmKey == ownB.ConfirmKey {
 			t.Fatalf("%s: two tenants were handed a key in common", name)
 		}
-		content := "the value is " + leakSecretTwo + " and " + hex.EncodeToString([]byte(leakSecretTwo))
+		content := "the value is " + leakSecretSix + " and " + hex.EncodeToString([]byte(leakSecretSix))
 		body := anthropicBody(content)
 		postMessages(t, asA.client(asA.phaseRoots), "https://api.anthropic.com/v1/messages", body, "")
 		if received := asA.lastReceived(); !bytes.Equal(received.body, []byte(body)) {
@@ -599,10 +599,10 @@ func TestAnotherTenantsValuesAreNeverMatched(t *testing.T) {
 		}
 		// It registers the same value itself: its own record, its own id,
 		// and B's record is still there, unopened, for B's next proxy.
-		if answer := registerThroughControl(t, asA.proxy, []leakguard.Value{{Type: "secret", ID: "from-a", Value: leakSecretTwo}}, phaseIDs(1)); answer == nil || answer.Added != 1 {
+		if answer := registerThroughControl(t, asA.proxy, []leakguard.Value{{Type: "secret", ID: "from-a", Value: leakSecretSix}}, phaseIDs(1)); answer == nil || answer.Added != 1 {
 			t.Fatalf("%s: its own registration: %+v", name, answer)
 		}
-		if out, _ := asA.guard.index.Redact([]byte(leakSecretTwo)); string(out) != "ph:secret:from-a" {
+		if out, _ := asA.guard.index.Redact([]byte(leakSecretSix)); string(out) != "ph:secret:from-a" {
 			t.Fatalf("%s: its own registration: %q", name, out)
 		}
 		asA.proxy.CloseHijacked()
@@ -611,7 +611,7 @@ func TestAnotherTenantsValuesAreNeverMatched(t *testing.T) {
 	if status, _ := rawStatus(t, again); status.SecretsKnown != 1 || status.Inventory.Loaded != 1 || storedRecords(t, store) != 3 {
 		t.Fatalf("B's next proxy: %+v %+v, %d records in the file", status, status.Inventory, storedRecords(t, store))
 	}
-	if out, _ := again.guard.index.Redact([]byte(leakSecretTwo)); string(out) != "ph:sealed:"+idOfB {
+	if out, _ := again.guard.index.Redact([]byte(leakSecretSix)); string(out) != "ph:sealed:"+idOfB {
 		t.Fatalf("B's next proxy: %q", out)
 	}
 	// The tenant a store was made with is not the one opened: the session's is.
@@ -619,7 +619,7 @@ func TestAnotherTenantsValuesAreNeverMatched(t *testing.T) {
 	mislabelled.Tenant = leakLoginB.Tenant
 	if rig := newStoredLeakRigAs(t, &mislabelled, otherTenantB); rig.guard.status().SecretsKnown != 1 || rig.guard.status().Inventory.Loaded != 1 {
 		t.Fatalf("a store labelled with another tenant loaded it: %+v", rig.guard.status().Inventory)
-	} else if out, _ := rig.guard.index.Redact([]byte(leakSecretTwo)); string(out) != "ph:secret:from-a" {
+	} else if out, _ := rig.guard.index.Redact([]byte(leakSecretSix)); string(out) != "ph:secret:from-a" {
 		t.Fatalf("a store labelled with another tenant: %q", out)
 	}
 }
@@ -648,14 +648,14 @@ func TestACommandOfAnotherLoginNeverReachesTheProxysStore(t *testing.T) {
 			defer func() { leakguard.Environment = previous }()
 			before, _ := rawStatus(t, daemon)
 			result, err := registerAsCommand(stated, []leakguard.Value{
-				{Type: "secret", ID: idOfB, Value: leakSecretTwo}, {Type: "secret", ID: keyOfB, KeyName: true, Value: second},
+				{Type: "secret", ID: idOfB, Value: leakSecretSix}, {Type: "secret", ID: keyOfB, KeyName: true, Value: second},
 				{Type: "secret", ID: "too-short-of-b", Value: "short"},
 			})
 			if err != nil || result.Added != 2 || result.Unprotected != 1 {
 				t.Fatalf("the registration: %+v %v", result, err)
 			}
 			// While the proxy lives the values are replaced, with no id.
-			content := "x " + leakSecretTwo + " y " + second + " z " + hex.EncodeToString([]byte(leakSecretTwo))
+			content := "x " + leakSecretSix + " y " + second + " z " + hex.EncodeToString([]byte(leakSecretSix))
 			postMessages(t, daemon.client(daemon.phaseRoots), "https://api.anthropic.com/v1/messages", anthropicBody(content), "")
 			received := daemon.lastReceived()
 			if !bytes.Contains(received.body, []byte("x ph:secret y ph:secret z ph:secret\"")) {
@@ -724,12 +724,12 @@ func TestALoginChangeWithTheDaemonAliveIsAGuestOfTheDaemon(t *testing.T) {
 		t.Fatalf("A's registration: %+v %v", result, err)
 	}
 	// After it, the same proxy is found by a command of login B.
-	if result, err := registerAsCommand(leakLoginB, []leakguard.Value{{Type: "secret", ID: idOfB, Value: leakSecretTwo}}); err != nil || result.Added != 1 {
+	if result, err := registerAsCommand(leakLoginB, []leakguard.Value{{Type: "secret", ID: idOfB, Value: leakSecretSix}}); err != nil || result.Added != 1 {
 		t.Fatalf("B's registration: %+v %v", result, err)
 	}
 	check := func(rig *leakRig, want string) {
 		t.Helper()
-		postMessages(t, rig.client(rig.phaseRoots), "https://api.anthropic.com/v1/messages", anthropicBody(leakSecretOne+" and "+leakSecretTwo), "")
+		postMessages(t, rig.client(rig.phaseRoots), "https://api.anthropic.com/v1/messages", anthropicBody(leakSecretOne+" and "+leakSecretSix), "")
 		received := rig.lastReceived()
 		if !bytes.Contains(received.body, []byte(want+"\"")) {
 			t.Fatalf("what the provider received: %s", received.body)
@@ -748,14 +748,14 @@ func TestALoginChangeWithTheDaemonAliveIsAGuestOfTheDaemon(t *testing.T) {
 	daemon.proxy.CloseHijacked()
 	// So it lasted as long as the daemon: A's next proxy passes B's value on,
 	// and B's own proxy starts with A's value, withheld, and nothing of B's.
-	check(newStoredLeakRigAs(t, store, leakLoginA), "ph:secret:from-a and "+leakSecretTwo)
+	check(newStoredLeakRigAs(t, store, leakLoginA), "ph:secret:from-a and "+leakSecretSix)
 	asB := newStoredLeakRigAs(t, store, leakLoginB)
 	if status, _ := rawStatus(t, asB); status.SecretsKnown != 1 || status.Inventory.Loaded != 1 {
 		t.Fatalf("B's own proxy: %+v", status.Inventory)
 	}
-	check(asB, "ph:secret and "+leakSecretTwo)
+	check(asB, "ph:secret and "+leakSecretSix)
 	// B registers through its own proxy: stored, and named to B alone.
-	if answer := registerThroughControl(t, asB.proxy, []leakguard.Value{{Type: "secret", ID: idOfB, Value: leakSecretTwo}}, phaseIDs(1)); answer == nil || answer.Added != 1 || storedRecords(t, store) != 2 {
+	if answer := registerThroughControl(t, asB.proxy, []leakguard.Value{{Type: "secret", ID: idOfB, Value: leakSecretSix}}, phaseIDs(1)); answer == nil || answer.Added != 1 || storedRecords(t, store) != 2 {
 		t.Fatalf("B's registration with its own proxy: %+v", answer)
 	}
 	check(asB, "ph:secret and ph:secret:"+idOfB)
