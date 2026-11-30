@@ -207,7 +207,7 @@ func (s CAStore) Ensure() (*CA, CAPaths, error) {
 	keyPEM, keyErr := keyring.Get(caKeyringService, caKeyringUser)
 	keystoreUsable := keyErr == nil || errors.Is(keyErr, gokeyring.ErrNotFound)
 	if certErr == nil && keyErr == nil && keyPEM != "" {
-		if ca, err := LoadCA(certPEM, []byte(keyPEM)); err == nil {
+		if ca, certPEM := storedCA(certPEM, []byte(keyPEM)); ca != nil {
 			// Renew inside the window, and also when the certificate outlives
 			// the configured validity: that is a CA issued under an older,
 			// longer policy, which must not keep its old lifetime.
@@ -242,6 +242,26 @@ func (s CAStore) Ensure() (*CA, CAPaths, error) {
 		return nil, CAPaths{}, err
 	}
 	return ca, paths, nil
+}
+
+// storedCA loads the CA the keystore's key belongs to from the certificate
+// file, and gives its certificate alone. In keystore mode the file holds that
+// one certificate. A process that could not read the keystore publishes its
+// own in front of it (publishMemoryCA), and the stored CA must outlive that:
+// every AI tool already running holds it and would refuse a new one. So it is
+// found among the file's certificates by its key, never replaced because the
+// file had company.
+func storedCA(certPEM, keyPEM []byte) (*CA, []byte) {
+	if ca, err := LoadCA(certPEM, keyPEM); err == nil {
+		return ca, certPEM
+	}
+	for _, certificate := range parsePEMCertificates(certPEM) {
+		single := encodeCertificateBlocks([][]byte{certificate.Raw})
+		if ca, err := LoadCA(single, keyPEM); err == nil {
+			return ca, single
+		}
+	}
+	return nil, nil
 }
 
 func memoryCA(directory string) *CA {

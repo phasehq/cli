@@ -1188,3 +1188,42 @@ func TestDeleteStoredCAKeyReportsAKeystoreItCouldNotReach(t *testing.T) {
 		t.Fatalf("the CA key is still in the keystore: %v", err)
 	}
 }
+
+// A process that cannot read the keystore serves a CA of its own and publishes
+// it in front of the stored one. The stored CA must outlive that: every AI
+// tool already running holds it, and a new one would fail their connections.
+func TestCAStoreKeepsItsCAAfterAProcessCouldNotReadTheKeystore(t *testing.T) {
+	directory := t.TempDir()
+	t.Cleanup(func() { forgetMemoryCA(t, directory) })
+	keyring := &memoryKeyring{values: make(map[string]string)}
+	store := CAStore{Directory: directory, Keyring: keyring}
+	first, _, err := store.Ensure()
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedKey := keyring.values[caKeyringService+"/"+caKeyringUser]
+
+	_, paths, err := (CAStore{Directory: directory, Keyring: unusableKeyring{}}).Ensure()
+	if err != nil || !paths.MemoryOnly {
+		t.Fatalf("a keystore that cannot be read: %+v, %v", paths, err)
+	}
+	if published, _ := os.ReadFile(paths.Certificate); len(parsePEMCertificates(published)) != 2 {
+		t.Fatalf("the memory CA was not published beside the stored one: %d certificates", len(parsePEMCertificates(published)))
+	}
+	// That process is gone, and the keystore answers again.
+	forgetMemoryCA(t, directory)
+
+	again, paths, err := store.Ensure()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(again.CertificatePEM(), first.CertificatePEM()) || paths.Renewed || paths.MemoryOnly {
+		t.Fatalf("the stored CA was replaced after one failed read: renewed=%v memory=%v", paths.Renewed, paths.MemoryOnly)
+	}
+	if keyring.values[caKeyringService+"/"+caKeyringUser] != storedKey {
+		t.Fatal("the stored CA key was overwritten")
+	}
+	if published, _ := os.ReadFile(paths.Certificate); !bytes.Equal(published, first.CertificatePEM()) {
+		t.Fatal("keystore mode must publish exactly the stored certificate again")
+	}
+}
