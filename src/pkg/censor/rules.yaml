@@ -40,6 +40,8 @@
 #             replaced; a run longer than 512 bytes is no token and nothing is taken.
 #             A prefix rule's charset does the same. Only for a rule that begins with
 #             a literal.
+#   code      true makes the rule's placeholder end in a six-digit code drawn when the
+#             index was made, not in a number counted from 1: ph:<label>:<code>.
 #   keywords  names of the rule's own, used instead of the keywords below for this
 #             rule's bonus: it is earned when one of them ends within keyword_window
 #             bytes before the candidate on the same line, or is in the JSON key
@@ -466,6 +468,21 @@ rules:
     alert_at: 50
     validator: url_password
     label: url_password
+
+  # The Phase canary: a fixed value that is no secret. A person pastes it into an AI
+  # tool and asks for it back; an answer that holds the placeholder shows that Phase
+  # read that request. The placeholder ends in a code drawn when the proxy started
+  # (code: true), which no model can know beforehand, and phase ai status shows the
+  # same code once the canary was replaced. The Console's getting started guide holds
+  # the same value. One character of it is written as a class here so that this file
+  # never holds the value whole: a tool that reads the file through Phase would
+  # otherwise be shown the rule with its own placeholder in it.
+  - id: phase-canary
+    description: the Phase canary, a fixed value that is no secret, replaced to show that model traffic is read
+    regex: 'phase_canary_check_9btl5AC70q4j[0]qxpkChjRi8f'
+    score: 100
+    label: phase_interceptor_working
+    code: true
 
   # Fires only through scoring: a high-entropy value with a letter and a digit,
   # assigned right after a keyword. With no keyword nearby there is no candidate at

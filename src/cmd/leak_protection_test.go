@@ -2047,3 +2047,28 @@ func TestMaskedValuesAreLearnedAndNeverRefused(t *testing.T) {
 		t.Fatalf("a masked read warned: %q", warnings.String())
 	}
 }
+
+// The Canary line of phase ai status: nothing before the canary was replaced
+// tells its code, and nothing is said where leak protection replaces nothing.
+func TestCanarySummarySaysWhenTheCanaryWasReplacedAndItsCodeOnlyThen(t *testing.T) {
+	now := time.Date(2026, 12, 1, 9, 15, 0, 0, time.UTC)
+	seen := func(ago time.Duration, tool string) *remoteapi.CanaryStatus {
+		return &remoteapi.CanaryStatus{Code: "482917", SeenAt: now.Add(-ago), Tool: tool, Host: "api2.cursor.sh"}
+	}
+	for name, c := range map[string]struct {
+		status remoteapi.LeakProtectionStatus
+		want   string
+	}{
+		"not sent yet":      {remoteapi.LeakProtectionStatus{Mode: "censor"}, "not seen since this proxy started"},
+		"seconds ago":       {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(12*time.Second, "cursor")}, "replaced for Cursor on api2.cursor.sh, 12 s ago (code 482917)"},
+		"minutes ago":       {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(5*time.Minute+30*time.Second, "cursor")}, "replaced for Cursor on api2.cursor.sh, 5 min ago (code 482917)"},
+		"hours ago":         {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(3*time.Hour, "")}, "replaced on api2.cursor.sh, 3 h ago (code 482917)"},
+		"observe":           {remoteapi.LeakProtectionStatus{Mode: "observe"}, ""},
+		"off":               {remoteapi.LeakProtectionStatus{Mode: "off"}, ""},
+		"a clock that went": {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(-time.Minute, "cursor")}, "replaced for Cursor on api2.cursor.sh, 0 s ago (code 482917)"},
+	} {
+		if got := canarySummary(c.status, now); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

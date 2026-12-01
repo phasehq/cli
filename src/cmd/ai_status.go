@@ -131,6 +131,9 @@ func renderAIStatus(ctx context.Context) string {
 			}
 			if proxyStatus != nil && proxyStatus.LeakProtection != nil {
 				out.WriteString("Leaks:       " + leakProtectionSummary(*proxyStatus.LeakProtection) + "\n")
+				if line := canarySummary(*proxyStatus.LeakProtection, time.Now()); line != "" {
+					out.WriteString("Canary:      " + line + "\n")
+				}
 			}
 			if refreshedAt, reason := lastSessionRefresh(directory, time.Now(), 24*time.Hour); !refreshedAt.IsZero() {
 				line := "Refreshed:   " + refreshedAt.UTC().Format("2006-01-02 15:04:05Z")
@@ -249,6 +252,37 @@ func leakProtectionSummary(status remoteapi.LeakProtectionStatus) string {
 		line += "; not inspected: " + strings.Join(hosts, ", ")
 	}
 	return line
+}
+
+// canarySummary says whether the Phase canary was replaced since this proxy
+// started, for which tool and host, how long ago, and the code its placeholder
+// ended in. The code is shown only once the canary was replaced. Nothing is
+// said when leak protection replaces nothing.
+func canarySummary(status remoteapi.LeakProtectionStatus, now time.Time) string {
+	if status.Mode == "observe" || status.Mode == "off" {
+		return ""
+	}
+	seen := status.Canary
+	if seen == nil {
+		return "not seen since this proxy started"
+	}
+	line := "replaced"
+	if seen.Tool != "" {
+		line += " for " + leakToolName(seen.Tool)
+	}
+	return fmt.Sprintf("%s on %s, %s ago (code %s)", line, seen.Host, agoText(now.Sub(seen.SeenAt)), seen.Code)
+}
+
+// agoText is a length of time in its largest whole unit.
+func agoText(elapsed time.Duration) string {
+	switch {
+	case elapsed < time.Minute:
+		return fmt.Sprintf("%d s", max(int(elapsed/time.Second), 0))
+	case elapsed < time.Hour:
+		return fmt.Sprintf("%d min", int(elapsed/time.Minute))
+	default:
+		return fmt.Sprintf("%d h", int(elapsed/time.Hour))
+	}
 }
 
 func plural(count int, one, many string) string {

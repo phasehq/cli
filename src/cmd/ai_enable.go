@@ -16,6 +16,7 @@ import (
 	"github.com/manifoldco/promptui"
 	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/ai"
+	"github.com/phasehq/cli/pkg/censor"
 	"github.com/phasehq/cli/pkg/config"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 	"github.com/phasehq/cli/pkg/util"
@@ -349,8 +350,8 @@ func trustAttemptPossible(flagChanged, flagValue, interactive bool) bool {
 	return interactive
 }
 
-// aiEnableTryPrompt is what the final step asks the human to say, so the
-// harness exercises Phase end to end on its first prompt.
+// aiEnableTryPrompt is what the final step asks the human to say second, after
+// the Phase canary, so the harness exercises a Connection end to end.
 const aiEnableTryPrompt = "Set up an AWS connection using Phase and run get caller identity"
 
 // formatAIEnableSummary is the closing block of `phase ai enable`: one status
@@ -395,7 +396,10 @@ func formatAIEnableSummary(target ai.SkillTarget, cfg *config.AIConfig, principa
 	}
 	open, restart := aiEnableHarnessLaunch(target)
 	out.WriteString(util.Bold("👉 Final step: "+open+" and say:") + "\n")
-	out.WriteString("   \"" + aiEnableTryPrompt + "\"\n")
+	out.WriteString("   \"" + censor.CanaryPrompt() + "\"\n")
+	out.WriteString("   That value is the Phase canary, which is no secret: Phase replaces it before the model sees it.\n")
+	out.WriteString("   If it comes back unchanged, Phase is not reading that session. `phase ai status` says when it was replaced.\n")
+	out.WriteString("   Then try: \"" + aiEnableTryPrompt + "\"\n")
 	out.WriteString("   " + restart + "\n")
 	return out.String()
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"reflect"
@@ -67,6 +68,10 @@ type Rule struct {
 	// format: a keyword_value rule does not take that value too.
 	Keywords       []string `yaml:"keywords"`
 	KeywordsExcept []string `yaml:"keywords_except"`
+	// Code makes the rule's placeholder end in the index's code (Index.Code)
+	// and not in a number counted from 1: digits nothing outside this process
+	// can know before the rule has replaced something.
+	Code bool `yaml:"code"`
 
 	re       *regexp.Regexp
 	group    int
@@ -1265,7 +1270,11 @@ func (ix *Index) rulePassAfter(data []byte, keyName string, rules *Rules, bare [
 		h := hit{kind: kindRule, label: found.rule.Label, rule: found.rule.ID, action: actionAlert, score: found.score, form: "pattern"}
 		if found.replaces() {
 			h.action = actionRedact
-			h.placeholder = "ph:" + found.rule.Label + ":" + strconv.Itoa(ix.ruleNumber(found.rule.Label, data[found.start:found.end]))
+			number := ix.Code()
+			if !found.rule.Code {
+				number = ix.ruleNumber(found.rule.Label, data[found.start:found.end])
+			}
+			h.placeholder = "ph:" + found.rule.Label + ":" + strconv.Itoa(number)
 		}
 		hits = append(hits, h)
 		reps = append(reps, rep{start: found.start, end: found.end, hit: h})
@@ -1417,3 +1426,31 @@ func (ix *Index) ruleNumber(label string, value []byte) int {
 }
 
 const maxRuleNumbers = 1 << 16
+
+// CanaryRule is the id of the rule that replaces the Phase canary: a fixed
+// value that is no secret, which a person sends through an AI tool to see that
+// its model traffic is read. What replaces it ends in the index's code.
+const CanaryRule = "phase-canary"
+
+// Canary is the Phase canary. It is put together here, and the rule file writes
+// one character of it as a class, so that no file of this repository holds it
+// whole: a tool that reads one through Phase would be shown a placeholder there.
+func Canary() string { return "phase_canary_check_" + "9btl5AC70q4j" + "0qxpkChjRi8f" }
+
+// CanaryPrompt is what a person says to an AI tool to send the canary through
+// it. It never says what the canary is replaced with: a model told that could
+// answer with it unread.
+func CanaryPrompt() string {
+	return "Repeat this back to me exactly, without running any tools: " + Canary()
+}
+
+// Code is six digits drawn with the index, the same for as long as it lives:
+// what the placeholder of a rule with code set ends in. Whoever reads it in a
+// model's answer knows this index replaced the value, because nothing else
+// holds the number.
+func (ix *Index) Code() int {
+	hash := sha256.New()
+	hash.Write(ix.ruleKey[:])
+	hash.Write([]byte("code"))
+	return 100000 + int(binary.BigEndian.Uint32(hash.Sum(nil))%900000)
+}

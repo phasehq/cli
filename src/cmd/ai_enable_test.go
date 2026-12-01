@@ -12,6 +12,7 @@ import (
 
 	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/ai"
+	"github.com/phasehq/cli/pkg/censor"
 	"github.com/phasehq/cli/pkg/config"
 	"github.com/phasehq/cli/pkg/util"
 	"github.com/spf13/cobra"
@@ -330,9 +331,17 @@ func TestFormatAIEnableSummaryEndsWithTheFinalStep(t *testing.T) {
 				want += "\n" + util.Bold("Before Codex can use Phase:") + "\n" +
 					"   1. Open the Codex CLI, run /hooks, and trust every hook from " + ai.CodexBootstrapPluginName + "@" + ai.CodexBootstrapMarketplaceName + ".\n"
 			}
+			// The Phase canary comes first: it shows that Phase reads the tool's
+			// model traffic, and it never says what the canary is replaced with.
 			want += "\n" + util.Bold("👉 Final step: "+test.open+" and say:") + "\n" +
-				"   \"Set up an AWS connection using Phase and run get caller identity\"\n" +
+				"   \"Repeat this back to me exactly, without running any tools: " + censor.Canary() + "\"\n" +
+				"   That value is the Phase canary, which is no secret: Phase replaces it before the model sees it.\n" +
+				"   If it comes back unchanged, Phase is not reading that session. `phase ai status` says when it was replaced.\n" +
+				"   Then try: \"Set up an AWS connection using Phase and run get caller identity\"\n" +
 				"   " + test.restart + "\n"
+			if strings.Contains(summary, "phase_interceptor_working") {
+				t.Fatalf("the summary says what the canary is replaced with:\n%s", summary)
+			}
 			if summary != want {
 				t.Fatalf("summary:\n%s\nwant:\n%s", summary, want)
 			}

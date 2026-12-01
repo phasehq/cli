@@ -798,6 +798,16 @@ Content-Type: application/json
   ids that are plain identifiers. Both members are absent when every rule
   applies, as with the rule file the CLI ships. `phase ai status` adds
   `; 2 pattern rules skipped` to its `Leaks:` line and names none.
+- `canary` is present once the proxy has replaced the Phase canary in a
+  request since it started: `{"code":"482917","seenAt":"2026-12-01T09:14:03Z","tool":"cursor","host":"api2.cursor.sh"}`.
+  The Phase canary is a fixed value that is no secret, which a person sends
+  through an AI tool to see that its model traffic is read (`phase ai enable`
+  prints the prompt). It is replaced with `ph:phase_interceptor_working:<code>`,
+  where the code is six digits the proxy draws when it starts. Nothing tells
+  the code before the canary was replaced, so an answer that holds it came
+  from a request the proxy rewrote. The canary is never counted or reported as
+  a leak, and in `observe` and `off` mode it goes on as it came and `canary`
+  stays absent. `phase ai status` prints it on a `Canary:` line.
 - The mode comes from `PHASE_AI_LEAK_PROTECTION` in the proxy's environment:
   `censor` (default; anything unknown counts as censor), `observe`, `off`.
 

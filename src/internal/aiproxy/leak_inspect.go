@@ -140,6 +140,9 @@ type leakScan struct {
 	phaseToken bool
 	// text says the body or message was read as text, JSON or not.
 	text bool
+	// canary says the Phase canary was found where the request can be
+	// rewritten. It is no leak: it is in no count, label or placeholder here.
+	canary bool
 	// listed are the placeholders an event names.
 	listed  []string
 	labels  []string
@@ -161,6 +164,11 @@ func (s *leakScan) noteWhere(where string) {
 }
 
 func (s *leakScan) addFinding(f censor.Finding, where string) {
+	// The Phase canary is a check a person sends, not a secret: nothing of it
+	// is counted, named in an event or blocked.
+	if f.Rule == censor.CanaryRule {
+		return
+	}
 	s.noteWhere(where)
 	switch {
 	case f.Action == "left":
@@ -220,6 +228,9 @@ func (s *leakScan) addReport(report *censor.Report, where string) {
 		s.capped = true
 	}
 	for _, finding := range report.Findings {
+		if finding.Rule == censor.CanaryRule && finding.Action == "redact" {
+			s.canary = true
+		}
 		s.addFinding(finding, where)
 		if finding.Action != "left" && finding.Placeholder != "" {
 			s.keep(&s.replaceable, &s.seenReplaceable, leakFound(finding))
@@ -713,6 +724,7 @@ func (p *httpProxy) emitLeakEvent(binding *binding, req *http.Request, host stri
 	}
 	// What was left unread counts against its tool each time, reported or not.
 	p.leak.countUnread(scan)
+	p.leak.noteCanary(scan, host)
 	if p.events == nil {
 		return
 	}

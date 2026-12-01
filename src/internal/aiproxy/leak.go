@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,6 +104,11 @@ type leakGuard struct {
 	// this moment: what a command is answered by that asks whether interception
 	// is working (interception.go).
 	passing *unreadTools
+
+	// canary is the last time the Phase canary was replaced in a request, and
+	// for which tool and host: what status shows the person who sent it.
+	canaryMu sync.Mutex
+	canary   *remoteapi.CanaryStatus
 
 	// The memory embedded here is the local peer's, which is all status tells
 	// of; peers holds every other capture peer's, by the peer's id.
@@ -691,6 +697,32 @@ func (g *leakGuard) eventPlaceholders(found []string) []string {
 	return written
 }
 
+// noteCanary records that the Phase canary was replaced in a request that went
+// on rewritten. The code is the one its placeholder ends in, and is told only
+// from here on: before the canary was replaced nothing says what it is, so no
+// tool can read it and answer with it unread.
+func (g *leakGuard) noteCanary(scan *leakScan, host string) {
+	if g == nil || scan == nil || !scan.canary || !scan.changed {
+		return
+	}
+	key := scan.stateKey(host)
+	seen := &remoteapi.CanaryStatus{Code: strconv.Itoa(g.index.Code()), SeenAt: time.Now().UTC(), Tool: key.tool, Host: key.host}
+	g.canaryMu.Lock()
+	g.canary = seen
+	g.canaryMu.Unlock()
+}
+
+// canarySeen is a copy of what noteCanary last recorded, or nil.
+func (g *leakGuard) canarySeen() *remoteapi.CanaryStatus {
+	g.canaryMu.Lock()
+	defer g.canaryMu.Unlock()
+	if g.canary == nil {
+		return nil
+	}
+	seen := *g.canary
+	return &seen
+}
+
 // status is counts, names and reasons only: of hosts, and of pattern rules.
 // Every listed host is read for a client of the proxy environment, whichever
 // tool the proxy serves, so the hosts are the table's. A host the table reads
@@ -709,6 +741,7 @@ func (g *leakGuard) status() *remoteapi.LeakProtectionStatus {
 		Mode: g.mode, SecretsKnown: g.index.Stats().Secrets, Unprotected: unprotected, Partial: partial,
 		RulesSkipped: len(g.skipped), SkippedRules: g.skippedRuleIDs(),
 		Inventory: g.inventoryStatus(), UnreadTools: g.passing.list(),
+		Canary: g.canarySeen(),
 	}
 	if g.mode == leakModeOff {
 		unread = append(inspected, unread...)

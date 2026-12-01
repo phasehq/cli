@@ -202,6 +202,23 @@ type LeakProtectionStatus struct {
 	// this moment. While a tool is listed, a command it runs is handed no
 	// secret values under an Agent login.
 	UnreadTools []UnreadTool `json:"unreadTools,omitempty"`
+	// Canary says when the Phase canary was last replaced in a request, since
+	// this proxy started. It is absent until that has happened.
+	Canary *CanaryStatus `json:"canary,omitempty"`
+}
+
+// CanaryStatus is the last time the proxy replaced the Phase canary: a fixed
+// value that is no secret, which a person sends through an AI tool to see that
+// its model traffic is read.
+type CanaryStatus struct {
+	// Code is the digits the canary's placeholder ended in. The proxy draws
+	// them when it starts and tells them nowhere before the canary was
+	// replaced, so an answer that holds them came from a request it rewrote.
+	Code   string    `json:"code"`
+	SeenAt time.Time `json:"seenAt"`
+	// Tool is the AI tool the request came from, where the proxy knows it.
+	Tool string `json:"tool,omitempty"`
+	Host string `json:"host"`
 }
 
 // Where the leak protection inventory is kept.
