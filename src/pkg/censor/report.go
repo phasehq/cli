@@ -82,10 +82,6 @@ func (r *Report) add(h hit) {
 	r.Findings = append(r.Findings, h.finding())
 }
 
-// Found reports whether the scan found anything that is replaced: an indexed
-// value or a pattern rule match that redacts.
-func (r *Report) Found() bool { return r != nil && (r.Inventory > 0 || r.Redacted > 0) }
-
 // Redact scans plain bytes, such as a text body or a log line, and replaces what
 // it finds. The returned bytes are data itself when nothing changed.
 func (ix *Index) Redact(data []byte) ([]byte, *Report) {

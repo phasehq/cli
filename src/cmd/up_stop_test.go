@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -445,8 +444,8 @@ func TestUpSeesAnEngineItDidNotStart(t *testing.T) {
 
 // The command says each thing it did, and names what it left attached.
 func TestDownSaysWhatItStoppedAndWhatIsStillAttached(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("phase down is only available on macOS for now")
+	if !helper.Supported() {
+		t.Skip("the helper isn't available here")
 	}
 	directory := withTunnelStateDirectory(t)
 	pid, exited := standInEngine(t, "phase")

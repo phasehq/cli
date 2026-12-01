@@ -152,7 +152,7 @@ scoring:
 rules:
   # Phase tokens: pss_<kind>:v<version>:<64 hex>, followed by up to three more
   # 64-hex key shares (Personal Access and Agent tokens are v1, Service Account
-  # tokens v2; older service tokens are v1). Phase writes the hex in lower case;
+  # tokens v2). Phase writes the hex in lower case;
   # a token whose hex was put in upper case on the way is taken all the same.
   - id: phase-user-token
     description: Phase personal access token

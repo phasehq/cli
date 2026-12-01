@@ -559,12 +559,3 @@ func strongURLPassword(value []byte) bool {
 }
 
 const base62Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-func base62(n uint32, width int) string {
-	out := make([]byte, width)
-	for i := width - 1; i >= 0; i-- {
-		out[i] = base62Alphabet[n%62]
-		n /= 62
-	}
-	return string(out)
-}

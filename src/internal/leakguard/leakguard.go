@@ -114,19 +114,8 @@ var ErrRestarting = errors.New("the Phase AI proxy is restarting and did not com
 // restartPoll is how often a proxy that is restarting is looked for again.
 var restartPoll = 25 * time.Millisecond
 
-// unanswered is the error for a call the proxy did not answer.
-//
-// A connection that was refused means nothing listens at the proxy's address.
-// So does one that was not made within dialTimeout, on every platform: the
-// address is a loopback one, so there is no network to blame for a dial that
-// hangs, and that is how a port nothing listens on shows where the system is
-// slow to refuse, as Windows can be (see dialTimeout). Both are
-// ErrNotListening. What that means is for the caller to say by where the
-// proxy was found. Outside the session's environment it is no proxy running:
-// the state that named the address is stale, and a command says nothing.
-// Inside a session, whose own proxy is meant to be there, it is a failure
-// like any other. A proxy that took the connection and did not answer in
-// time is not ErrNotListening anywhere.
+// unanswered is ErrNotListening for a dial that was refused or ran out of
+// dialTimeout; a proxy that took the connection and did not answer is not.
 func unanswered(err error) error {
 	if connectionRefused(err) || dialTimedOut(err) {
 		return ErrNotListening

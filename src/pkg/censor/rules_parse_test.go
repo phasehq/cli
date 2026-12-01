@@ -224,7 +224,7 @@ func TestARuleFileCannotQuietlySwitchProtectionOff(t *testing.T) {
 		t.Fatalf("the shipped file: %s", out)
 	}
 
-	// An ignore entry that is in every value used to drop every candidate.
+	// An ignore entry that is in every value does not drop every candidate.
 	for name, file := range map[string][]byte{
 		"an empty ignore substring":       change("    - changeme\n", "    - changeme\n    - ''\n"),
 		"an ignore substring of a letter": change("    - changeme\n", "    - changeme\n    - e\n"),
@@ -248,8 +248,8 @@ func TestARuleFileCannotQuietlySwitchProtectionOff(t *testing.T) {
 		t.Errorf("a stray dash in the list: %v", err)
 	}
 
-	// A file without the scoring numbers used to score a keyword at nothing, so
-	// the keyword rule never fired. They are the shipped file's now.
+	// A file without the scoring numbers takes the shipped file's, so its
+	// keyword rule still fires.
 	numbers := regexp.MustCompile(`(?m)^  (keyword_window|keyword_bonus|validator_bonus|ignore_penalty|shape_penalty): \d+\n`)
 	if len(numbers.FindAllString(shipped, -1)) != 5 {
 		t.Fatal("the shipped file does not set its five scoring numbers")
@@ -295,7 +295,7 @@ func TestARuleFileCannotQuietlySwitchProtectionOff(t *testing.T) {
 	}
 
 	// A key this version does not know may be a constraint: the rule is left
-	// out, and listed. It used to be applied without the constraint.
+	// out, and listed, never applied without the constraint.
 	typo, err := ParseRules(change("    regex: '\\bhf_[A-Za-z]{34}\\b'\n    min_entropy: 3.0", "    regex: '\\bhf_[A-Za-z]{34}\\b'\n    min_entorpy: 3.0"))
 	if err != nil {
 		t.Fatal(err)

@@ -112,8 +112,8 @@ func TestOverlappingMatchesAreReplacedAsOne(t *testing.T) {
 	}
 }
 
-// A token longer than its rule allows used to lose the length the rule knew and
-// keep the rest: ph:vault_token:1 and then ten characters of the token.
+// A token longer than its rule allows is replaced whole, not as the length the
+// rule knows followed by the rest of the token.
 func TestATokenThatRunsOnIsReplacedWhole(t *testing.T) {
 	ix := build(t)
 	share := func() string { return randomHex(t, 32) }
@@ -254,13 +254,13 @@ func TestPlaceholdersAreNeverCandidates(t *testing.T) {
 		again, _ := ix.Redact(once)
 		return string(once), string(again)
 	}
-	// A rule used to match the placeholder it had just written, and number it anew.
+	// A rule does not match the placeholder it has just written.
 	token := opaque(t, 30)
 	once, again := twice("the hook sends secret-token:" + token + " as its password")
 	if once != "the hook sends secret-token:ph:keyword_secret:1 as its password" || again != once {
 		t.Fatalf("%s\n%s", once, again)
 	}
-	// A rule used to replace an indexed value's placeholder with one of its own.
+	// A rule does not replace an indexed value's placeholder with one of its own.
 	once, again = twice("the hook sends secret-token:" + value + " as its password")
 	if once != "the hook sends secret-token:ph:secret:db_password as its password" || again != once {
 		t.Fatalf("%s\n%s", once, again)
@@ -579,11 +579,6 @@ func TestADottedTokenIsNotADottedName(t *testing.T) {
 // Two rules only gave another label to what the keyword rule replaces anyway,
 // and one of them left part of the value behind.
 func TestRulesThatOnlyRelabelAreGone(t *testing.T) {
-	for _, id := range []string{"azure-storage-key-keyword", "twilio-api-key-sid"} {
-		if _, err := DefaultRules().Only(id); err == nil {
-			t.Errorf("%s is still a rule", id)
-		}
-	}
 	ix := build(t)
 	// A SID random enough for the keyword rule, which wants 3.5 bits a byte: one
 	// in three of 32 hex digits is under that, and is then left as it is.

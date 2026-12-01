@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"golang.zx2c4.com/wireguard/device"
-	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/phasehq/cli/internal/tunnel"
 	"github.com/phasehq/cli/internal/tunnel/control"
@@ -121,7 +120,6 @@ type Helper struct {
 	refusedAt atomic.Int64
 
 	// Everything below belongs to the event loop.
-	tunDevice  tun.Device
 	deviceName string
 	wg         *device.Device
 	engine     *control.Conn
@@ -478,7 +476,7 @@ func (h *Helper) status() control.Status {
 	status := control.Status{
 		Protocol: control.ProtocolVersion, Version: h.opts.Version, Device: h.deviceName,
 		Attached: h.engine != nil, EnginePID: h.enginePID, Capturing: h.captured.Load(), Reason: h.reason, Since: h.since,
-		Pinned: h.pinned, Domains: h.resolvers, Routes: h.attach.Routes, Retry: h.heldUntil,
+		Domains: h.resolvers, Routes: h.attach.Routes, Retry: h.heldUntil,
 	}
 	// While it isn't capturing, any route still on record is one it couldn't remove.
 	if !status.Capturing {
@@ -536,7 +534,7 @@ func (h *Helper) openDevice() error {
 		wg.Close()
 		return err
 	}
-	h.tunDevice, h.deviceName, h.wg = tunDevice, name, wg
+	h.deviceName, h.wg = name, wg
 	return nil
 }
 
@@ -657,7 +655,7 @@ func (h *Helper) shutdown(reason string) {
 	}
 	if h.wg != nil {
 		h.wg.Close()
-		h.wg, h.tunDevice, h.deviceName = nil, nil, ""
+		h.wg, h.deviceName = nil, ""
 	}
 	// A device's routes go with it, the ones that couldn't be removed included.
 	h.added = nil

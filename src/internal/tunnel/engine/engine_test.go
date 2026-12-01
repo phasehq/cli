@@ -248,19 +248,9 @@ func startLabelled(t *testing.T, ca *phaseproxy.CA, label string) string {
 	return listener.Addr().String()
 }
 
-func startConsole(t *testing.T) string {
-	t.Helper()
-	return startConsoleWith(t, unchangedSession())
-}
-
-// unchangedSession is what Console answers a refresh with while nothing has changed:
-// the session as it was opened. The proxy asks every few seconds, and stops serving a
-// session it can't refresh.
-func unchangedSession() *atomic.Pointer[map[string]any] {
-	return unchanged(testSessionPayload())
-}
-
-// unchanged is unchangedSession for a session of the test's own.
+// unchanged is what Console answers a refresh of config with while nothing has
+// changed: the session as it was opened. The proxy asks every few seconds, and stops
+// serving a session it can't refresh.
 func unchanged(config map[string]any) *atomic.Pointer[map[string]any] {
 	refreshed := &atomic.Pointer[map[string]any]{}
 	refreshed.Store(&config)

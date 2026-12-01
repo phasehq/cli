@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	alnum   = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-	lowerHx = "0123456789abcdef"
-	digits  = "0123456789"
+	alnum  = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	digits = "0123456789"
 )
 
 // Fixture is a small, plausible app repository whose config files hold fake

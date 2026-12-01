@@ -47,7 +47,7 @@ type IndexOptions struct {
 	// principal) holds of the index. Zero is no bound of its own.
 	MaxKeySecrets, MaxKeyChunks int
 	// MaxGuestSecrets and MaxGuestChunks bound what is held under other lookup
-	// keys than the index's (AddGuest), together. Zero is no bound of its own.
+	// keys than the index's (GuestBatch), together. Zero is no bound of its own.
 	MaxGuestSecrets, MaxGuestChunks int
 	// Public are texts every scanned request holds, such as a host name or a
 	// path. No value is found in one: see ErrPublic.
@@ -132,7 +132,7 @@ func (ix *Index) rulesFor(opts ScanOptions) *Rules {
 // counts a type and id once per principal that registered it, guests apart.
 type IndexStats struct {
 	Secrets, Owners, Forms, Chunks int
-	// Guests counts the entries held under other lookup keys (AddGuest).
+	// Guests counts the entries held under other lookup keys (GuestBatch).
 	Guests int
 }
 
@@ -202,7 +202,7 @@ type chunkRef struct {
 }
 
 // holding is how entries are held: see AddWithheld, AddLoaded, AddLive,
-// Registered and AddGuest.
+// Registered and GuestBatch.Add.
 type holding struct {
 	withheld, loaded bool
 	// again says only what the index holds of the entries is touched: it is
@@ -214,7 +214,7 @@ type holding struct {
 	of *Key
 }
 
-// guestEntry is what one AddGuest added: the unit the guests' share is
+// guestEntry is what one GuestBatch.Add added: the unit the guests' share is
 // counted in and dropped by, whatever type and id it came under.
 type guestEntry struct {
 	forms  []guestForm
@@ -243,7 +243,7 @@ type GuestBatch struct {
 }
 
 // NewIndex makes an empty index under key's lookup key, which entries added
-// share (Add, AddKeyed, AddWithheld) unless they are a guest's (AddGuest).
+// share (Add, AddKeyed, AddWithheld) unless they are a guest's (GuestBatch).
 func NewIndex(key *Key, opts IndexOptions) (*Index, error) {
 	if key == nil {
 		return nil, errors.New("an index needs a key")
@@ -334,15 +334,13 @@ func (ix *Index) Registered(key *Key, e *Entries) error {
 	return ix.add(key, e, holding{again: true})
 }
 
-// AddGuest is AddWithheld for entries built under a key that shares nothing
-// with the index's, its lookup key included: a scan makes a pass of its own.
-func (ix *Index) AddGuest(key *Key, e *Entries) error { return ix.NewGuestBatch().Add(key, e) }
-
 // NewGuestBatch begins one registration of guests' entries.
 func (ix *Index) NewGuestBatch() *GuestBatch { return &GuestBatch{ix: ix} }
 
-// Add is AddGuest for one of the registration's entries. ErrIndexFull says
-// the registration alone is more than the guests' share holds.
+// Add is AddWithheld for one of the registration's entries, built under a key
+// that shares nothing with the index's, its lookup key included: a scan makes
+// a pass of its own. ErrIndexFull says the registration alone is more than the
+// guests' share holds.
 func (b *GuestBatch) Add(key *Key, e *Entries) error {
 	return b.ix.add(key, e, holding{withheld: true, batch: b})
 }

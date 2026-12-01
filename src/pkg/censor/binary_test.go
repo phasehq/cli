@@ -1007,15 +1007,14 @@ func TestBinaryPlaceholdersAreNeverMatchedAgain(t *testing.T) {
 }
 
 // A value broken in two by a byte that could not belong to it is found in one
-// call, both pieces, where a single look finds only the first.
+// call, both pieces, in plain text and in a binary message alike.
 func TestBinaryBrokenValueIsFinishedInOneCall(t *testing.T) {
 	value := randomString(t, alnum, 72)
 	ix := build(t, secret{ID: "k", Value: value})
 	broken := value[:30] + "\"" + value[31:]
 	text := "the key is " + broken + " here"
-	once, _ := ix.Redact([]byte(text))
-	if !bytes.Contains(once, []byte(value[36:60])) {
-		t.Skip("a single look finds both pieces now")
+	if once, report := ix.Redact([]byte(text)); bytes.Contains(once, []byte(value[:12])) || bytes.Contains(once, []byte(value[36:60])) || report.Inventory != 2 {
+		t.Fatalf("a piece is left in plain text: %q (%+v)", once, report)
 	}
 	out, report, written := rewriteChecked(t, ix, protoString(nil, 1, []byte(text)), ScanOptions{})
 	if bytes.Contains(out, []byte(value[:12])) || bytes.Contains(out, []byte(value[36:60])) || len(written) != 2 || report.Inventory != 2 {

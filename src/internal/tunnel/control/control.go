@@ -26,8 +26,7 @@ import (
 // never used: phase up installs this one in its place.
 //
 // 2: the helper lets only the engine it was installed with attach, and the engine
-// runs from the helper's own copy of the program. A helper of protocol 1 let any
-// program of the user's attach, and so take this machine's traffic.
+// runs from the helper's own copy of the program.
 //
 // The engine being the helper's copy, a newer CLI of the same protocol does not
 // bring a newer engine with it. phase up updates the helper the next time it runs in
@@ -91,7 +90,6 @@ type Status struct {
 	Capturing bool      `json:"capturing"`
 	Reason    string    `json:"reason,omitempty"`
 	Since     time.Time `json:"since"`
-	Pinned    string    `json:"pinned,omitempty"`
 	// Domains are the names whose DNS is sent to the tunnel: the ones an entry is
 	// in place for, which may be fewer than the engine asked for.
 	Domains []string  `json:"domains,omitempty"`

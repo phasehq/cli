@@ -51,7 +51,6 @@ const (
 	ReasonNumbers     = "numbers, which are not indexed next to strings"
 	partURLPassword   = "url-password"
 	partLeafPrefix    = "leaf:"
-	maxReasonLength   = 128
 	maxPartLength     = 16
 	identifierPattern = `^[A-Za-z0-9_.-]{1,64}$`
 )

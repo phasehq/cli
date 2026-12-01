@@ -78,7 +78,6 @@ func Domains(rules []Rule) (domains []string, skipped int) {
 // Traffic counts what passed through, for status.
 type Traffic struct {
 	TCPUp, TCPDown, UDPUp, UDPDown atomic.Int64
-	ActiveTCP, ActiveUDP           atomic.Int64
 }
 
 // Router decides where each captured flow goes. Nothing here reads or changes a
@@ -519,8 +518,6 @@ func (c *notedConn) Close() error {
 // was read of it to find its name.
 func (r *Router) relayUnread(client, upstream net.Conn, head []byte) {
 	r.count("tcp")
-	r.Traffic.ActiveTCP.Add(1)
-	defer r.Traffic.ActiveTCP.Add(-1)
 	if len(head) > 0 {
 		if _, err := upstream.Write(head); err != nil {
 			return
@@ -563,8 +560,6 @@ func (r *Router) HandleUDP(client net.Conn, flow Flow) {
 	}
 	defer upstream.Close()
 	r.count("udp")
-	r.Traffic.ActiveUDP.Add(1)
-	defer r.Traffic.ActiveUDP.Add(-1)
 	idle := 2 * time.Minute
 	if flow.Dest.Port() == 53 {
 		idle = 30 * time.Second
