@@ -57,7 +57,6 @@ type Engine struct {
 	RefreshInterval       time.Duration
 	EventFlushInterval    time.Duration
 	EventSpoolDirectory   string
-	EventSpoolMaxBytes    int64
 	PostgresListenAddress string
 	Transport             http.RoundTripper
 	DialContext           func(context.Context, string, string) (net.Conn, error)
@@ -475,6 +474,27 @@ func (c *managedChild) listen(address string) (net.Listener, error) {
 	return &startListener{held: c.address}, nil
 }
 
+// listenProxy opens the proxy's listener: the run's own when there is a
+// managed child. An address another proxy holds is said in words a person
+// can act on.
+func listenProxy(child *managedChild, address string) (net.Listener, error) {
+	var listener net.Listener
+	var err error
+	if child != nil {
+		listener, err = child.listen(address)
+	} else {
+		listener, err = net.Listen("tcp", address)
+	}
+	if err == nil {
+		return listener, nil
+	}
+	// 10048 is WSAEADDRINUSE, what Windows returns for an address in use.
+	if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.Errno(10048)) {
+		return nil, fmt.Errorf("Phase's proxy address %s is already in use: another phase ai run or phase ai exec is open on this machine, and one Phase proxy runs at a time. Close that one, then run this again.", address)
+	}
+	return nil, fmt.Errorf("listen for Phase AI HTTP proxy: %w", err)
+}
+
 func (c *managedChild) releaseAddress() {
 	if c.address != nil {
 		_ = c.address.Close()
@@ -549,14 +569,9 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	state.decoys.remember(session.Config.Connections)
 	startedWith := state.connectionHosts()
 
-	var proxyListener net.Listener
-	if child != nil {
-		proxyListener, err = child.listen(defaultAddress(e.ListenAddress))
-	} else {
-		proxyListener, err = net.Listen("tcp", defaultAddress(e.ListenAddress))
-	}
+	proxyListener, err := listenProxy(child, defaultAddress(e.ListenAddress))
 	if err != nil {
-		return fmt.Errorf("listen for Phase AI HTTP proxy: %w", err)
+		return err
 	}
 	defer proxyListener.Close()
 	if !listenerIsLoopback(proxyListener) {
@@ -577,7 +592,7 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	if err != nil {
 		return err
 	}
-	events, err := newEventBuffer(state, e.EventFlushInterval, e.EventSpoolDirectory, e.EventSpoolMaxBytes)
+	events, err := newEventBuffer(state, e.EventFlushInterval, e.EventSpoolDirectory, 0)
 	if err != nil {
 		return err
 	}

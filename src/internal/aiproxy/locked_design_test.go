@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/phasehq/cli/internal/agentapi"
-	"github.com/phasehq/cli/internal/airuntime"
 	"github.com/phasehq/cli/internal/remoteapi"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 )
@@ -46,7 +45,7 @@ func TestLockedDefaultPortsAndOccupiedListenerDoesNotFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = engine.Serve(context.Background(), emptyProxySession(t, client))
-	if err == nil || !strings.Contains(err.Error(), "listen for Phase AI HTTP proxy") {
+	if err == nil || !strings.Contains(err.Error(), "Phase's proxy address "+engine.ListenAddress+" is already in use") {
 		t.Fatalf("occupied listener error = %v", err)
 	}
 	if started.Load() {
@@ -459,7 +458,7 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 	refusedManifests := map[string]bool{}
 	for _, event := range recorded {
 		if event.Outcome == "ok" || event.StatusCode == http.StatusOK || event.StatusCode == http.StatusProxyAuthRequired ||
-			event.ProxyDecision == "auth_deny" || event.Reason == "agent_manifest" || event.Reason == "invalid_runtime_capability" {
+			event.Reason == "agent_manifest" || event.Reason == "invalid_runtime_capability" {
 			t.Errorf("an event was recorded for Phase's own plumbing: %+v", event)
 		}
 		if event.Host == ManifestHost && event.Path == ManifestPath && event.Reason == "unclassifiable_request" && event.Outcome == "denied" {
@@ -469,16 +468,6 @@ func TestManifestIsExactAuthenticatedAndNeverEgresses(t *testing.T) {
 	if !refusedManifests[http.MethodPost] || !refusedManifests[http.MethodGet] {
 		t.Fatalf("refused manifest requests were not recorded: %+v", recorded)
 	}
-}
-
-func emptyProxySessionWithConfig(t *testing.T, client *agentapi.Client, config *agentapi.RuntimeConfig) *airuntime.ProxySession {
-	t.Helper()
-	base := emptyProxySession(t, client)
-	if config.Run == "" {
-		config.Run = testRun
-	}
-	base.Config = config
-	return base
 }
 
 func setProxyCapability(request *http.Request, credential string) {

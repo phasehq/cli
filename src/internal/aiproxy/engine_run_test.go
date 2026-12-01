@@ -303,3 +303,24 @@ func TestAnInterruptBetweenTwoStartsReportsNothing(t *testing.T) {
 		t.Fatalf("a deadline that passed = %v", err)
 	}
 }
+
+// A second proxy on an address another one holds says what to do about it.
+func TestAProxyAddressInUseIsSaidInWords(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	address := held.Addr().String()
+	want := "Phase's proxy address " + address + " is already in use: another phase ai run or phase ai exec is open on this machine, and one Phase proxy runs at a time. Close that one, then run this again."
+	for name, child := range map[string]*managedChild{"a run": nil, "a managed child": {}} {
+		listener, err := listenProxy(child, address)
+		if err == nil {
+			listener.Close()
+			t.Fatalf("%s: listened on an address in use", name)
+		}
+		if err.Error() != want {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
