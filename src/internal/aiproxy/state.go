@@ -145,12 +145,10 @@ func parseBindings(connections []agentapi.Connection) ([]*binding, error) {
 			connection.CredentialProvider == "" || connection.CredentialName == "" {
 			return nil, errors.New("Agent binding has incomplete grant or credential identity")
 		}
-		if connection.ConnectionID != "" {
-			if seen[connection.ConnectionID] {
-				return nil, errors.New("duplicate Connection ID")
-			}
-			seen[connection.ConnectionID] = true
+		if seen[connection.ConnectionID] {
+			return nil, errors.New("duplicate Connection ID")
 		}
+		seen[connection.ConnectionID] = true
 		// A binding newer than this client makes only its Connection unavailable.
 		for _, environmentBinding := range connection.EnvironmentBindings {
 			if err := environmentBinding.Validate(); err != nil && !connection.EnvironmentBindingsUnsupported() {
@@ -537,7 +535,7 @@ func (s *runtimeState) replaceConfig(config *agentapi.RuntimeConfig) error {
 }
 
 // refreshConfig serializes every backend config fetch and application. This
-// prevents the monitor, manual compatibility route, and request waiter from
+// prevents the monitor, POST /v1/refresh, and request waiter from
 // racing generations or applying older configuration after newer state.
 func (s *runtimeState) refreshConfig(ctx context.Context) (*agentapi.RuntimeConfig, error) {
 	s.refreshMu.Lock()

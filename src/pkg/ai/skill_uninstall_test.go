@@ -221,57 +221,6 @@ func TestInstallAndRefreshKeepAnEditedSkill(t *testing.T) {
 	}
 }
 
-// Skills from earlier builds beside phase-cli are removed when Phase wrote
-// them; an edited one stays.
-func TestInstallRemovesRecognisedFormerSkills(t *testing.T) {
-	useSkillTestHome(t)
-	body := useReleasedSkillFixture(t)
-	target, _ := SkillTargetByID(HarnessClaudeCode)
-	skills := filepath.Dir(filepath.Dir(target.Path))
-	writeTestFile(t, filepath.Join(skills, "phase-cli-ai-relay", "SKILL.md"), signForTest("---\nname: phase-cli-ai-relay\n---\n\n", "agent-runtime", "# earlier runtime skill\n"))
-	writeTestFile(t, filepath.Join(skills, "phase-cli-app-secrets", "SKILL.md"), signForTest("", "application-secrets", "# earlier secrets skill\n"))
-	writeTestFile(t, filepath.Join(skills, "phase", "SKILL.md"), strings.Replace(releasedSkillClaudeFrontmatter, "name: phase-cli", "name: phase", 1)+versionHeaderFor("0.1.0")+"\n"+body)
-	editedFormer := filepath.Join(skills, "phase-secrets", "SKILL.md")
-	writeTestFile(t, editedFormer, signForTest("", "application-secrets", "# earlier\n")+"edited\n")
-
-	result, err := InstallSkill(target.Path, HarnessClaudeCode)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.RemovedFormer) != 3 {
-		t.Fatalf("removed = %v, want the three recognised former skills", result.RemovedFormer)
-	}
-	for _, directory := range []string{"phase-cli-ai-relay", "phase-cli-app-secrets", "phase"} {
-		if _, err := os.Stat(filepath.Join(skills, directory)); !os.IsNotExist(err) {
-			t.Fatalf("former skill directory %s remains: %v", directory, err)
-		}
-	}
-	if _, err := os.Stat(editedFormer); err != nil {
-		t.Fatalf("an edited former skill was removed: %v", err)
-	}
-	if got, err := os.ReadFile(target.Path); err != nil || string(got) != claudeCodeSkill() {
-		t.Fatalf("phase-cli skill not installed: err=%v", err)
-	}
-}
-
-func TestUninstallRemovesFormerSkillsBesideEveryTarget(t *testing.T) {
-	useSkillTestHome(t)
-	target, _ := SkillTargetByID(HarnessCodex)
-	former := filepath.Join(filepath.Dir(filepath.Dir(target.Path)), "phase-cli-ai-relay", "SKILL.md")
-	if err := installSkillForTest(t, target.Path); err != nil {
-		t.Fatal(err)
-	}
-	// Written after the install, which would otherwise remove it already.
-	writeTestFile(t, former, signForTest("", "agent-runtime", "# earlier\n"))
-	removed, err := UninstallSkills()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(removed) != 2 {
-		t.Fatalf("removed = %v, want the skill and the former skill", removed)
-	}
-}
-
 func TestInstallRefusesASymlinkedSkillPath(t *testing.T) {
 	home := useSkillTestHome(t)
 	target := filepath.Join(home, "user-skill.md")
@@ -288,19 +237,6 @@ func TestInstallRefusesASymlinkedSkillPath(t *testing.T) {
 	}
 	if got, err := os.ReadFile(target); err != nil || string(got) != "user-owned\n" {
 		t.Fatalf("symlink target changed: %q err=%v", got, err)
-	}
-}
-
-func TestCanonicalSkillPathMapsFormerDirectories(t *testing.T) {
-	want := "/home/dev/.claude/skills/" + SkillName + "/SKILL.md"
-	for _, directory := range append([]string{SkillName}, formerSkillDirectories...) {
-		input := "/home/dev/.claude/skills/" + directory + "/SKILL.md"
-		if got := CanonicalSkillPath(filepath.FromSlash(input)); got != filepath.FromSlash(want) {
-			t.Fatalf("CanonicalSkillPath(%s) = %s, want %s", input, got, want)
-		}
-	}
-	if got := CanonicalSkillPath(filepath.FromSlash("/custom/notes/SKILL.md")); got != filepath.FromSlash("/custom/notes/SKILL.md") {
-		t.Fatalf("a custom path was rewritten: %s", got)
 	}
 }
 

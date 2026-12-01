@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -556,7 +557,7 @@ func TestLeakProtectionPassesThroughAfterTwoRefusedHandshakes(t *testing.T) {
 		event.Detail["windowSeconds"] != float64(20) || event.Detail["harness"] != "claude" {
 		t.Fatalf("window event: %+v", event)
 	}
-	if status := rig.guard.status(); !containsString(status.UnreadHosts, host) {
+	if status := rig.guard.status(); !slices.Contains(status.UnreadHosts, host) {
 		t.Fatalf("status lists the host as inspected during the window: %+v", status)
 	}
 	// After the window a client that trusts Phase is read again, and its
@@ -924,7 +925,7 @@ func TestLeakProtectionFixtureEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, _, err := rig.guard.add(entry, nil); err != nil {
+		if _, _, _, err := addOwn(rig.guard, entry, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

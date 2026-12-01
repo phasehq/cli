@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1338,7 +1339,7 @@ func TestEngineNamesItsClientsAfterTheToolOfItsSession(t *testing.T) {
 	authorization := base64.StdEncoding.EncodeToString([]byte("phase:" + password))
 	// The session's NO_PROXY was compiled with the hosts the proxy reads, so
 	// an inherited entry cannot take one of them off the proxy.
-	if !containsString(session.ReadHosts, "api.anthropic.com") || !containsString(session.ReadHosts, "*.cursor.sh") {
+	if !slices.Contains(session.ReadHosts, "api.anthropic.com") || !slices.Contains(session.ReadHosts, "*.cursor.sh") {
 		t.Fatalf("the engine did not name the hosts it reads to the session's environment: %v", session.ReadHosts)
 	}
 

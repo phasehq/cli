@@ -265,7 +265,7 @@ func TestSweepRemovesTheFoldersOfRunsThatAreGone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := sweepAIDirectory(directory, false); err != nil {
+	if err := sweepAIDirectory(directory); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(dead); !errors.Is(err, os.ErrNotExist) {
@@ -289,7 +289,7 @@ func TestSweepRemovesTheFoldersOfRunsThatAreGone(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(empty, runEnvironmentDirectory, strconv.Itoa(deadPID)+"-0123456789abcdef"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := sweepAIDirectory(empty, false); err != nil {
+	if err := sweepAIDirectory(empty); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(empty, runEnvironmentDirectory)); !errors.Is(err, os.ErrNotExist) {

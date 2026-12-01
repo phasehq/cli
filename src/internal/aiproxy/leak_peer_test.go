@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,7 +138,7 @@ func TestEachPeerHasAMemoryOfItsOwn(t *testing.T) {
 	if _, _, passed := two.connections.counts(host); passed != nil {
 		t.Fatalf("one peer's connection was counted for another: %v", passed)
 	}
-	if status := guard.status(); len(status.UnreadHosts) != 0 || status.UnreadReasons != nil || !containsString(status.InspectedHosts, host) {
+	if status := guard.status(); len(status.UnreadHosts) != 0 || status.UnreadReasons != nil || !slices.Contains(status.InspectedHosts, host) {
 		t.Fatalf("another peer's window and connection changed this machine's status: %+v", status)
 	}
 

@@ -742,20 +742,6 @@ func (s InventoryStore) newKey() (id [inventoryKeyIDSize]byte, raw []byte, err e
 	return id, raw, nil
 }
 
-// ReplaceKey puts a new master, with a new id, in the keystore. Entries stored
-// under the one before it are never matched again: the next proxy to start
-// counts them and drops them. A proxy still running keeps what it holds in
-// memory and stops writing to the store. Purge uses it where a key cannot be
-// deleted; nothing else does, and there is no command for it.
-func (s InventoryStore) ReplaceKey() error {
-	if !s.KeystoreAvailable() {
-		return nil
-	}
-	_, raw, err := s.newKey()
-	clear(raw)
-	return err
-}
-
 // Remove deletes the stored entries and what was written beside them, and
 // leaves the key and the lock files: one unlinked while held would lock nothing.
 // It waits for a store in use, and its error says so if the records remain.

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -33,11 +32,6 @@ const (
 	// also requires its exact generated frontmatter and a valid version marker.
 	releasedSkillBodySHA256 = "8d826d8f7b3efc6fcbc4ed4d9cfc7a2674f42d05ef17d2aee1462f2a3d8a0f34"
 )
-
-// formerSkillDirectories are the skill directories earlier builds installed
-// beside phase-cli. A copy Phase recognises as its own is removed on enable
-// and disable; anything else is left alone.
-var formerSkillDirectories = []string{"phase-cli-ai-relay", "phase-cli-app-secrets", "phase", "phase-secrets"}
 
 // A package variable only so tests can exercise recognition of the released
 // skill with a compact fixture.
@@ -93,9 +87,6 @@ type SkillInstallResult struct {
 	// KeptModified is set when a skill file someone edited was left in place
 	// instead of being replaced.
 	KeptModified bool
-	// RemovedFormer lists recognised skills from earlier builds that were
-	// removed from beside the installed one.
-	RemovedFormer []string
 }
 
 type skillVariant int
@@ -193,20 +184,9 @@ func SkillTargetByID(id string) (SkillTarget, bool) {
 	return SkillTarget{}, false
 }
 
-// CanonicalSkillPath maps a SKILL.md in a former skill directory to the
-// phase-cli skill beside it, so a saved or typed path from an earlier build
-// installs the current skill.
-func CanonicalSkillPath(path string) string {
-	if filepath.Base(path) != "SKILL.md" || !slices.Contains(formerSkillDirectories, filepath.Base(filepath.Dir(path))) {
-		return path
-	}
-	return filepath.Join(filepath.Dir(filepath.Dir(path)), SkillName, "SKILL.md")
-}
-
 // InstallSkill writes the Phase skill to path for harness, replacing a copy
 // Phase recognises as its own (including the released application-secrets
-// skill). A copy someone edited is kept and reported. Recognised skills from
-// earlier builds beside it are removed.
+// skill). A copy someone edited is kept and reported.
 func InstallSkill(path, harness string) (SkillInstallResult, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -225,11 +205,6 @@ func InstallSkill(path, harness string) (SkillInstallResult, error) {
 	case !errors.Is(readErr, os.ErrNotExist):
 		return SkillInstallResult{}, fmt.Errorf("inspect Phase skill %s: %w", absolute, readErr)
 	}
-	removed, err := removeFormerSkills(absolute)
-	result.RemovedFormer = removed
-	if err != nil {
-		return result, err
-	}
 	if result.KeptModified {
 		return result, nil
 	}
@@ -239,7 +214,7 @@ func InstallSkill(path, harness string) (SkillInstallResult, error) {
 // RefreshSkill brings a Phase-owned skill up to date. Hooks call it, so a
 // missing skill stays missing and a skill someone edited is left alone.
 func RefreshSkill(path string) error {
-	absolute, err := filepath.Abs(CanonicalSkillPath(path))
+	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return fmt.Errorf("resolve skill path: %w", err)
 	}
@@ -263,27 +238,6 @@ func RefreshSkill(path string) error {
 		return nil
 	}
 	return writeSkillAtomic(absolute, rendered)
-}
-
-// removeFormerSkills removes recognised skills that earlier builds installed
-// beside a phase-cli skill directory.
-func removeFormerSkills(skillPath string) ([]string, error) {
-	if filepath.Base(skillPath) != "SKILL.md" || filepath.Base(filepath.Dir(skillPath)) != SkillName {
-		return nil, nil
-	}
-	skillsDirectory := filepath.Dir(filepath.Dir(skillPath))
-	var removed []string
-	var removeErrors []error
-	for _, directory := range formerSkillDirectories {
-		path := filepath.Join(skillsDirectory, directory, "SKILL.md")
-		ok, err := removeRecognizedSkill(path)
-		if err != nil {
-			removeErrors = append(removeErrors, err)
-		} else if ok {
-			removed = append(removed, path)
-		}
-	}
-	return removed, errors.Join(removeErrors...)
 }
 
 // removeRecognizedSkill removes path when Phase recognises it as its own, and
@@ -494,19 +448,14 @@ func writeSkillAtomic(path, content string) error {
 }
 
 // UninstallSkills removes Phase-owned skills from every harness's skills
-// directory, the former skill directories beside them, and extraPaths. Files
+// directory and extraPaths. Files
 // someone edited, unrelated files, and non-empty parents remain.
 func UninstallSkills(extraPaths ...string) ([]string, error) {
 	var paths []string
 	for _, target := range SkillTargets() {
 		paths = append(paths, target.Path)
-		for _, directory := range formerSkillDirectories {
-			paths = append(paths, filepath.Join(filepath.Dir(filepath.Dir(target.Path)), directory, "SKILL.md"))
-		}
 	}
-	for _, path := range extraPaths {
-		paths = append(paths, path, CanonicalSkillPath(path))
-	}
+	paths = append(paths, extraPaths...)
 	seen := make(map[string]struct{}, len(paths))
 	removed := make([]string, 0, len(paths))
 	var cleanupErrors []error

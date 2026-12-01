@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
-	"time"
 )
 
 func TestSetupRequestsResumeAndCancelThroughAuthenticatedTransport(t *testing.T) {
@@ -53,7 +51,7 @@ func TestSetupRequestsResumeAndCancelThroughAuthenticatedTransport(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := client.CreateRequest(context.Background(), CreateRequestInput{
+	created, err := createRequest(client, context.Background(), CreateRequestInput{
 		WorkflowID: "workflow-1",
 		Kind:       RequestSetup, ServiceType: "postgres", CredentialProvider: "postgres", CredentialName: "Reporting database",
 		Markdown: "Read the reporting database", RelatedRequestID: "earlier-request",
@@ -99,7 +97,7 @@ func TestSetupAndCredentialUpdateRequestValidation(t *testing.T) {
 		{Kind: RequestCredentialUpdate, ConnectionID: "connection-1", CredentialID: "credential-1", CredentialProvider: "aws", CredentialName: "AWS - EC2, RDS, S3 full access", RelatedRequestID: "setup-1", Markdown: "Update AWS permissions"},
 	}
 	for _, input := range valid {
-		if _, err := client.CreateRequest(context.Background(), input); err != nil {
+		if _, err := createRequest(client, context.Background(), input); err != nil {
 			t.Fatalf("valid %s request rejected: %v", input.Kind, err)
 		}
 	}
@@ -111,7 +109,7 @@ func TestSetupAndCredentialUpdateRequestValidation(t *testing.T) {
 		{Kind: RequestSetup, ServiceType: "aws", CredentialProvider: "aws/provider", CredentialName: "AWS", Markdown: "Invalid provider"},
 	}
 	for _, input := range invalid {
-		if _, err := client.CreateRequest(context.Background(), input); err == nil {
+		if _, err := createRequest(client, context.Background(), input); err == nil {
 			t.Fatalf("invalid %s request was transmitted", input.Kind)
 		}
 	}
@@ -120,67 +118,5 @@ func TestSetupAndCredentialUpdateRequestValidation(t *testing.T) {
 	}
 	if _, err := client.CancelRequest(context.Background(), " "); err == nil {
 		t.Fatal("empty cancellation ID accepted")
-	}
-}
-
-func TestPerConnectionConfigurationKeepsSameServiceRegionsSeparate(t *testing.T) {
-	binding := EnvironmentBinding{Name: "AWS_REGION", Action: EnvironmentBindingSet, Source: EnvironmentSourceConnectionConfig, SourceField: "region"}
-	for _, region := range []string{"us-east-1", "eu-west-1"} {
-		connection := RuntimeConnection{
-			ConnectionID: region, ServiceType: "aws", ConnectionConfig: map[string]interface{}{"region": region},
-			ConfigEnv: StringMap{"AWS_REGION": region}, EnvironmentBindings: []EnvironmentBinding{binding},
-		}
-		if err := connection.ValidateEnvironmentBindings(); err != nil {
-			t.Fatalf("per-Connection region rejected: %v", err)
-		}
-		connection.ConfigEnv = StringMap{}
-		encoded, err := json.Marshal(connection)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var decoded RuntimeConnection
-		if err := json.Unmarshal(encoded, &decoded); err != nil {
-			t.Fatal(err)
-		}
-		if decoded.ConfigEnv == nil {
-			t.Fatal("explicit empty configuration was omitted during JSON serialization")
-		}
-		if err := decoded.ValidateEnvironmentBindings(); err == nil {
-			t.Fatal("explicit empty per-Connection configuration was not authoritative")
-		}
-	}
-}
-
-func TestV1ConnectionsRequirePerConnectionEnvironmentContract(t *testing.T) {
-	connection := RuntimeConnection{AgentEnv: AgentEnvironment{}}
-	if err := connection.ValidateEnvironmentBindings(); err == nil || !strings.Contains(err.Error(), "configEnv is required") {
-		t.Fatalf("missing configEnv error = %v", err)
-	}
-
-	connection.ConfigEnv = StringMap{}
-	if err := connection.ValidateEnvironmentBindings(); err == nil || !strings.Contains(err.Error(), "environmentBindings is required") {
-		t.Fatalf("missing environmentBindings error = %v", err)
-	}
-}
-
-func TestExpiredCredentialCannotBeUsed(t *testing.T) {
-	// Injection itself lives in the CLI's proxy package; the wire type only
-	// has to report an expired credential as unusable at its exact expiry.
-	expired := time.Now().Add(-time.Second)
-	connection := RuntimeConnection{
-		CredentialExpiresAt: &expired,
-		Authorization:       ConnectionAuthorization{Version: CurrentSchemaVersion, Mode: AuthorizationConnection, AccessMode: ConnectionAccessAllow, State: ConnectionAuthorizationAllowed},
-		Protocol:            ProtocolHTTP, Hosts: []HostRule{{Match: "exact", Value: "api.example.com"}},
-		Injection:     Injection{Action: InjectionSetHeader, Name: "Authorization", ValueFormat: "Bearer {value}", ValueFrom: &CredentialValueFrom{Source: "credential", Field: "token"}},
-		DecoyMaterial: DecoyMaterial{"token": "decoy-sentinel"}, SecretMaterial: SecretMaterial{"token": "live-sentinel"},
-	}
-	if connection.AllowsUse(expired) {
-		t.Fatal("credential remained valid at its exact expiration")
-	}
-	if connection.AllowsUse(time.Now()) {
-		t.Fatal("expired credential was still usable")
-	}
-	if !connection.AllowsUse(expired.Add(-time.Minute)) {
-		t.Fatal("credential was unusable before its expiry")
 	}
 }

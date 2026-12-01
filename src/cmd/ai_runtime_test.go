@@ -75,7 +75,7 @@ func TestManualAIRuntimeRejectsActiveHookLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopCalls := 0
-	err := prepareManualAIRuntimeWithStop(
+	_, err := prepareHookRuntime(
 		context.Background(),
 		func(context.Context, string, hookRuntimeState) error {
 			stopCalls++
@@ -85,6 +85,7 @@ func TestManualAIRuntimeRejectsActiveHookLease(t *testing.T) {
 			stopCalls++
 			return nil
 		},
+		false,
 	)
 	if err == nil || !strings.Contains(err.Error(), "active Agent sessions") {
 		t.Fatalf("active lease conflict error = %v", err)
@@ -122,7 +123,7 @@ func TestManualAIRuntimeKeepsARecyclingDaemonThatHoldsSessions(t *testing.T) {
 	}
 	stopStartup := func(context.Context) error { startupStops++; return nil }
 
-	err = prepareManualAIRuntimeWithStop(context.Background(), stopState, stopStartup)
+	_, err = prepareHookRuntime(context.Background(), stopState, stopStartup, false)
 	if err == nil || !strings.Contains(err.Error(), "active Agent sessions") {
 		t.Fatalf("recycling daemon with a session lease: err = %v", err)
 	}
@@ -142,7 +143,7 @@ func TestManualAIRuntimeStopsAuthenticatedIdleHookRuntime(t *testing.T) {
 	directory := withHookRuntimeDirectory(t)
 	wantState := writeHealthyManualHandoffState(t, directory)
 	stopCalls := 0
-	err := prepareManualAIRuntimeWithStop(
+	_, err := prepareHookRuntime(
 		context.Background(),
 		func(_ context.Context, gotDirectory string, gotState hookRuntimeState) error {
 			stopCalls++
@@ -155,6 +156,7 @@ func TestManualAIRuntimeStopsAuthenticatedIdleHookRuntime(t *testing.T) {
 			t.Fatal("healthy published runtime used startup-lock cleanup")
 			return nil
 		},
+		false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +186,7 @@ func TestManualAIRuntimeCleansDeadGenerationWithoutSignallingPID(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopStateCalls, startupCleanupCalls := 0, 0
-	err := prepareManualAIRuntimeWithStop(
+	_, err := prepareHookRuntime(
 		context.Background(),
 		func(context.Context, string, hookRuntimeState) error {
 			stopStateCalls++
@@ -194,6 +196,7 @@ func TestManualAIRuntimeCleansDeadGenerationWithoutSignallingPID(t *testing.T) {
 			startupCleanupCalls++
 			return nil
 		},
+		false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -221,10 +224,11 @@ func TestManualAIRuntimeFailsClosedOnUnreadableOwnedState(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopCalls := 0
-	err := prepareManualAIRuntimeWithStop(
+	_, err := prepareHookRuntime(
 		context.Background(),
 		func(context.Context, string, hookRuntimeState) error { stopCalls++; return nil },
 		func(context.Context) error { stopCalls++; return nil },
+		false,
 	)
 	if err == nil || !strings.Contains(err.Error(), "inspect hook-managed") {
 		t.Fatalf("unreadable state error = %v", err)

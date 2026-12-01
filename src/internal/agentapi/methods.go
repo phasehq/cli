@@ -132,7 +132,7 @@ func (c *Client) ShipEvents(ctx context.Context, envelope RuntimeEnvelope, batch
 // each is the token alone.
 func (c *Client) requests() (*sdkagents.Client, error) {
 	if c.requestClient == nil {
-		return nil, errors.New("Phase Service tokens cannot use Agent requests; use a User or Agent token")
+		return nil, errors.New("the Agent request client is unavailable")
 	}
 	return c.requestClient, nil
 }

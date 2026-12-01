@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net"
-	"os"
 	"reflect"
 	"slices"
 	"sort"
@@ -100,7 +99,7 @@ type leakGuard struct {
 	// client that registered them said. An event never carries such an id.
 	keyNamed map[string]struct{}
 
-	// unread is the tools whose model traffic is passing the proxy unread at
+	// passing is the tools whose model traffic is passing the proxy unread at
 	// this moment: what a command is answered by that asks whether interception
 	// is working (interception.go).
 	passing *unreadTools
@@ -200,7 +199,7 @@ type leakIndexShares struct {
 type leakShare struct{ secrets, chunks int }
 
 // leakIndexBounds are the bounds of a guard's index. A proxy with no identity
-// shares it with nobody: the whole of it is its one key's, as before a store.
+// shares it with nobody: the whole of it is its one key's.
 func leakIndexBounds(rules *censor.Rules, named bool) leakIndexShares {
 	secrets, chunks := leakIndexMaxSecrets, censor.DefaultMaxChunks
 	if secrets <= 0 {
@@ -256,9 +255,9 @@ func newLeakGuardWithInventory(mode string, rules *censor.Rules, inventory *phas
 }
 
 // leakLiveScheme is the scheme a value registered with the running proxy is
-// matched under: the one from before there was a store, which finds every
-// piece that proxy found. The store's scheme cuts hex forms into longer
-// chunks, and is for what a proxy only remembers.
+// matched under: scheme 1, whose chunks are the smallest of any scheme and
+// so find shorter pieces of hex digits. The store's scheme cuts hex forms into
+// longer chunks, and is for what a proxy only remembers.
 const leakLiveScheme = 1
 
 // entriesScheme is the scheme of the entries a command makes under the key
@@ -330,7 +329,7 @@ func (p leakPlace) keyID() string {
 // the proxy's own identity is the Console's word. CONTROL_API.md has the table.
 func (g *leakGuard) place(stated phaseproxy.InventoryIdentity) (leakPlace, error) {
 	// A proxy the Console named nobody for has one key for every command and
-	// keeps nothing, as before there was a store: fragments and ids included.
+	// keeps nothing; every command is its own, fragments and ids included.
 	if !g.identity.Known() || stated.Is(g.identity) {
 		return leakPlace{key: g.key, live: g.live, own: true}, nil
 	}
@@ -526,10 +525,6 @@ func refusedCertificate(err error) bool {
 	return alert.Kind() == reflect.Uint8 && certificateAlerts[alert.Uint()]
 }
 
-func newLeakGuardFromEnvironment() (*leakGuard, error) {
-	return newLeakGuard(os.Getenv(LeakProtectionEnvironmentKey))
-}
-
 // leakStoreWait is how long a registration's answer waits for the store, well
 // inside the second a client gives it (leakguard.Timeout). Tests lengthen it.
 var leakStoreWait = 250 * time.Millisecond
@@ -543,11 +538,6 @@ var errLeakInventoryFull = errors.New("the leak protection inventory is full")
 // nothing to the index, so the index's own caps do not bound them; past this
 // the count stays where it is.
 const maxUnprotectedNames = 4096
-
-// add indexes validated entries of a command of the session's own login.
-func (g *leakGuard) add(entries []*censor.Entries, keyNamed []bool) (added, unprotected, partial int, err error) {
-	return g.addAt(leakPlace{key: g.key, own: true}, entries, nil, keyNamed)
-}
 
 // addAt indexes validated entries where place says. Nothing of a batch is
 // added once the index is full, and the entries added before it stay.
@@ -806,10 +796,6 @@ func (g *leakGuard) mirroredStatus() []remoteapi.MirroredHostStatus {
 		hosts = append(hosts, remoteapi.MirroredHostStatus{Host: host, Copied: copied, Rebuilt: rebuilt, PassedThrough: passed})
 	}
 	return hosts
-}
-
-func containsString(values []string, value string) bool {
-	return slices.Contains(values, value)
 }
 
 // inspects reports what the table says about a CONNECT target for a flow.

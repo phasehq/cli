@@ -131,7 +131,6 @@ func (a *protocolAdapters) handlePostgres(ctx context.Context, client net.Conn, 
 		_ = writePGError(tlsClient, "PostgreSQL credential material is incomplete")
 		return
 	}
-	initialIdentity := identity
 	authorization := snapshot.binding.authorizationDecision(time.Now())
 	if !authorization.allowed {
 		message := "Phase denied use of this Agent connection"
@@ -139,7 +138,7 @@ func (a *protocolAdapters) handlePostgres(ctx context.Context, client net.Conn, 
 		a.emitProtocolEvent(snapshot.binding, "postgres", "CONNECT", "block", "denied", authorization.reason)
 		return
 	}
-	go a.watchProtocolRoute(ctx, client, grantID, initialIdentity.route, 5432, watchDone)
+	go a.watchProtocolRoute(ctx, client, grantID, identity.route, 5432, watchDone)
 
 	upstream, statuses, err := a.connectPostgresUpstream(ctx, snapshot.binding, identity.username, password, params)
 	if err != nil {

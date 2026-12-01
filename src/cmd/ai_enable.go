@@ -140,9 +140,7 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve skill install path: %w", err)
 	}
-	// A path in a skill directory from an earlier build installs the current
-	// skill beside it.
-	installPath = ai.CanonicalSkillPath(absInstallPath)
+	installPath = absInstallPath
 	if selectedTarget.ID == "" {
 		selectedTarget, _ = ai.SkillTargetByPath(installPath)
 	}
@@ -174,9 +172,6 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 	} else if cmd.Flags().Changed("workflow") {
 		cfg.DefaultWorkflowID = workflowID
 	}
-	for index, path := range cfg.SkillInstallPaths {
-		cfg.SkillInstallPaths[index] = ai.CanonicalSkillPath(path)
-	}
 	cfg.Enabled = true
 	cfg.AddHarnessInstallation(selectedTarget.ID, installPath)
 	stoppedRuntime, err := prepareHookRuntimeForSetup(stopContext)
@@ -185,7 +180,7 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 
-	var keptModified, removedFormer []string
+	var keptModified []string
 	for _, skillPath := range cfg.ConfiguredSkillInstallPaths() {
 		harness := ""
 		if filepath.Clean(skillPath) == filepath.Clean(installPath) {
@@ -200,14 +195,10 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 		if result.KeptModified {
 			keptModified = append(keptModified, result.Path)
 		}
-		removedFormer = append(removedFormer, result.RemovedFormer...)
 	}
 	fmt.Printf("🪄 Phase skill %s (v%s) installed to: %s\n", ai.SkillName, ai.SkillVersion(), filepath.Dir(filepath.Dir(installPath)))
 	for _, path := range keptModified {
 		fmt.Printf("   Kept your edited skill at %s; delete it and rerun `phase ai enable` to install the current one.\n", path)
-	}
-	for _, path := range removedFormer {
-		fmt.Printf("   Removed a skill from an earlier Phase build: %s\n", path)
 	}
 
 	installations, skipped, err := installConfiguredAIHarnessAdapters(cmd.Context(), cfg, selectedTarget.ID, executable)
@@ -227,10 +218,7 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 	if err := config.SaveAIConfig(cfg); err != nil {
 		return fmt.Errorf("failed to save AI config: %w", err)
 	}
-	// The adapters now run the helper in bin/, so the earlier top-level copy
-	// can go. An adapter that was skipped may still run that copy, so it stays
-	// until every adapter has been rewritten.
-	sweepAIDirectoryQuietly(cmd.Context(), len(skipped) == 0)
+	sweepAIDirectoryQuietly(cmd.Context())
 	if detail := installations[selectedTarget.ID]; detail != "" {
 		fmt.Printf("🪝 %s\n", detail)
 	}

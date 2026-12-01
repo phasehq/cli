@@ -13,7 +13,7 @@ import (
 type StaleSkill struct {
 	Path string
 	// Harness is the display name of the tool the path belongs to, or empty
-	// for a custom path or a former skill directory.
+	// for a custom path.
 	Harness string
 }
 
@@ -30,23 +30,14 @@ func StaleSkills() []StaleSkill {
 }
 
 func staleSkillsAmong(targets []SkillTarget, configured []string) []StaleSkill {
-	type candidate struct {
-		path, harness string
-		former        bool
-	}
+	type candidate struct{ path, harness string }
 	var candidates []candidate
 	for _, target := range targets {
 		candidates = append(candidates, candidate{path: target.Path, harness: target.Name})
-		for _, directory := range formerSkillDirectories {
-			candidates = append(candidates, candidate{
-				path:   filepath.Join(filepath.Dir(filepath.Dir(target.Path)), directory, "SKILL.md"),
-				former: true,
-			})
-		}
 	}
 	for _, path := range configured {
 		if absolute, err := filepath.Abs(path); err == nil {
-			candidates = append(candidates, candidate{path: absolute, former: CanonicalSkillPath(absolute) != absolute})
+			candidates = append(candidates, candidate{path: absolute})
 		}
 	}
 
@@ -68,17 +59,15 @@ func staleSkillsAmong(targets []SkillTarget, configured []string) []StaleSkill {
 			continue
 		}
 		harness := entry.harness
-		if !entry.former {
-			id := inferredHarness(path)
-			if id == "" {
-				id = harnessForVariant(variant)
-			}
-			if string(payload) == renderSkill(id) {
-				continue
-			}
-			if target, ok := SkillTargetByPath(path); ok {
-				harness = target.Name
-			}
+		id := inferredHarness(path)
+		if id == "" {
+			id = harnessForVariant(variant)
+		}
+		if string(payload) == renderSkill(id) {
+			continue
+		}
+		if target, ok := SkillTargetByPath(path); ok {
+			harness = target.Name
 		}
 		stale = append(stale, StaleSkill{Path: path, Harness: harness})
 	}

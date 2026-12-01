@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,32 +16,11 @@ import (
 	"github.com/phasehq/golang-sdk/v2/phase/network"
 )
 
-// testRun is a run label of the shape the Console accepts.
-const testRun = "run-01J00000000000000000000000"
-
-func testEnvelope() RuntimeEnvelope {
-	return RuntimeEnvelope{WorkflowID: "workflow-123", Client: ClientCapabilities{Name: "test"}, Run: testRun, HarnessLabel: "claude-code"}
-}
-
-// emptyConfig is a config response for testRun with nothing granted.
-const emptyConfig = `{"schemaVersion":1,"run":"` + testRun + `","configGeneration":1,"configEnv":{},"connections":[]}`
-
-func TestClientRoutesAuthenticateByTokenAloneAndCarryTheEnvelope(t *testing.T) {
-	configResponse := readFixture(t, "runtime_config_response.json")
-	events := fixtureRoundTrip[runtimeEventsRequest](t, "events_request.json")
-
+func TestClientRoutesAuthenticateByTokenAlone(t *testing.T) {
 	const durableToken = "durable-token"
 
 	var mu sync.Mutex
 	hits := make(map[string]int)
-	// The runtime routes carry the envelope.
-	envelopeRoutes := map[string]bool{
-		"POST /v1/agents/runtime/config/":       true,
-		"POST /v1/agents/runtime/context/":      true,
-		"POST /v1/agents/runtime/capabilities/": true,
-		"POST /v1/agents/runtime/events/":       true,
-	}
-
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.Method + " " + r.URL.Path
 		mu.Lock()
@@ -70,25 +48,8 @@ func TestClientRoutesAuthenticateByTokenAloneAndCarryTheEnvelope(t *testing.T) {
 				t.Errorf("%s decode body: %v", key, err)
 			}
 		}
-		if envelopeRoutes[key] {
-			client, _ := rawBody["client"].(map[string]interface{})
-			if rawBody["schemaVersion"] != float64(CurrentSchemaVersion) || rawBody["workflowId"] != "workflow-123" ||
-				rawBody["run"] != testRun || rawBody["harnessLabel"] != "claude-code" || client["name"] == nil {
-				t.Errorf("%s envelope = %v", key, rawBody)
-			}
-		}
-
 		w.Header().Set("Content-Type", "application/json")
 		switch key {
-		case "POST /v1/agents/runtime/config/":
-			_, _ = w.Write(configResponse)
-		case "POST /v1/agents/runtime/context/":
-			if _, scoped := rawBody["serviceType"]; scoped {
-				t.Errorf("unscoped context sent serviceType")
-			}
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"markdown":"Use the proxy."}`))
-		case "POST /v1/agents/runtime/capabilities/":
-			_, _ = w.Write(readFixture(t, "capabilities_response.json"))
 		case "POST /v1/agents/requests/":
 			if rawBody["workflowId"] != "workflow-123" {
 				t.Errorf("create request workflowId = %v", rawBody["workflowId"])
@@ -128,12 +89,6 @@ func TestClientRoutesAuthenticateByTokenAloneAndCarryTheEnvelope(t *testing.T) {
 				t.Errorf("cancel request body = %v, want an empty object", rawBody)
 			}
 			_, _ = w.Write([]byte(`{"id":"request-123","status":"cancelled"}`))
-		case "POST /v1/agents/runtime/events/":
-			if rawBody["batchId"] != "batch-01J00000000000000000000000" || len(rawBody["events"].([]interface{})) != 1 {
-				t.Errorf("events body = %v", rawBody)
-			}
-			w.WriteHeader(http.StatusAccepted)
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"accepted":1,"duplicates":0,"batchId":"batch-01J00000000000000000000000"}`))
 		default:
 			http.Error(w, "unexpected route", http.StatusNotFound)
 		}
@@ -142,22 +97,6 @@ func TestClientRoutesAuthenticateByTokenAloneAndCarryTheEnvelope(t *testing.T) {
 
 	client := newTestClient(t, server.URL, AgentAuthentication(durableToken))
 	ctx := context.Background()
-	envelope := testEnvelope()
-
-	config, err := client.RuntimeConfig(ctx, envelope)
-	if err != nil {
-		t.Fatalf("RuntimeConfig: %v", err)
-	}
-	if config.Run != testRun || len(config.Connections) != 1 {
-		t.Fatalf("RuntimeConfig = run %q, %d connections", config.Run, len(config.Connections))
-	}
-	contextResponse, err := client.Context(ctx, envelope)
-	if err != nil || contextResponse.Markdown != "Use the proxy." {
-		t.Fatalf("Context = %+v, %v", contextResponse, err)
-	}
-	if capabilities, err := client.Capabilities(ctx, envelope); err != nil || capabilities.Validate() != nil {
-		t.Fatalf("Capabilities = %+v, %v", capabilities, err)
-	}
 	created, createStatus, err := client.CreateRequestWithStatus(ctx, CreateRequestInput{
 		WorkflowID: "workflow-123",
 		Kind:       RequestCredentialUpdate, ConnectionID: "connection-aws", CredentialID: "credential-aws",
@@ -179,20 +118,11 @@ func TestClientRoutesAuthenticateByTokenAloneAndCarryTheEnvelope(t *testing.T) {
 	if cancelled, err := client.CancelRequest(ctx, "request-123"); err != nil || cancelled.Status != RequestCancelled {
 		t.Fatalf("CancelRequest = %+v, %v", cancelled, err)
 	}
-	shipped, err := client.ShipEvents(ctx, envelope, EventBatch{BatchID: events.BatchID, Events: events.Events})
-	if err != nil || shipped.Accepted != 1 || shipped.Duplicates != 0 {
-		t.Fatalf("ShipEvents = %+v, %v", shipped, err)
-	}
-
 	wantRoutes := []string{
-		"POST /v1/agents/runtime/config/",
-		"POST /v1/agents/runtime/context/",
-		"POST /v1/agents/runtime/capabilities/",
 		"POST /v1/agents/requests/",
 		"GET /v1/agents/requests/",
 		"GET /v1/agents/requests/request-123/",
 		"POST /v1/agents/requests/request-123/cancel/",
-		"POST /v1/agents/runtime/events/",
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -206,29 +136,6 @@ func TestClientRoutesAuthenticateByTokenAloneAndCarryTheEnvelope(t *testing.T) {
 	}
 }
 
-func TestRuntimeConfigAndEventsRequireARunLabelAndTheConsoleEchoesIt(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"schemaVersion":1,"run":"run-of-another-start","configGeneration":1,"configEnv":{},"connections":[]}`)
-	}))
-	defer server.Close()
-	client := newTestClient(t, server.URL, AgentAuthentication("durable-token"))
-
-	for _, run := range []string{"", "short", strings.Repeat("r", 129), "has space in it", "slash/in/label"} {
-		envelope := testEnvelope()
-		envelope.Run = run
-		if _, err := client.RuntimeConfig(context.Background(), envelope); err == nil || !strings.Contains(err.Error(), "run must be") {
-			t.Errorf("RuntimeConfig with run %q error = %v", run, err)
-		}
-		if _, err := client.ShipEvents(context.Background(), envelope, EventBatch{BatchID: "batch-1"}); err == nil || !strings.Contains(err.Error(), "run must be") {
-			t.Errorf("ShipEvents with run %q error = %v", run, err)
-		}
-	}
-	if _, err := client.RuntimeConfig(context.Background(), testEnvelope()); err == nil || !strings.Contains(err.Error(), "another run") {
-		t.Fatalf("config for another run error = %v", err)
-	}
-}
-
 func TestClientDefaultsToSharedSDKUserAgent(t *testing.T) {
 	previous := network.GetUserAgent()
 	network.SetUserAgent("shared-sdk-test/1")
@@ -238,7 +145,7 @@ func TestClientDefaultsToSharedSDKUserAgent(t *testing.T) {
 		if got := r.Header.Get("User-Agent"); got != "shared-sdk-test/1" {
 			t.Errorf("User-Agent = %q, want %q", got, "shared-sdk-test/1")
 		}
-		_, _ = w.Write([]byte(emptyConfig))
+		_, _ = w.Write([]byte(`{"id":"request-123","status":"pending"}`))
 	}))
 	defer server.Close()
 
@@ -249,8 +156,8 @@ func TestClientDefaultsToSharedSDKUserAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	if _, err := client.RuntimeConfig(context.Background(), testEnvelope()); err != nil {
-		t.Fatalf("RuntimeConfig: %v", err)
+	if _, err := client.PollRequest(context.Background(), "request-123"); err != nil {
+		t.Fatalf("PollRequest: %v", err)
 	}
 }
 
@@ -263,7 +170,7 @@ func TestClientExplicitUserAgentOverridesSharedDefault(t *testing.T) {
 		if got := r.Header.Get("User-Agent"); got != "explicit-agent-client/2" {
 			t.Errorf("User-Agent = %q, want %q", got, "explicit-agent-client/2")
 		}
-		_, _ = w.Write([]byte(emptyConfig))
+		_, _ = w.Write([]byte(`{"id":"request-123","status":"pending"}`))
 	}))
 	defer server.Close()
 
@@ -275,30 +182,30 @@ func TestClientExplicitUserAgentOverridesSharedDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	if _, err := client.RuntimeConfig(context.Background(), testEnvelope()); err != nil {
-		t.Fatalf("RuntimeConfig: %v", err)
+	if _, err := client.PollRequest(context.Background(), "request-123"); err != nil {
+		t.Fatalf("PollRequest: %v", err)
 	}
 }
 
 func TestCreateCredentialUpdateRequiresIdentityAndJustification(t *testing.T) {
 	client := &Client{}
-	if _, err := client.CreateRequest(context.Background(), CreateRequestInput{
+	if _, err := createRequest(client, context.Background(), CreateRequestInput{
 		Kind: RequestCredentialUpdate, ConnectionID: "connection-123", CredentialID: "credential-123",
 		CredentialProvider: "aws", CredentialName: "Production AWS",
 	}); err == nil || !strings.Contains(err.Error(), "justification") {
 		t.Fatalf("missing justification error = %v", err)
 	}
-	if _, err := client.CreateRequest(context.Background(), CreateRequestInput{
+	if _, err := createRequest(client, context.Background(), CreateRequestInput{
 		Kind: RequestCredentialUpdate, CredentialProvider: "aws", CredentialName: "Production AWS", Markdown: "Update permissions",
 	}); err == nil || !strings.Contains(err.Error(), "connection and credential IDs") {
 		t.Fatalf("missing target error = %v", err)
 	}
-	if _, err := client.CreateRequest(context.Background(), CreateRequestInput{
+	if _, err := createRequest(client, context.Background(), CreateRequestInput{
 		Kind: RequestKind("future"), CredentialProvider: "aws", CredentialName: "Production AWS", Markdown: "Update permissions",
 	}); err == nil || !strings.Contains(err.Error(), "request kind") {
 		t.Fatalf("unknown kind error = %v", err)
 	}
-	if _, err := client.CreateRequest(context.Background(), CreateRequestInput{
+	if _, err := createRequest(client, context.Background(), CreateRequestInput{
 		Kind: RequestCredentialUpdate, ConnectionID: "connection-123", CredentialID: "credential-123",
 		CredentialProvider: "aws", CredentialName: "Production AWS", ServiceType: "aws", Markdown: "Update permissions",
 	}); err == nil || !strings.Contains(err.Error(), "service type") {
@@ -308,25 +215,25 @@ func TestCreateCredentialUpdateRequiresIdentityAndJustification(t *testing.T) {
 
 func TestCreateSetupRequestRequiresProviderNameAndService(t *testing.T) {
 	client := &Client{}
-	if _, err := client.CreateRequest(context.Background(), CreateRequestInput{
+	if _, err := createRequest(client, context.Background(), CreateRequestInput{
 		Kind: RequestSetup, CredentialName: "Production GitHub", ServiceType: "github", Markdown: "Need a deployment credential",
 	}); err == nil || !strings.Contains(err.Error(), "credential provider") {
 		t.Fatalf("missing credential provider error = %v", err)
 	}
-	if _, err := client.CreateRequest(context.Background(), CreateRequestInput{
+	if _, err := createRequest(client, context.Background(), CreateRequestInput{
 		Kind: RequestSetup, CredentialProvider: "github", ServiceType: "github", Markdown: "Need a deployment credential",
 	}); err == nil || !strings.Contains(err.Error(), "credential name") {
 		t.Fatalf("missing credential name error = %v", err)
 	}
 	for _, serviceType := range []string{"bad service", "bad/service", strings.Repeat("a", 65), "d\u00e9ploy"} {
-		if _, err := client.CreateRequest(context.Background(), CreateRequestInput{
+		if _, err := createRequest(client, context.Background(), CreateRequestInput{
 			Kind: RequestSetup, CredentialProvider: "github", CredentialName: "Production GitHub",
 			ServiceType: serviceType, Markdown: "Need a deployment credential",
 		}); err == nil || !strings.Contains(err.Error(), "service type") {
 			t.Errorf("invalid service type %q error = %v", serviceType, err)
 		}
 	}
-	if _, err := client.CreateRequest(context.Background(), CreateRequestInput{
+	if _, err := createRequest(client, context.Background(), CreateRequestInput{
 		Kind: RequestSetup, CredentialProvider: "github", CredentialName: "Production GitHub", ServiceType: "github",
 		ConnectionID: "connection-123", Markdown: "Need a deployment credential",
 	}); err == nil || !strings.Contains(err.Error(), "connection and credential IDs") {
@@ -406,7 +313,7 @@ func TestClientReturnsTypedCanonicalAPIError(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(t, server.URL, AgentAuthentication("durable-token"))
-	_, err := client.Context(context.Background(), testEnvelope())
+	_, err := client.PollRequest(context.Background(), "request-123")
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("error = %T %v, want *APIError", err, err)
@@ -434,70 +341,15 @@ func TestClientSupportsPrincipalBearerHeaders(t *testing.T) {
 				if got := r.Header.Get("Authorization"); got != tt.want {
 					t.Errorf("Authorization = %q, want %q", got, tt.want)
 				}
-				_, _ = w.Write([]byte(emptyConfig))
+				_, _ = w.Write([]byte(`{"id":"request-123","status":"pending"}`))
 			}))
 			defer server.Close()
 
 			client := newTestClient(t, server.URL, tt.auth)
-			if _, err := client.RuntimeConfig(context.Background(), testEnvelope()); err != nil {
-				t.Fatalf("RuntimeConfig: %v", err)
+			if _, err := client.PollRequest(context.Background(), "request-123"); err != nil {
+				t.Fatalf("PollRequest: %v", err)
 			}
 		})
-	}
-}
-
-func TestCapabilitiesAndServiceContextArePostsWithTheEnvelope(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]interface{}
-		if r.Method != http.MethodPost || r.URL.RawQuery != "" || json.NewDecoder(r.Body).Decode(&body) != nil || body["workflowId"] != "workflow-123" {
-			t.Errorf("%s %s?%s body = %v", r.Method, r.URL.Path, r.URL.RawQuery, body)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/agents/runtime/capabilities/":
-			_, _ = io.WriteString(w, `{"schemaVersion":1,"matcherSchemaVersion":1,"kind":"phase.ai.capabilities","services":[{"serviceType":"aws","displayName":"Amazon Web Services","credentialProviders":["aws"],"clientMatchers":[{"kind":"executable","values":["aws"]}],"connectionIds":["connection-123"]}]}`)
-		case "/v1/agents/runtime/context/":
-			if got := body["serviceType"]; got != "aws" {
-				t.Errorf("serviceType = %q", got)
-			}
-			_, _ = io.WriteString(w, `{"schemaVersion":1,"serviceType":"aws","markdown":"AWS context"}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	client := newTestClient(t, server.URL, AgentAuthentication("durable-token"))
-	// Neither call needs a run label.
-	envelope := testEnvelope()
-	envelope.Run = ""
-	capabilities, err := client.Capabilities(context.Background(), envelope)
-	if err != nil || capabilities.Kind != "phase.ai.capabilities" || len(capabilities.Services) != 1 || capabilities.Services[0].ClientMatchers[0].Values[0] != "aws" {
-		t.Fatalf("Capabilities = %+v, err=%v", capabilities, err)
-	}
-	if err := capabilities.Validate(); err != nil {
-		t.Fatalf("Capabilities.Validate: %v", err)
-	}
-	contextResponse, err := client.ContextForService(context.Background(), envelope, "AWS")
-	if err != nil || contextResponse.ServiceType != "aws" || contextResponse.Markdown != "AWS context" {
-		t.Fatalf("ContextForService = %+v, err=%v", contextResponse, err)
-	}
-	if _, err := client.ContextForService(context.Background(), envelope, "bad/service"); err == nil {
-		t.Fatal("ContextForService accepted an invalid service type")
-	}
-}
-
-func TestContextForServiceRejectsMismatchedResponseScope(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"schemaVersion":1,"serviceType":"postgres","markdown":"wrong context"}`)
-	}))
-	defer server.Close()
-
-	client := newTestClient(t, server.URL, AgentAuthentication("durable-token"))
-	_, err := client.ContextForService(context.Background(), testEnvelope(), "aws")
-	if err == nil {
-		t.Fatal("ContextForService accepted context for a different service")
 	}
 }
 
@@ -580,7 +432,7 @@ func TestClientDoesNotIncludeRawErrorBody(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(t, server.URL, AgentAuthentication("durable-token"))
-	_, err := client.RuntimeConfig(context.Background(), testEnvelope())
+	_, err := client.PollRequest(context.Background(), "request-123")
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -603,7 +455,7 @@ func TestClientNeverFollowsRedirects(t *testing.T) {
 	defer origin.Close()
 
 	client := newTestClient(t, origin.URL, AgentAuthentication("durable-token"))
-	_, err := client.RuntimeConfig(context.Background(), testEnvelope())
+	_, err := client.PollRequest(context.Background(), "request-123")
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTemporaryRedirect {
 		t.Fatalf("redirect error = %T %v", err, err)
@@ -686,4 +538,10 @@ func newTestClient(t *testing.T, baseURL string, authentication Authentication) 
 		t.Fatalf("NewClient: %v", err)
 	}
 	return client
+}
+
+// createRequest is CreateRequestWithStatus without the status.
+func createRequest(c *Client, ctx context.Context, input CreateRequestInput) (*AgentRequest, error) {
+	response, _, err := c.CreateRequestWithStatus(ctx, input)
+	return response, err
 }

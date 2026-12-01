@@ -91,14 +91,10 @@ func TestUnavailableEngineFailsBeforeFetchingAConfig(t *testing.T) {
 	}
 }
 
-func TestRuntimeRejectsLegacyServiceToken(t *testing.T) {
-	client, err := agentapi.NewClient("https://console.phase.dev", testToken("pss_service:v1:"), http.DefaultClient)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime := &Runtime{Client: client, WorkflowID: "workflow-1"}
-	if _, _, err := runtime.start(context.Background(), EngineCapabilities{}); err == nil || !strings.Contains(err.Error(), "Phase Service tokens") {
-		t.Fatalf("legacy Service token error = %v", err)
+func TestSavedLoginRejectsV1ServiceTokenAsAuthenticationRequired(t *testing.T) {
+	_, err := clientForSavedLogin("https://console.phase.dev", testToken("pss_service:v1:"))
+	if !errors.Is(err, ErrAuthenticationRequired) {
+		t.Fatalf("v1 Service token error = %v, want ErrAuthenticationRequired", err)
 	}
 }
 

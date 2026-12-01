@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -160,7 +161,7 @@ func TestARefusingClientsWindowLeavesTheToolsOtherClientsRead(t *testing.T) {
 	// The tunnel is still open, and the window too: the host is not read for
 	// every client, and status says so.
 	status := rig.guard.status()
-	if !containsString(status.UnreadHosts, host) || containsString(status.InspectedHosts, host) ||
+	if !slices.Contains(status.UnreadHosts, host) || slices.Contains(status.InspectedHosts, host) ||
 		!reflect.DeepEqual(status.UnreadReasons, map[string][]string{host: {leakReasonTLSRefused}}) {
 		t.Fatalf("status: inspected %v, not inspected %v for %v", status.InspectedHosts, status.UnreadHosts, status.UnreadReasons)
 	}
@@ -197,7 +198,7 @@ func TestReadHostNamesAreNoneWhenLeakProtectionIsOff(t *testing.T) {
 		}
 		names := guard.readHostNames()
 		for _, host := range []string{"api.anthropic.com", "api.openai.com", "chatgpt.com", "cursor.sh", "*.cursor.sh"} {
-			if !containsString(names, host) {
+			if !slices.Contains(names, host) {
 				t.Fatalf("%s: %s is read and not named: %v", mode, host, names)
 			}
 		}

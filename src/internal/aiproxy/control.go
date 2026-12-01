@@ -283,8 +283,7 @@ func (h *controlHandler) createRequest(w http.ResponseWriter, req *http.Request)
 	request.Action = sdkagents.NormalizeRequestAction(request.Action)
 	// The action is what a member reviews, so a request that carries one may
 	// leave the justification out; it is then forwarded as an empty string.
-	if (request.SchemaVersion != 0 && request.SchemaVersion != agentapi.SchemaVersion) ||
-		(request.Markdown == "" && request.Action == nil) || len(request.Markdown) > 16<<10 ||
+	if (request.Markdown == "" && request.Action == nil) || len(request.Markdown) > 16<<10 ||
 		(request.DedupKey != "" && !controlIdentifier.MatchString(request.DedupKey)) ||
 		!validCreateRequest(request) {
 		writeControlError(w, http.StatusBadRequest, "invalid_control_request", "Use setup with serviceType or credential_update with connectionId and credentialId; credentialProvider, credentialName, markdown, and an optional dedupKey are required. Or send an action of a known type with version 1 under its request kind; an action never carries a secret value. durationSeconds, when sent, is a positive whole number on a request that ends in access.", false)
@@ -502,7 +501,6 @@ func (h *controlHandler) finishRequestWithin(req *http.Request, response *agenta
 				if req.Context().Err() != nil {
 					return nil, req.Context().Err()
 				}
-				break
 			case <-timer.C:
 			}
 			if waitContext.Err() != nil {
@@ -636,7 +634,7 @@ func (h *controlHandler) finishRequestWithin(req *http.Request, response *agenta
 		// A new custom Connection that exports nothing is served by the
 		// running session as soon as the proxy has its configuration. Any
 		// other new grant changes the Agent's environment and is left to a
-		// fresh session, as before.
+		// fresh session.
 		if len(response.Action) > 0 && !h.state.hasBindingTarget(response.GrantID, response.ConnectionID, response.CredentialID) {
 			if _, err := h.state.refreshConfig(req.Context()); err != nil && !errors.Is(err, airuntime.ErrSessionReprovisionRequired) {
 				h.handleConfigRefreshFailure(err)

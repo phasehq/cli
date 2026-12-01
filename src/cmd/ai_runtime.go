@@ -140,7 +140,7 @@ func executeAIRuntimeCommand(cmd *cobra.Command, childCommand []string, kind aiR
 	if err := handOffHookRuntime(cmd, kind, childCommand, replace); err != nil {
 		return err
 	}
-	sweepAIDirectoryQuietly(cmd.Context(), false)
+	sweepAIDirectoryQuietly(cmd.Context())
 	preparedChild := prepareAIRuntimeChild(kind, childCommand)
 	return preserveAIChildExitCode(runAIRuntimeChild(cmd.Context(), runtimeInstance, engine, kind, preparedChild))
 }
@@ -339,20 +339,6 @@ func resolveAIRunHarness(cmd *cobra.Command, command []string) (string, error) {
 		return detected, nil
 	}
 	return "", errors.New("phase ai run expects an AI Agent harness; use `phase ai exec -- <command>` for one-off commands or pass --harness for a custom or desktop launcher")
-}
-
-// prepareManualAIRuntime coordinates the public run/exec/serve lifecycle with the
-// private harness hook daemon. An authenticated daemon with live session leases
-// keeps ownership of the fixed ports. An idle daemon is stopped only through
-// its authenticated state plus matching ownership lock. Dead state is cleaned
-// without signalling its recorded PID.
-func prepareManualAIRuntimeWithStop(
-	ctx context.Context,
-	stopState func(context.Context, string, hookRuntimeState) error,
-	stopStartup func(context.Context) error,
-) error {
-	_, err := prepareHookRuntime(ctx, stopState, stopStartup, false)
-	return err
 }
 
 // prepareHookRuntimeForSetup is the `phase ai enable` variant. Setup replaces

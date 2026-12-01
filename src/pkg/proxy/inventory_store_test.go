@@ -223,9 +223,6 @@ func TestInventoryWithoutAKeystoreIsMemoryOnly(t *testing.T) {
 	if bytes.Equal(inventoryKeyBytes(t, inv), inventoryKeyBytes(t, again)) {
 		t.Fatal("two memory inventories share a key")
 	}
-	if err := store.ReplaceKey(); err != nil {
-		t.Fatal(err)
-	}
 	if err := store.Remove(); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +514,7 @@ func TestInventoryUnderAnotherKey(t *testing.T) {
 		{Principal: testPrincipal(t, running), Entries: inventoryEntries(t, running, censor.EntriesVersion, "one", value)},
 		{Principal: testPrincipal(t, running), Entries: inventoryEntries(t, running, censor.EntriesVersion, "two", inventoryTestValue(t, inventoryTestAlphabet, 40))},
 	})
-	if err := store.ReplaceKey(); err != nil {
+	if _, _, err := store.newKey(); err != nil {
 		t.Fatal(err)
 	}
 	fresh, loaded := openInventory(t, store)
@@ -1235,7 +1232,7 @@ func TestForgetDoesNotDependOnTheKeystore(t *testing.T) {
 			}
 		},
 		"a file under another key": func(t *testing.T, store InventoryStore, _ *troubledKeyring) {
-			if err := store.ReplaceKey(); err != nil {
+			if _, _, err := store.newKey(); err != nil {
 				t.Fatal(err)
 			}
 		},

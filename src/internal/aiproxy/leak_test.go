@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,9 +90,14 @@ func registerLeakValues(t *testing.T, guard *leakGuard, values map[string]string
 		entries = append(entries, entry)
 	}
 	// The ids are the Console's own, so events name them.
-	if _, _, _, err := guard.add(entries, nil); err != nil {
+	if _, _, _, err := addOwn(guard, entries, nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// addOwn indexes entries as a command of the session's own login.
+func addOwn(g *leakGuard, entries []*censor.Entries, keyNamed []bool) (added, unprotected, partial int, err error) {
+	return g.addAt(leakPlace{key: g.key, own: true}, entries, nil, keyNamed)
 }
 
 func TestLeakModeComesFromTheEnvironmentAndDefaultsToCensor(t *testing.T) {
@@ -103,7 +110,7 @@ func TestLeakModeComesFromTheEnvironmentAndDefaultsToCensor(t *testing.T) {
 		}
 	}
 	t.Setenv(LeakProtectionEnvironmentKey, "observe")
-	guard, err := newLeakGuardFromEnvironment()
+	guard, err := newLeakGuard(os.Getenv(LeakProtectionEnvironmentKey))
 	if err != nil || guard.mode != leakModeObserve {
 		t.Fatalf("the proxy process's environment was not read: %v %v", guard, err)
 	}
@@ -307,7 +314,7 @@ func TestLeakMetaSkipsLoginHeadersAndReadsTheRest(t *testing.T) {
 	// Any other header is reported and never blocks.
 	header.Set("X-Custom", "value "+leakSecretOne)
 	guard.scanHeaders(scan, header)
-	if scan.block || scan.inventory != 1 || !containsString(scan.where, "header") || scan.placeholders[0] != "ph:secret:one" {
+	if scan.block || scan.inventory != 1 || !slices.Contains(scan.where, "header") || scan.placeholders[0] != "ph:secret:one" {
 		t.Fatalf("a value in another header was not reported, or blocked: %+v", scan)
 	}
 	urlScan := func(target string) *leakScan {
@@ -319,12 +326,12 @@ func TestLeakMetaSkipsLoginHeadersAndReadsTheRest(t *testing.T) {
 		scan.addFixed(guard.findInURL(parsed, censor.ScanOptions{}), "url", true)
 		return scan
 	}
-	if scan := urlScan("/v1/messages?key=" + leakSecretOne); !scan.block || !containsString(scan.where, "url") {
+	if scan := urlScan("/v1/messages?key=" + leakSecretOne); !scan.block || !slices.Contains(scan.where, "url") {
 		t.Fatalf("a value in the URL was not found: %+v", scan)
 	}
 	// Phase's own tokens block in the URL even when nobody registered them.
 	token := "pss_service:v2:" + strings.Repeat("a1b2c3d4", 8) + ":" + strings.Repeat("e5f6a7b8", 8) + ":" + strings.Repeat("c9d0e1f2", 8) + ":" + strings.Repeat("a3b4c5d6", 8)
-	if scan := urlScan("/v1/messages?t=" + token); !scan.block || !containsString(scan.labels, "phase_service_token") {
+	if scan := urlScan("/v1/messages?t=" + token); !scan.block || !slices.Contains(scan.labels, "phase_service_token") {
 		t.Fatalf("a Phase token in the URL does not block: %+v", scan)
 	}
 	// The service reads the URL decoded, so a token percent-encoded in the
@@ -390,21 +397,21 @@ func TestLeakStatusIsCountsAndHostsOnly(t *testing.T) {
 	if status.Mode != leakModeCensor || status.SecretsKnown != 2 || status.Unprotected != 1 {
 		t.Fatalf("status counts are wrong: %+v", status)
 	}
-	if !containsString(status.InspectedHosts, "api.anthropic.com") || !containsString(status.InspectedHosts, "opencode.ai") ||
-		!containsString(status.InspectedHosts, "*.cursor.sh") || !containsString(status.InspectedHosts, "cursor.sh") || len(status.UnreadHosts) != 0 {
+	if !slices.Contains(status.InspectedHosts, "api.anthropic.com") || !slices.Contains(status.InspectedHosts, "opencode.ai") ||
+		!slices.Contains(status.InspectedHosts, "*.cursor.sh") || !slices.Contains(status.InspectedHosts, "cursor.sh") || len(status.UnreadHosts) != 0 {
 		t.Fatalf("status hosts are wrong: %+v", status)
 	}
 	// A host a list leaves unread is named as not read, with its domain.
 	listed := newTestLeakGuard(t, leakModeCensor)
 	listed.hosts = append(leakHostTable{{Harness: "other", Hosts: []leakHostRule{{Host: "unread.example", Subdomains: true, Treatment: leakTreatmentUnread}}}}, defaultLeakHosts...)
-	if status := listed.status(); !containsString(status.UnreadHosts, "*.unread.example") || !containsString(status.UnreadHosts, "unread.example") ||
-		containsString(status.InspectedHosts, "unread.example") || containsString(status.UnreadHosts, "opencode.ai") || listed.inspects(envFlow, "api.unread.example", 443) != nil {
+	if status := listed.status(); !slices.Contains(status.UnreadHosts, "*.unread.example") || !slices.Contains(status.UnreadHosts, "unread.example") ||
+		slices.Contains(status.InspectedHosts, "unread.example") || slices.Contains(status.UnreadHosts, "opencode.ai") || listed.inspects(envFlow, "api.unread.example", 443) != nil {
 		t.Fatalf("a host listed as not read: %+v", status)
 	}
 	guard.handshakes.note(hostKey("api.anthropic.com"), false)
 	guard.handshakes.note(hostKey("api.anthropic.com"), false)
 	status = guard.status()
-	if containsString(status.InspectedHosts, "api.anthropic.com") || !containsString(status.UnreadHosts, "api.anthropic.com") {
+	if slices.Contains(status.InspectedHosts, "api.anthropic.com") || !slices.Contains(status.UnreadHosts, "api.anthropic.com") {
 		t.Fatalf("a host in a pass-through window is still listed as inspected: %+v", status)
 	}
 	payload, _ := json.Marshal(status)
@@ -414,7 +421,7 @@ func TestLeakStatusIsCountsAndHostsOnly(t *testing.T) {
 		}
 	}
 	off := newTestLeakGuard(t, leakModeOff).status()
-	if len(off.InspectedHosts) != 0 || !containsString(off.UnreadHosts, "api.anthropic.com") {
+	if len(off.InspectedHosts) != 0 || !slices.Contains(off.UnreadHosts, "api.anthropic.com") {
 		t.Fatalf("off mode lists hosts as inspected: %+v", off)
 	}
 }

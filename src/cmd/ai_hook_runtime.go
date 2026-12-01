@@ -305,7 +305,7 @@ func runAIRuntimeDaemon(cmd *cobra.Command, args []string) error {
 		return errors.New("Phase AI runtime ownership is unavailable")
 	}
 	appendLifecycleEvent(directory, "daemon_started", "")
-	_ = sweepAIDirectory(directory, false)
+	_ = sweepAIDirectory(directory)
 	fingerprint, err := hookFingerprint()
 	if err != nil {
 		writeHookRuntimeFailure(failurePath, generation, "fingerprint")

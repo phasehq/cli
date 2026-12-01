@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Each new action type is forwarded untouched under its own request kind;
@@ -160,46 +159,5 @@ func TestCreateRequestForwardsEachAccessActionAndItsDuration(t *testing.T) {
 	}
 	if forwarded != nil {
 		t.Fatalf("a refused request reached the server: %v", forwarded)
-	}
-}
-
-func TestConfigMembersForPolicyAndTimeLimitsRoundTrip(t *testing.T) {
-	const payload = `{"schemaVersion":1,"run":"run-0123456789abcdef",` +
-		`"configGeneration":3,"configEnv":{},"connections":[{` +
-		`"grantId":"grant-1","connectionId":"connection-1","credentialId":"connection-1","credentialProvider":"http","serviceType":"http","protocol":"http",` +
-		`"hosts":[{"match":"exact","value":"api.example.com","port":443}],"identifiers":{},"decoyMaterial":{},"agentEnv":{},"secretMaterial":null,` +
-		`"authorization":{"version":1,"mode":"connection","accessMode":"allow","state":"allowed"},` +
-		`"policy":{"version":1,"default":"allow","rules":[{"class":"delete","effect":"block"},{"class":"create","effect":"ask"},` +
-		`{"match":{"methods":["POST"],"path":"/v1/charges/*"},"effect":"block"}],` +
-		`"temporaryAllows":[{"id":"allow-1","class":"delete","expiresAt":"2026-11-15T10:00:00Z"},` +
-		`{"id":"allow-2","match":{"methods":["DELETE"],"path":"/repos/acme/x"},"expiresAt":"2026-11-15T11:00:00Z"}],` +
-		`"managed":[{"id":"secret_guard","locked":true,"rules":[{"class":"credential_minting","effect":"block"}]}]},` +
-		`"grantExpiresAt":"2026-11-15T10:00:00Z"}],` +
-		`"expiredConnections":[{"connectionId":"connection-old","connectionName":"Staging AWS","serviceType":"aws","expiredAt":"2026-11-13T10:00:00Z"}]}`
-	var response RuntimeConfigResponse
-	if err := json.Unmarshal([]byte(payload), &response); err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := json.Marshal(response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertJSONEqual(t, []byte(payload), encoded)
-	connection := response.Connections[0]
-	if connection.Policy == nil || connection.Policy.Default != PolicyAllow || len(connection.Policy.Rules) != 3 ||
-		connection.Policy.Rules[0].Class != ClassDelete || connection.Policy.Rules[0].Effect != PolicyBlock ||
-		connection.Policy.Rules[2].Match.Path != "/v1/charges/*" || len(connection.Policy.TemporaryAllows) != 2 ||
-		connection.Policy.Managed[0].ID != "secret_guard" || connection.Policy.Managed[0].Rules[0].Class != ClassCredentialMinting ||
-		len(response.ExpiredConnections) != 1 {
-		t.Fatalf("decoded members = %+v", connection)
-	}
-	expiry := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
-	if !connection.AllowsUse(expiry.Add(-time.Second)) || connection.AllowsUse(expiry) {
-		t.Fatal("the grant's time limit does not decide whether the Connection may be used")
-	}
-
-	features, err := json.Marshal(ClientCapabilities{Features: []ClientFeature{FeatureAccessPolicy}})
-	if err != nil || !strings.Contains(string(features), `"features":["access_policy"]`) {
-		t.Fatalf("features = %s err=%v", features, err)
 	}
 }

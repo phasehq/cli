@@ -1,3 +1,5 @@
+//go:build livelab
+
 package aiproxy
 
 import (
@@ -47,7 +49,9 @@ import (
 //	PHASE_LIVE_LEAK_STOP     file whose appearance stops the proxy (optional); it stops after 10 minutes either way
 //	PHASE_LIVE_LEAK_TRACE    set to 1 to also print each CONNECT, each upstream dial and events that are not leak events
 //
-//	go test ./internal/aiproxy -run '^TestLiveLeakProxy$' -count=1 -v -timeout 11m
+// It and its harness build only under the livelab tag:
+//
+//	go test -tags livelab ./internal/aiproxy -run '^TestLiveLeakProxy$' -count=1 -v -timeout 11m
 //
 // It prints the CA file, the proxy URL to give the tool, the ids of the values
 // that are too short or plain to protect (unprotected: ...), and then:
@@ -186,7 +190,7 @@ func liveRegister(t *testing.T, guard *leakGuard, values []liveValue) (entries [
 		}
 		entries = append(entries, censortest.Entry{ID: value.ID, Type: value.Type, Value: value.Value, Expect: expect})
 	}
-	if _, _, _, err := guard.add(indexed, nil); err != nil {
+	if _, _, _, err := addOwn(guard, indexed, nil); err != nil {
 		t.Fatalf("the values could not be registered: %v", err)
 	}
 	sort.Strings(unprotected)
@@ -553,7 +557,7 @@ func TestLiveLeakProxy(t *testing.T) {
 	var guard *leakGuard
 	switch mode := os.Getenv(liveModeEnvironmentKey); mode {
 	case "":
-		guard, err = newLeakGuardFromEnvironment()
+		guard, err = newLeakGuard(os.Getenv(LeakProtectionEnvironmentKey))
 	case leakModeCensor, leakModeObserve:
 		guard, err = newLeakGuard(mode)
 	default:

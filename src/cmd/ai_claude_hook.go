@@ -237,11 +237,8 @@ func claudeEnvironmentLoaderSnippet(environmentPath string) string {
 }
 
 // installClaudeEnvironmentLoader appends the loader snippet to loaderPath
-// once. A file that holds the line an earlier build wrote (v1) gets this one
-// after it and is not rewritten: the file is the harness's. The earlier line
-// only ever sources the daemon's file, which this one sources too in a
-// session of the daemon's; in a session that names its run's file, the run's
-// file is sourced last and so decides.
+// once, after whatever the file holds; the file is the harness's, so nothing
+// in it is rewritten.
 func installClaudeEnvironmentLoader(loaderPath, environmentPath string) error {
 	loaderPath = strings.TrimSpace(loaderPath)
 	if loaderPath == "" {

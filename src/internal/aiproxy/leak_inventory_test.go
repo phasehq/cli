@@ -68,6 +68,24 @@ func newTestInventoryStore(t *testing.T) *phaseproxy.InventoryStore {
 	return &phaseproxy.InventoryStore{Directory: filepath.Join(t.TempDir(), "ai"), Keyring: &testKeystore{values: map[string]string{}}, Tenant: leakTestTenant}
 }
 
+// replaceInventoryKey puts another key in the store's keystore, as one made
+// on first use by a store of its own.
+func replaceInventoryKey(t *testing.T, store *phaseproxy.InventoryStore) {
+	t.Helper()
+	fresh := newTestInventoryStore(t)
+	if _, _, err := fresh.Open(); err != nil {
+		t.Fatal(err)
+	}
+	from, to := fresh.Keyring.(*testKeystore), store.Keyring.(*testKeystore)
+	from.mu.Lock()
+	defer from.mu.Unlock()
+	to.mu.Lock()
+	defer to.mu.Unlock()
+	for name, value := range from.values {
+		to.values[name] = value
+	}
+}
+
 // leakTestIdentity is who the tests' proxies are unless they say: a user of
 // the tests' organisation, as the Console would name the session.
 var leakTestIdentity = phaseproxy.NewInventoryIdentity("https://console.test", "test-organisation", phaseproxy.InventoryLoginUser, "test-account")
@@ -201,7 +219,7 @@ func TestLeakInventoryMatchesSchemeOneEntriesFromMemoryOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added, _, _, err := first.add([]*censor.Entries{old, current}, []bool{false, false}); err != nil || added != 2 {
+	if added, _, _, err := addOwn(first, []*censor.Entries{old, current}, []bool{false, false}); err != nil || added != 2 {
 		t.Fatalf("%d %v", added, err)
 	}
 	if out, _ := first.index.Redact([]byte(leakSecretOne + " " + leakSecretTwo)); string(out) != "ph:secret:one ph:secret:two" {
@@ -220,7 +238,7 @@ func TestLeakInventoryMatchesSchemeOneEntriesFromMemoryOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := first.add([]*censor.Entries{again}, []bool{false}); err != nil {
+	if _, _, _, err := addOwn(first, []*censor.Entries{again}, []bool{false}); err != nil {
 		t.Fatal(err)
 	}
 	if out, _ := first.index.Redact([]byte(leakSecretOne + " " + other)); string(out) != "ph:secret:one ph:secret:one" {
@@ -340,9 +358,7 @@ func TestLeakInventoryStatusCountsWhatIsNotMatched(t *testing.T) {
 	store := newTestInventoryStore(t)
 	first := newStoredLeakRig(t, store)
 	registerLeakValues(t, first.guard, map[string]string{"one": leakSecretOne, "two": leakSecretTwo})
-	if err := store.ReplaceKey(); err != nil {
-		t.Fatal(err)
-	}
+	replaceInventoryKey(t, store)
 	second := newStoredLeakRig(t, store)
 	status, body := rawStatus(t, second)
 	if status.SecretsKnown != 0 || *status.Inventory != (remoteapi.LeakInventoryStatus{Storage: remoteapi.LeakInventoryStored, UnmatchedKey: true}) {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -158,7 +159,7 @@ func (s *leakScan) found() bool {
 }
 
 func (s *leakScan) noteWhere(where string) {
-	if !containsString(s.where, where) {
+	if !slices.Contains(s.where, where) {
 		s.where = append(s.where, where)
 	}
 }
@@ -185,7 +186,7 @@ func (s *leakScan) addFinding(f censor.Finding, where string) {
 	if phaseTokenLabels[f.Label] {
 		s.phaseToken = true
 	}
-	if f.Label != "" && !containsString(s.labels, f.Label) {
+	if f.Label != "" && !slices.Contains(s.labels, f.Label) {
 		s.labels = append(s.labels, f.Label)
 	}
 	if f.Placeholder != "" {

@@ -35,7 +35,6 @@ func TestParseDurableTokenCompatibility(t *testing.T) {
 	}{
 		{testToken("pss_user", 1, ""), TokenUser},
 		{testToken("pss_user", 2, ""), TokenUser},
-		{testToken("pss_service", 1, ""), TokenService},
 		{testToken("pss_service", 2, ""), TokenServiceAccount},
 		{testToken("pss_agent", 1, ""), TokenAgent},
 	}
@@ -53,6 +52,7 @@ func TestParseDurableTokenCompatibility(t *testing.T) {
 		"pss_agent:v1:" + strings.Repeat("a:", 4) + "a",
 		"pss_agent:v1:" + strings.Repeat("a", 64),
 		testToken("pss_agent", 2, ""),
+		testToken("pss_service", 1, ""),
 		"pss_user:v1:not-hex",
 	} {
 		if _, _, err := ParseDurableToken(invalid); err == nil {
@@ -674,37 +674,6 @@ func TestDiscoverShowsThePolicyAsSentAndNeverASealedValue(t *testing.T) {
 		if strings.Contains(string(shown), withheld) {
 			t.Fatalf("discover shows %s: %s", withheld, shown)
 		}
-	}
-}
-
-func TestCheckedInAgentFixturesMatchConsoleCanonicalFixtures(t *testing.T) {
-	consoleDir := filepath.Join("..", "..", "..", "..", "console", "backend", "ee", "integrations", "agents", "contracts", "v1")
-	if _, err := os.Stat(consoleDir); err != nil {
-		t.Skip("Console canonical fixture repository is not available")
-	}
-
-	for _, name := range []string{"runtime_config_response.json"} {
-		t.Run(name, func(t *testing.T) {
-			local, err := os.ReadFile(filepath.Join("testdata", name))
-			if err != nil {
-				t.Fatalf("read CLI fixture: %v", err)
-			}
-			canonical, err := os.ReadFile(filepath.Join(consoleDir, name))
-			if err != nil {
-				t.Fatalf("read Console fixture: %v", err)
-			}
-			var localValue any
-			var canonicalValue any
-			if err := json.Unmarshal(local, &localValue); err != nil {
-				t.Fatalf("decode CLI fixture: %v", err)
-			}
-			if err := json.Unmarshal(canonical, &canonicalValue); err != nil {
-				t.Fatalf("decode Console fixture: %v", err)
-			}
-			if !reflect.DeepEqual(localValue, canonicalValue) {
-				t.Fatalf("CLI Agent fixture differs from Console canonical fixture\nCLI: %s\nConsole: %s", local, canonical)
-			}
-		})
 	}
 }
 

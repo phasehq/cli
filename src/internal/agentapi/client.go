@@ -38,7 +38,6 @@ type TokenType string
 
 const (
 	TokenUser           TokenType = "User"
-	TokenService        TokenType = "Service"
 	TokenServiceAccount TokenType = "ServiceAccount"
 	TokenAgent          TokenType = "Agent"
 )
@@ -144,25 +143,22 @@ func NewClient(host, durableToken string, httpClient *http.Client) (*Client, err
 		return http.ErrUseLastResponse
 	}
 	userAgent := network.GetUserAgent()
-	var requestClient *sdkagents.Client
-	if tokenType != TokenService {
-		sdkBaseURL := *baseURL
-		sdkBaseURL.Path = sdkBasePath
-		// Preserve the CLI's explicit loopback spelling compatibility. The SDK
-		// validates localhost itself, but URL.Hostname retains a legal trailing
-		// DNS dot that its stricter validator does not currently normalize.
-		if hostname := sdkBaseURL.Hostname(); strings.HasSuffix(hostname, ".") && agentAPILoopbackHost(hostname) {
-			sdkBaseURL.Host = strings.Replace(sdkBaseURL.Host, hostname, strings.TrimSuffix(hostname, "."), 1)
-		}
-		requestClient, err = sdkagents.NewClient(sdkagents.ClientConfig{
-			BaseURL:        sdkBaseURL.String(),
-			HTTPClient:     &clonedHTTPClient,
-			Authentication: authentication,
-			UserAgent:      userAgent,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("initialize shared Agent client: %w", err)
-		}
+	sdkBaseURL := *baseURL
+	sdkBaseURL.Path = sdkBasePath
+	// Preserve the CLI's explicit loopback spelling compatibility. The SDK
+	// validates localhost itself, but URL.Hostname retains a legal trailing
+	// DNS dot that its stricter validator does not currently normalize.
+	if hostname := sdkBaseURL.Hostname(); strings.HasSuffix(hostname, ".") && agentAPILoopbackHost(hostname) {
+		sdkBaseURL.Host = strings.Replace(sdkBaseURL.Host, hostname, strings.TrimSuffix(hostname, "."), 1)
+	}
+	requestClient, err := sdkagents.NewClient(sdkagents.ClientConfig{
+		BaseURL:        sdkBaseURL.String(),
+		HTTPClient:     &clonedHTTPClient,
+		Authentication: authentication,
+		UserAgent:      userAgent,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize shared Agent client: %w", err)
 	}
 	return &Client{
 		baseURL:       baseURL,
@@ -188,9 +184,7 @@ func agentAPILoopbackHost(host string) bool {
 func (c *Client) TokenType() TokenType { return c.tokenType }
 
 // ParseDurableToken uses the shared SDK parser for current Agent, Personal
-// Access, and Service Account tokens. The small compatibility branch retains
-// legacy token classification so phase ai can reject it with a useful error;
-// legacy Service credentials are never passed to the Agent request SDK.
+// Access, and Service Account tokens.
 func ParseDurableToken(token string) (TokenType, string, error) {
 	_, tokenType, lookup, err := parseAuthentication(token)
 	return tokenType, lookup, err
@@ -212,9 +206,8 @@ func parseAuthentication(token string) (sdkagents.Authentication, TokenType, str
 		}
 	}
 
-	// The core SDK still accepts newer User token versions and v1 Service
-	// tokens. Keep that compatibility at the CLI boundary while the Agent SDK
-	// deliberately rejects legacy Service authentication.
+	// The core SDK still accepts newer User token versions and v2 Service
+	// Account tokens in the pss_service form; read them at the CLI boundary.
 	if matches := misc.PssUserPattern.FindStringSubmatch(token); len(matches) == 6 {
 		version, versionErr := strconv.Atoi(matches[1])
 		if versionErr == nil && version >= 1 {
@@ -224,12 +217,9 @@ func parseAuthentication(token string) (sdkagents.Authentication, TokenType, str
 	}
 	if matches := misc.PssServicePattern.FindStringSubmatch(token); len(matches) == 6 {
 		version, versionErr := strconv.Atoi(matches[1])
-		if versionErr == nil && version >= 1 {
-			if version == 2 {
-				authentication = sdkagents.ServiceAccountAuthentication(matches[2])
-				return authentication, TokenServiceAccount, matches[2], nil
-			}
-			return sdkagents.Authentication{}, TokenService, matches[2], nil
+		if versionErr == nil && version == 2 {
+			authentication = sdkagents.ServiceAccountAuthentication(matches[2])
+			return authentication, TokenServiceAccount, matches[2], nil
 		}
 	}
 	return sdkagents.Authentication{}, "", "", errors.New("invalid Phase token")

@@ -876,9 +876,7 @@ func (p *httpProxy) handleWebSocket(ctx context.Context, client *tls.Conn, clien
 	extended := inspected && len(result.response.Header.Values("Sec-WebSocket-Extensions")) > 0
 	if !validWebSocketResponse(request, result.response) || extended || !writable || check() != nil {
 		failure := &requestFailure{status: http.StatusBadGateway, code: "invalid_websocket_upgrade", message: "The upstream WebSocket handshake was invalid.", decision: "error", reason: "upstream_error"}
-		if result.snapshot.binding != nil {
-			failure.binding = result.snapshot.binding
-		}
+		failure.binding = result.snapshot.binding
 		p.events.Emit(makeEvent(failure.binding, request, failure.decision, "error", failure.reason, failure.status, 0, result.event.CredentialAction))
 		_ = writeFailureResponse(client, request, failure)
 		return

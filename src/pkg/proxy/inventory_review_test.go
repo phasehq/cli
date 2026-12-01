@@ -688,7 +688,7 @@ func TestInventoryAsksTheKeystoreWithNoLockHeld(t *testing.T) {
 	steps["a status question"] = func() { inv.Status() }
 	steps["a later start"] = func() { openInventory(t, store) }
 	steps["a start over another key's file"] = func() {
-		if err := store.ReplaceKey(); err != nil {
+		if _, _, err := store.newKey(); err != nil {
 			t.Fatal(err)
 		}
 		openInventory(t, store)
@@ -713,7 +713,7 @@ func TestInventoryStatusSeesAReplacedKey(t *testing.T) {
 	if status := running.Status(); !status.Durable {
 		t.Fatalf("%+v", status)
 	}
-	if err := store.ReplaceKey(); err != nil {
+	if _, _, err := store.newKey(); err != nil {
 		t.Fatal(err)
 	}
 	if status := running.Status(); status.Durable || status.Reason != InventoryReasonKeyReplaced {
@@ -778,7 +778,7 @@ func TestInventoryStatusDoesNotWaitForAStalledKeystore(t *testing.T) {
 	store, keyring := newHookedInventoryStore(t)
 	running, _ := openInventory(t, store)
 	running.Add(oneEntry(t, running, "one"))
-	if err := store.ReplaceKey(); err != nil {
+	if _, _, err := store.newKey(); err != nil {
 		t.Fatal(err)
 	}
 	release := make(chan struct{})

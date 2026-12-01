@@ -36,8 +36,6 @@ const (
 	// encoding is one the proxy does not undo, or it is compressed. Its bytes
 	// are looked at as they came.
 	leakPartOpaque
-	// leakPartOversize is a body or a message too large to hold.
-	leakPartOversize
 	// leakPartProtobuf is a protobuf message, or other bytes that are not
 	// text, on a host which speaks Connect. Every length in a message is
 	// written down elsewhere in it, so nothing in it may change length.
@@ -90,7 +88,6 @@ var leakPartRules = map[leakPart]leakPartRule{
 	leakPartText:       {read: true, rewrite: true},
 	leakPartBinary:     {read: true, block: true},
 	leakPartOpaque:     {read: true, block: true},
-	leakPartOversize:   {},
 	leakPartProtobuf:   {read: true, rewrite: true},
 	leakPartOpaqueKept: {read: true},
 }

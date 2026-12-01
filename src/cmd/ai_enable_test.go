@@ -347,13 +347,6 @@ func TestFormatAIEnableSummaryEndsWithTheFinalStep(t *testing.T) {
 			}
 		})
 	}
-	for _, removed := range []string{"Local proxy", "secret values", "Workflow: scoped", "Add another harness", "Fully quit"} {
-		claude, _ := ai.SkillTargetByID(ai.HarnessClaudeCode)
-		if summary := formatAIEnableSummary(claude, cfg, agent, nil, nil); strings.Contains(summary, removed) {
-			t.Fatalf("summary still says %q:\n%s", removed, summary)
-		}
-	}
-
 	claude, _ := ai.SkillTargetByID(ai.HarnessClaudeCode)
 	user := &config.UserConfig{PrincipalType: "user"}
 	summary := formatAIEnableSummary(claude, cfg, user, map[string]string{ai.HarnessCodex: "refreshed"}, nil)

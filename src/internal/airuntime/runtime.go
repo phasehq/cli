@@ -127,9 +127,6 @@ func New(workflowOverride string) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if client.TokenType() == agentapi.TokenService {
-		return nil, errors.New("Phase Service tokens cannot use phase ai; use a User or Agent token")
-	}
 	workflowID := workflowOverride
 	if client.TokenType() == agentapi.TokenAgent {
 		workflowID = ""
@@ -180,9 +177,6 @@ func NewForUp(workflowOverride string) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if client.TokenType() == agentapi.TokenService {
-		return nil, errors.New("Phase Service tokens cannot use phase up; use a User or Agent token")
-	}
 	workflowID := workflowOverride
 	if client.TokenType() == agentapi.TokenAgent {
 		workflowID = ""
@@ -212,9 +206,6 @@ func clientForSavedLogin(host, token string) (*agentapi.Client, error) {
 func (r *Runtime) start(ctx context.Context, capabilities EngineCapabilities) (*agentapi.RuntimeConfig, agentapi.RuntimeEnvelope, error) {
 	if r.Client == nil {
 		return nil, agentapi.RuntimeEnvelope{}, errors.New("Phase AI runtime client is unavailable")
-	}
-	if r.Client.TokenType() == agentapi.TokenService {
-		return nil, agentapi.RuntimeEnvelope{}, errors.New("Phase Service tokens cannot use phase ai; use a User or Agent token")
 	}
 	if r.Client.TokenType() != agentapi.TokenAgent && r.WorkflowID == "" {
 		return nil, agentapi.RuntimeEnvelope{}, errors.New("an Agent Workflow is required; pass --workflow or set one with phase ai enable --workflow")

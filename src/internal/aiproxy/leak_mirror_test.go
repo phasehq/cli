@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1704,7 +1705,7 @@ func (r *leakRig) leakStatus(t *testing.T) *remoteapi.LeakProtectionStatus {
 
 // hostStatus is how status lists a host: inspected, or not and why.
 func hostStatus(status *remoteapi.LeakProtectionStatus, host string) (inspected bool, reasons []string) {
-	return containsString(status.InspectedHosts, host) && !containsString(status.UnreadHosts, host), status.UnreadReasons[host]
+	return slices.Contains(status.InspectedHosts, host) && !slices.Contains(status.UnreadHosts, host), status.UnreadReasons[host]
 }
 
 // passThrough opens a connection to the mirror host that the proxy hands to
@@ -1746,7 +1747,7 @@ func TestAPassedThroughConnectionIsSaidToBeUnreadWhileItLasts(t *testing.T) {
 	if inspected, reasons := hostStatus(status, mirrorHost); inspected || !reflect.DeepEqual(reasons, []string{leakReasonHelloNotMirrored}) {
 		t.Fatalf("with a passed-through connection open the host is listed as inspected = %v, for %v", inspected, reasons)
 	}
-	if !reflect.DeepEqual(status.UnreadHosts, []string{mirrorHost}) || containsString(status.InspectedHosts, mirrorHost) {
+	if !reflect.DeepEqual(status.UnreadHosts, []string{mirrorHost}) || slices.Contains(status.InspectedHosts, mirrorHost) {
 		t.Fatalf("status hosts: %v and %v", status.InspectedHosts, status.UnreadHosts)
 	}
 	rig.passedThroughOnce(t, leakReasonHelloNotMirrored)

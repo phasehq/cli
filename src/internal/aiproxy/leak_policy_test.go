@@ -746,7 +746,7 @@ func TestUnprotectableValuesAreCountedOnceAndBounded(t *testing.T) {
 		return []*censor.Entries{entry}
 	}
 	for i := 0; i < 200; i++ {
-		if _, unprotected, _, err := guard.add(short("LOG_LEVEL"), nil); err != nil || unprotected != 1 {
+		if _, unprotected, _, err := addOwn(guard, short("LOG_LEVEL"), nil); err != nil || unprotected != 1 {
 			t.Fatalf("registration %d: %d %v", i, unprotected, err)
 		}
 	}
@@ -756,7 +756,7 @@ func TestUnprotectableValuesAreCountedOnceAndBounded(t *testing.T) {
 	// The index's own caps do not see a value with nothing to index, so the
 	// names are bounded here.
 	for i := 0; i < maxUnprotectedNames+500; i++ {
-		if _, _, _, err := guard.add(short(fmt.Sprintf("lease-%d", i)), nil); err != nil {
+		if _, _, _, err := addOwn(guard, short(fmt.Sprintf("lease-%d", i)), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -768,14 +768,14 @@ func TestUnprotectableValuesAreCountedOnceAndBounded(t *testing.T) {
 	}
 	// One that is kept is still counted once, and stops counting when the
 	// same id is registered with a value that can be protected.
-	if _, _, _, err := guard.add(short("LOG_LEVEL"), nil); err != nil || guard.status().Unprotected != maxUnprotectedNames {
+	if _, _, _, err := addOwn(guard, short("LOG_LEVEL"), nil); err != nil || guard.status().Unprotected != maxUnprotectedNames {
 		t.Fatal("a value already counted was counted again")
 	}
 	long, err := censor.IndexValue(guard.key, "secret", "LOG_LEVEL", leakSecretOne)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added, _, _, err := guard.add([]*censor.Entries{long}, nil); err != nil || added != 1 || guard.status().Unprotected != maxUnprotectedNames-1 {
+	if added, _, _, err := addOwn(guard, []*censor.Entries{long}, nil); err != nil || added != 1 || guard.status().Unprotected != maxUnprotectedNames-1 {
 		t.Fatalf("a value that became protectable is still counted: %d", guard.status().Unprotected)
 	}
 }
@@ -1360,7 +1360,7 @@ func TestAKeyNameIsKnownBeforeItsValueCanBeFound(t *testing.T) {
 	guard.mu.Lock()
 	done := make(chan error, 1)
 	go func() {
-		_, _, _, err := guard.add([]*censor.Entries{entry}, []bool{true})
+		_, _, _, err := addOwn(guard, []*censor.Entries{entry}, []bool{true})
 		done <- err
 	}()
 	findable := false
@@ -1401,7 +1401,7 @@ func TestAKeyNameIsKnownBeforeItsValueCanBeFound(t *testing.T) {
 			named <- strings.Join(guard.eventPlaceholders([]string{placeholder}), ",")
 		}()
 		close(start)
-		if _, _, _, err := guard.add([]*censor.Entries{entry}, []bool{true}); err != nil {
+		if _, _, _, err := addOwn(guard, []*censor.Entries{entry}, []bool{true}); err != nil {
 			t.Fatal(err)
 		}
 		if got := <-named; got != "ph:secret" {

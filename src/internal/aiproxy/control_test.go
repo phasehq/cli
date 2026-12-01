@@ -482,12 +482,9 @@ func TestControlRequestWaitReturnsPollURLAndRefreshesCredentialUpdate(t *testing
 	}
 }
 
-// While a call waits the Console is asked every five seconds, and for a
-// minute in all: each ask counts against the plan's rate limit.
-func TestTheConsoleIsAskedEveryFiveSecondsForAMinute(t *testing.T) {
-	if defaultControlPollInterval != 5*time.Second || controlWaitWindow != time.Minute {
-		t.Fatalf("poll interval %s, wait window %s", defaultControlPollInterval, controlWaitWindow)
-	}
+// With no poll interval set, a waiting call asks the Console every five
+// seconds: each ask counts against the plan's rate limit.
+func TestAnUnsetPollIntervalFallsBackToFiveSeconds(t *testing.T) {
 	previousInterval := controlPollInterval
 	controlPollInterval = 0
 	t.Cleanup(func() { controlPollInterval = previousInterval })

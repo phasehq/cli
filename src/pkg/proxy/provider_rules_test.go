@@ -17,10 +17,6 @@ func withProviderRules(_ testing.TB, connection agentapi.Connection) agentapi.Co
 	return providerrulestest.Apply(connection)
 }
 
-func testSecretGuard(t testing.TB, serviceType string) *agentapi.SecretGuard {
-	return withProviderRules(t, agentapi.Connection{ServiceType: serviceType}).SecretGuard
-}
-
 func decodedConnection(t *testing.T, document string) agentapi.Connection {
 	t.Helper()
 	var connection agentapi.Connection

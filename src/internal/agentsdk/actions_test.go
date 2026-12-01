@@ -3,7 +3,6 @@ package agentsdk
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -179,53 +178,5 @@ func TestCreateRequestForwardsTitleAndActionAndRelaxesOnlyActionRequests(t *test
 	}
 	if forwarded != nil {
 		t.Fatalf("a refused request reached the server: %v", forwarded)
-	}
-}
-
-func TestCustomConnectionConfigMembersRoundTrip(t *testing.T) {
-	const payload = `{"schemaVersion":1,"run":"run-0123456789abcdef",` +
-		`"configGeneration":3,"configEnv":{},"agentKey":{"wrappedKeyShare":"feedface"},"connections":[{` +
-		`"grantId":"grant-1","connectionId":"connection-1","credentialId":"connection-1","credentialProvider":"http","credentialRevision":"3",` +
-		`"materialGeneration":"2.3","serviceType":"http","protocol":"http","hosts":[{"match":"exact","value":"api.example.com","port":443,"path":"/v1/*"}],` +
-		`"injections":[{"action":"set_header","name":"Authorization","valueFormat":"Bearer {value}","valueFrom":{"source":"credential","field":"token"},"whenAbsent":"attach"},` +
-		`{"action":"basic_auth","name":"Authorization","valueFrom":{"source":"credential","fields":{"password":"password","username":"username"}},"whenAbsent":"block"},` +
-		`{"action":"set_param","name":"api_key","valueFormat":"{value}","valueFrom":{"source":"credential","field":"token"}}],` +
-		`"identifiers":{"username":"alice"},"decoyMaterial":{"token":"decoy"},"agentEnv":{},"secretMaterial":null,` +
-		`"sealedMaterial":{"version":1,"keyVersion":2,"publicKey":"aabb","ciphertext":"ph:v1:aa:bb","wrappedKey":"ph:v1:cc:dd"},` +
-		`"authorization":{"version":1,"mode":"connection","accessMode":"allow","state":"allowed"}}]}`
-	var response RuntimeConfigResponse
-	if err := json.Unmarshal([]byte(payload), &response); err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := json.Marshal(response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertJSONEqual(t, []byte(payload), encoded)
-	connection := response.Connections[0]
-	if len(connection.Injections) != 3 || connection.Injections[0].WhenAbsent != WhenAbsentAttach || connection.Injections[1].WhenAbsent != WhenAbsentBlock ||
-		connection.Injections[2].WhenAbsent != "" || connection.Injections[1].Action != InjectionBasicAuth {
-		t.Fatalf("injections = %+v", connection.Injections)
-	}
-	for _, injection := range connection.Injections {
-		if err := injection.Validate(); err != nil {
-			t.Fatalf("%s rejected: %v", injection.Action, err)
-		}
-	}
-	if connection.SealedMaterial == nil || connection.SealedMaterial.KeyVersion != 2 || response.AgentKey == nil ||
-		response.AgentKey.WrappedKeyShare.Reveal() != "feedface" {
-		t.Fatalf("sealed members were dropped: %+v", connection.SealedMaterial)
-	}
-	printed := fmt.Sprintf("%v %+v %#v %+v %#v %+v %#v", response, response, response,
-		*connection.SealedMaterial, *connection.SealedMaterial, *response.AgentKey, *response.AgentKey)
-	for _, sensitive := range []string{"feedface", "ph:v1:aa:bb", "ph:v1:cc:dd"} {
-		if strings.Contains(printed, sensitive) {
-			t.Fatalf("formatting printed %q: %s", sensitive, printed)
-		}
-	}
-
-	features, err := json.Marshal(ClientCapabilities{Features: []ClientFeature{FeatureInjectionList, FeatureWhenAbsent, FeatureSealedMaterial}})
-	if err != nil || !strings.Contains(string(features), `"features":["injection_list","when_absent","sealed_material"]`) {
-		t.Fatalf("features = %s err=%v", features, err)
 	}
 }

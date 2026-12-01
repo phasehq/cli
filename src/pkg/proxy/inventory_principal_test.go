@@ -63,7 +63,7 @@ func TestInventoryPrincipalsHaveTheirOwnConfirmingKeys(t *testing.T) {
 		t.Fatal("unnamed logins share a principal")
 	}
 	// Another master, other keys throughout.
-	if err := store.ReplaceKey(); err != nil {
+	if _, _, err := store.newKey(); err != nil {
 		t.Fatal(err)
 	}
 	replaced, _ := openInventory(t, store)
@@ -257,7 +257,7 @@ func TestInventoryUnderAReplacedKeyCountsNothing(t *testing.T) {
 		if records := inventoryFileRecords(t, store); records != 1+others {
 			t.Fatalf("%d records in the file, want %d", records, 1+others)
 		}
-		if err := store.ReplaceKey(); err != nil {
+		if _, _, err := store.newKey(); err != nil {
 			t.Fatal(err)
 		}
 		next, loaded := openInventory(t, store)

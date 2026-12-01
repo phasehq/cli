@@ -65,19 +65,6 @@ func TestStaleSkillsIgnoresCurrentEditedAndMissingFiles(t *testing.T) {
 	}
 }
 
-func TestStaleSkillsReportsFormerDirectoriesAsAnAITool(t *testing.T) {
-	home := useSkillTestHome(t)
-	body := useReleasedSkillFixture(t)
-	writeReleasedSkill(t, filepath.Join(home, ".claude", "skills", "phase-cli-app-secrets", "SKILL.md"), true, body)
-	stale := staleForTest()
-	if len(stale) != 1 || stale[0].Harness != "" {
-		t.Fatalf("stale = %+v", stale)
-	}
-	if got := StaleSkillNotice(stale); !strings.Contains(got, "installed for an AI tool is from an older CLI") {
-		t.Fatalf("notice = %q", got)
-	}
-}
-
 func TestStaleSkillsReportsConfiguredCustomPaths(t *testing.T) {
 	home := useSkillTestHome(t)
 	body := useReleasedSkillFixture(t)
@@ -101,8 +88,9 @@ func TestStaleSkillsJoinsSeveralHarnesses(t *testing.T) {
 	if got != want {
 		t.Fatalf("notice = %q", got)
 	}
-	writeReleasedSkill(t, filepath.Join(home, ".cursor", "skills", "phase", "SKILL.md"), false, body)
-	if got := StaleSkillNotice(staleForTest()); !strings.Contains(got, "Claude Code, Cursor, Codex and an AI tool") {
+	custom := filepath.Join(home, "custom", "phase-cli", "SKILL.md")
+	writeReleasedSkill(t, custom, false, body)
+	if got := StaleSkillNotice(staleForTest(custom)); !strings.Contains(got, "Claude Code, Cursor, Codex and an AI tool") {
 		t.Fatalf("notice = %q", got)
 	}
 }

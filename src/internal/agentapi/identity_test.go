@@ -56,7 +56,7 @@ func TestConfigNamesItsOrganisationAndPrincipal(t *testing.T) {
 		}
 	}
 	// The kinds are a config's principal types, by the token's own kind.
-	for prefix, kind := range map[string]string{"pss_user:v1:": "user", "pss_agent:v1:": "agent", "pss_service:v2:": "service_account", "pss_service:v1:": ""} {
+	for prefix, kind := range map[string]string{"pss_user:v1:": "user", "pss_agent:v1:": "agent", "pss_service:v2:": "service_account"} {
 		client, err := NewClient(server.URL, identityToken(prefix), server.Client())
 		if err != nil || client.TokenType().IdentityKind() != kind {
 			t.Fatalf("a %s token is a %q: %v", prefix, client.TokenType().IdentityKind(), err)
