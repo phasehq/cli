@@ -416,11 +416,6 @@ rules:
     regex: '\b(?P<secret>sntrys_eyJ[A-Za-z0-9+/]{20,400}={0,2}_[A-Za-z0-9+/]{43})(?:[^A-Za-z0-9+/]|$)'
     min_entropy: 3.0
     label: sentry_token
-  - id: doppler-token
-    description: Doppler token (personal, service, CLI, service account, SCIM or audit)
-    regex: '\bdp\.(?:(?:ct|pt|sa|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}\b'
-    min_entropy: 3.0
-    label: doppler_token
 
   # RFC 8959: a URI scheme whose whole purpose is to mark what follows as a secret. The
   # same text is also how a container image named secret-token is tagged, so this only

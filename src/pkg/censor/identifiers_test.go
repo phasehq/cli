@@ -364,17 +364,6 @@ func formatCases(t testing.TB) []formatCase {
 			examples:   map[string]string{"placeholder": plain("sntrys" + "_eyJ" + x(60) + "_" + x(43))},
 		},
 		{
-			rule: "doppler-token", label: "doppler_token", score: 60,
-			positives: []formatSample{
-				inText(token(func() string { return "dp" + ".pt." + random(alnum, 43) })),
-				inText(token(func() string { return "dp" + ".st.prd." + random(alnum, 43) })),
-				inText(token(func() string { return "dp" + ".st." + random(alnum, 40) })),
-				inText(token(func() string { return "dp" + ".ct." + random(alnum, 43) })),
-			},
-			nearMisses: map[string]string{"39 characters": plain("dp" + ".pt." + random(alnum, 39)), "45 characters": plain("dp" + ".pt." + random(alnum, 45)), "another kind": plain("dp" + ".xx." + random(alnum, 43)), "CSS classes": ".dp.pt.selected{margin:0}.dp.st.active{color:red}"},
-			examples:   map[string]string{"placeholder": plain("dp" + ".pt." + x(43))},
-		},
-		{
 			rule: "azure-storage-key", label: "azure_storage_key", score: 60,
 			positives: []formatSample{
 				{text: "DefaultEndpointsProtocol=https;AccountName=ordersprod;AccountKey=" + azure + ";EndpointSuffix=core.windows.net", secret: azure},

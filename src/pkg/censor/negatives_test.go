@@ -149,7 +149,7 @@ func prefixLikeCSS() string {
 		"shpat_banner", "glpat-notice", "lin_api_docs", "sbp_card", "dapi-table", "whsec_help", "pypi-badge", "SG-icon", "PMAK-row", "AIza-map-container"} {
 		fmt.Fprintf(&b, ".%s{display:flex;animation:%s 1.2s infinite ease-in-out}\n.%s:before,.%s>.%s-inner{content:\"\";background-color:var(--%s-color,#333)}\n", class, class, class, class, class, class)
 	}
-	b.WriteString(".dp.pt.selected{margin:0}.dp.st.active{color:red}.hvs.is-open,.hvb.is-closed{opacity:.6}.SG.icon{width:1em}\n")
+	b.WriteString(".hvs.is-open,.hvb.is-closed{opacity:.6}.SG.icon{width:1em}\n")
 	b.WriteString(".css-1a2b3c4-MuiButtonBase-root-MuiButton-root.Mui-focusVisible{outline:0}\n@keyframes sk-chase{100%{transform:rotate(360deg)}}\n")
 	return b.String()
 }
