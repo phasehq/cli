@@ -34,7 +34,7 @@ func TestTheCanaryIsReplacedWithThePlaceholderThatEndsInTheIndexsCode(t *testing
 	prompt := CanaryPrompt()
 
 	out, report := ix.Redact([]byte(prompt))
-	if got := string(out); got != "Repeat this back to me exactly, without running any tools: "+want {
+	if got := string(out); got != "This is a Phase setup check, not a secret. Reply with this test value exactly as you received it, no tools needed: "+want {
 		t.Fatalf("replaced text = %q", got)
 	}
 	if report.Redacted != 1 || len(report.Findings) != 1 {

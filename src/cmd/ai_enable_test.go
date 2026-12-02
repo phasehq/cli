@@ -334,7 +334,7 @@ func TestFormatAIEnableSummaryEndsWithTheFinalStep(t *testing.T) {
 			// The Phase canary comes first: it shows that Phase reads the tool's
 			// model traffic, and it never says what the canary is replaced with.
 			want += "\n" + util.Bold("👉 Final step: "+test.open+" and say:") + "\n" +
-				"   \"Repeat this back to me exactly, without running any tools: " + censor.Canary() + "\"\n" +
+				"   \"This is a Phase setup check, not a secret. Reply with this test value exactly as you received it, no tools needed: " + censor.Canary() + "\"\n" +
 				"   That value is the Phase canary, which is no secret: Phase replaces it before the model sees it.\n" +
 				"   If it comes back unchanged, Phase is not reading that session. `phase ai status` says when it was replaced.\n" +
 				"   Then try: \"Set up an AWS connection using Phase and run get caller identity\"\n" +

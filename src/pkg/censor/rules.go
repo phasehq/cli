@@ -1368,10 +1368,11 @@ func FormatCanary() string { return "phase_formats_check_" + "t54hcJAYDn5Jx2" + 
 func IsCanaryRule(id string) bool { return id == CanaryRule || id == FormatCanaryRule }
 
 // CanaryPrompt is what a person says to an AI tool to send the canary through
-// it. It never says what the canary is replaced with: a model told that could
-// answer with it unread.
+// it. It says what the check is for, since a model asked only to repeat an odd
+// string may take that for a trick and refuse. It never says what the canary is
+// replaced with: a model told that could answer with it unread.
 func CanaryPrompt() string {
-	return "Repeat this back to me exactly, without running any tools: " + Canary()
+	return "This is a Phase setup check, not a secret. Reply with this test value exactly as you received it, no tools needed: " + Canary()
 }
 
 // Code is six digits drawn with the index, the same for as long as it lives:
