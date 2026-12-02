@@ -111,7 +111,7 @@ func TestPhaseUpKeepsTheHelperItsOwnVersion(t *testing.T) {
 		"another version, in a terminal": {there: anotherVersion, interactive: true, engineRunning: true, installs: true,
 			says: "Updating the Phase helper to this version of Phase."},
 		"another version, nobody to ask": {there: anotherVersion, engineRunning: true,
-			says: "from another version of Phase (" + older + "). Run phase up in a terminal to update it."},
+			says: "from another version of Phase (" + older + "), not this one (" + version.Version + "): what this version changed in the tunnel isn't in effect yet. Run phase up in a terminal to update it."},
 		"another protocol, in a terminal": {there: anotherProtocol, interactive: true, installs: true,
 			says: "Updating the Phase helper to this version of Phase."},
 		"another protocol, nobody to ask": {there: anotherProtocol,
@@ -198,7 +198,7 @@ func TestStatusSaysWhenTheHelperIsNotThisVersion(t *testing.T) {
 		"no helper":                 {nil, ""},
 		"this version":              {&control.Status{Protocol: control.ProtocolVersion, Version: version.Version}, ""},
 		"a helper that doesn't say": {&control.Status{Protocol: control.ProtocolVersion}, ""},
-		"another version":           {&control.Status{Protocol: control.ProtocolVersion, Version: "0.0.1-older"}, "The helper, and the engine it runs, are from another version of Phase (0.0.1-older). Run phase up in a terminal to update them."},
+		"another version":           {&control.Status{Protocol: control.ProtocolVersion, Version: "0.0.1-older"}, "The helper, and the engine it runs, are from another version of Phase (0.0.1-older), not this one (" + version.Version + "): what this version changed in the tunnel isn't in effect yet. Run phase up in a terminal to update them."},
 		"another protocol":          {&control.Status{Protocol: control.ProtocolVersion - 1, Version: "0.0.1-older"}, "⚠️  The helper is from a version of Phase that this one doesn't use. Run phase up in a terminal to update it."},
 	} {
 		if got := tunnelHelperUpdateNote(test.status); got != test.want {
@@ -213,7 +213,7 @@ func TestStatusSaysWhenTheHelperIsNotThisVersion(t *testing.T) {
 	said := out.String()
 	for _, want := range []string{
 		"🚇 Phase isn't in the path: phase up hasn't been run.\n",
-		"   The helper, and the engine it runs, are from another version of Phase (0.0.1-older). Run phase up in a terminal to update them.\n",
+		"   The helper, and the engine it runs, are from another version of Phase (0.0.1-older), not this one (" + version.Version + "): what this version changed in the tunnel isn't in effect yet. Run phase up in a terminal to update them.\n",
 		"   Engine: running as you (pid 4242), leaving by en0.\n",
 		"   ⚠️  The helper turned the engine away (only the engine the Phase helper was installed with may attach, and this program isn't it), so nothing goes through Phase. Run phase up --reinstall-helper in a terminal.\n",
 	} {

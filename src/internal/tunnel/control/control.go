@@ -86,10 +86,12 @@ type Status struct {
 	Attached bool   `json:"attached"`
 	// EnginePID is the process of the engine that is attached, when the helper's
 	// system can say. phase down stops it, so that it doesn't attach again.
-	EnginePID int       `json:"enginePid,omitempty"`
-	Capturing bool      `json:"capturing"`
-	Reason    string    `json:"reason,omitempty"`
-	Since     time.Time `json:"since"`
+	EnginePID int    `json:"enginePid,omitempty"`
+	Capturing bool   `json:"capturing"`
+	Reason    string `json:"reason,omitempty"`
+	// Since is when capturing began, or, while the helper isn't capturing, when it
+	// left the path. It is zero when it has done neither.
+	Since time.Time `json:"since"`
 	// Domains are the names whose DNS is sent to the tunnel: the ones an entry is
 	// in place for, which may be fewer than the engine asked for.
 	Domains []string  `json:"domains,omitempty"`

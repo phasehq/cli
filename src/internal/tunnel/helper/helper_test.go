@@ -491,8 +491,17 @@ func TestDownStepsAsideAndLetsGo(t *testing.T) {
 	if !h.clean() {
 		t.Fatal("down left something behind")
 	}
-	if status := h.status(); status.Attached || status.Device != "" {
-		t.Fatalf("status after down: %+v", status)
+	stopped := h.status()
+	if stopped.Attached || stopped.Device != "" || stopped.Reason != "stopped by phase down" || stopped.Since.IsZero() {
+		t.Fatalf("status after down: %+v", stopped)
+	}
+	// Asked again with nothing to stop, it still says when it left the path.
+	time.Sleep(20 * time.Millisecond)
+	if _, err := control.Ask(h.socket, control.Request{Op: control.OpDown}, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if again := h.status(); !again.Since.Equal(stopped.Since) || again.Reason != "stopped by phase down" {
+		t.Fatalf("a second down moved when it left the path from %s to %s (%s)", stopped.Since, again.Since, again.Reason)
 	}
 }
 

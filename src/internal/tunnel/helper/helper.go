@@ -465,7 +465,7 @@ func (h *Helper) handle(event any) {
 	case statusEvent:
 		e.result <- h.status()
 	case downEvent:
-		h.shutdown("asked to stop")
+		h.shutdown("stopped by phase down")
 		e.result <- nil
 	case pathEvent:
 		h.notePath(e.err)
@@ -640,7 +640,11 @@ func (h *Helper) stepAside(reason string) {
 	h.opts.System.FlushDNS()
 	wasCaptured := h.captured.Swap(false)
 	h.reason = reason
-	h.since = time.Now()
+	// While it isn't capturing, since is when it left the path. Stepping aside again
+	// for another reason doesn't move it.
+	if wasCaptured || h.since.IsZero() {
+		h.since = time.Now()
+	}
 	if wasCaptured {
 		h.opts.Logf("stepped aside: %s", reason)
 	}

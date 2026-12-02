@@ -409,7 +409,7 @@ func ensureTunnelHelper(out io.Writer, directory string, interactive, reinstall 
 	known := state.version != "" || tunnelHelperInstalled()
 	if !interactive {
 		if state.usable && !reinstall {
-			fmt.Fprintf(out, "   ✅ The Phase helper is installed and running, from another version of Phase (%s). Run phase up in a terminal to update it.\n", state.version)
+			fmt.Fprintf(out, "   ✅ The Phase helper is installed and running, from another version of Phase (%s), not this one (%s): what this version changed in the tunnel isn't in effect yet. Run phase up in a terminal to update it.\n", state.version, version.Version)
 			return nil
 		}
 		if known {
@@ -573,7 +573,13 @@ func runDown(cmd *cobra.Command, _ []string) error {
 	// First: a hook that runs meanwhile must not start the engine again.
 	rememberTunnelWanted(false)
 	stopped := stopTunnel(directory)
-	if stopped.steppedAside {
+	switch {
+	case !stopped.steppedAside:
+	case stopped.wasAside && !stopped.stoppedEngine && stopped.stoppedOther == 0:
+		fmt.Fprintln(out, "✅ Phase was already out of the path, and no engine was running: nothing changed.")
+	case stopped.wasAside:
+		fmt.Fprintln(out, "✅ Phase was already out of the path.")
+	default:
 		fmt.Fprintln(out, "✅ Phase has stepped aside: your network works as it did before phase up.")
 	}
 	if stopped.stoppedEngine {
@@ -609,6 +615,9 @@ func runDown(cmd *cobra.Command, _ []string) error {
 type tunnelStop struct {
 	// steppedAside is the helper's own word that it has stepped aside.
 	steppedAside bool
+	// wasAside is that the helper was out of the path before it was asked: it
+	// wasn't capturing, no engine was attached, and it had left no route behind.
+	wasAside bool
 	// stoppedEngine is the engine phase up started and kept the pid of.
 	stoppedEngine bool
 	// stoppedOther is another engine that was attached to the helper, and was
@@ -636,8 +645,11 @@ func stopTunnel(directory string) tunnelStop {
 	attached := 0
 	if tunnelHelperSocket != "" {
 		// Asked first: once it has let go of an engine, the helper no longer knows it.
-		if reply, err := control.Ask(tunnelHelperSocket, control.Request{Op: control.OpStatus}, 5*time.Second); err == nil && reply.Status != nil && reply.Status.Attached {
-			attached = reply.Status.EnginePID
+		if reply, err := control.Ask(tunnelHelperSocket, control.Request{Op: control.OpStatus}, 5*time.Second); err == nil && reply.Status != nil {
+			if reply.Status.Attached {
+				attached = reply.Status.EnginePID
+			}
+			stopped.wasAside = !reply.Status.Capturing && !reply.Status.Attached && len(reply.Status.RoutesLeft) == 0
 		}
 		_, err := control.Ask(tunnelHelperSocket, control.Request{Op: control.OpDown}, 15*time.Second)
 		stopped.steppedAside = err == nil
@@ -830,9 +842,19 @@ func tunnelHelperUpdateNote(status *control.Status) string {
 	case status.Protocol != control.ProtocolVersion:
 		return "⚠️  The helper is from a version of Phase that this one doesn't use. Run phase up in a terminal to update it."
 	case status.Version != version.Version:
-		return fmt.Sprintf("The helper, and the engine it runs, are from another version of Phase (%s). Run phase up in a terminal to update them.", status.Version)
+		return fmt.Sprintf("The helper, and the engine it runs, are from another version of Phase (%s), not this one (%s): what this version changed in the tunnel isn't in effect yet. Run phase up in a terminal to update them.", status.Version, version.Version)
 	}
 	return ""
+}
+
+// clockOrDay is a time as phase status says it: the time alone when it is the same
+// day as now, and the day with it otherwise.
+func clockOrDay(at, now time.Time) string {
+	at, now = at.Local(), now.Local()
+	if at.Year() == now.Year() && at.YearDay() == now.YearDay() {
+		return at.Format("15:04")
+	}
+	return at.Format("2 Jan, 15:04")
 }
 
 // printTunnelStatus writes what phase status shows. A helper or an engine that isn't
@@ -851,7 +873,11 @@ func printTunnelStatus(out io.Writer, helperStatus *control.Status, pid int, sta
 		if reason == "" {
 			reason = "phase up hasn't been run"
 		}
-		fmt.Fprintf(out, "🚇 Phase isn't in the path: %s.\n", reason)
+		if helperStatus.Since.IsZero() {
+			fmt.Fprintf(out, "🚇 Phase isn't in the path: %s.\n", reason)
+		} else {
+			fmt.Fprintf(out, "🚇 Phase isn't in the path since %s: %s.\n", clockOrDay(helperStatus.Since, now), reason)
+		}
 		if !helperStatus.Retry.IsZero() && helperStatus.Retry.After(now) {
 			fmt.Fprintf(out, "   It tries again at %s.\n", helperStatus.Retry.Local().Format("15:04:05"))
 		}

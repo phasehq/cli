@@ -301,6 +301,20 @@ func TestStatusSaysWhatGoesThroughPhaseAndWhatIsRead(t *testing.T) {
 		}
 	})
 
+	// A helper that says when it left the path has that said too: the time alone
+	// the same day, and the day with it after that.
+	t.Run("out of the path since", func(t *testing.T) {
+		for at, want := range map[time.Time]string{
+			since.Add(-2 * time.Minute): "🚇 Phase isn't in the path since 15:02: stopped by phase down.\n   Engine: not running.\n",
+			since.Add(-49 * time.Hour):  "🚇 Phase isn't in the path since 17 Nov, 14:04: stopped by phase down.\n   Engine: not running.\n",
+			since.AddDate(-1, 0, 0):     "🚇 Phase isn't in the path since 19 Nov, 15:04: stopped by phase down.\n   Engine: not running.\n",
+		} {
+			if got := print(&control.Status{Reason: "stopped by phase down", Since: at}, nil); got != want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, want)
+			}
+		}
+	})
+
 	// A route the helper couldn't remove still leads into the tunnel, and status
 	// says so, with what removes it.
 	t.Run("routes that couldn't be removed", func(t *testing.T) {

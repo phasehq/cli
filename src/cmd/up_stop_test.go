@@ -127,7 +127,7 @@ func startFakeTunnelHelper(t *testing.T, status control.Status) *fakeTunnelHelpe
 					reply.Status = &current
 				case control.OpDown:
 					fake.status.Attached, fake.status.Capturing, fake.status.EnginePID, fake.status.Device = false, false, 0, ""
-					fake.status.Reason = "asked to stop"
+					fake.status.Reason = "stopped by phase down"
 				}
 				fake.mu.Unlock()
 				_ = conn.Send(reply)
@@ -461,6 +461,31 @@ func TestDownSaysWhatItStoppedAndWhatIsStillAttached(t *testing.T) {
 		"✅ Stopped another engine that was attached to the helper (pid " + strconv.Itoa(other) + ").\n"
 	if out != want || !gone(exited, 5*time.Second) || !gone(otherExited, 5*time.Second) {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+
+	// Run again, there is nothing left to stop, and it says so in place of saying
+	// that Phase has stepped aside.
+	for name, test := range map[string]struct {
+		status control.Status
+		engine bool
+		want   string
+	}{
+		"nothing running": {control.Status{Reason: "stopped by phase down"}, false,
+			"✅ Phase was already out of the path, and no engine was running: nothing changed.\n"},
+		"only an engine": {control.Status{Reason: "the engine isn't answering through the tunnel yet"}, true,
+			"✅ Phase was already out of the path.\n✅ Stopped the engine.\n"},
+		"routes it couldn't remove": {control.Status{Reason: "the engine stopped", RoutesLeft: []string{"128.0.0.0/1"}}, false,
+			"✅ Phase has stepped aside: your network works as it did before phase up.\n"},
+	} {
+		if test.engine {
+			pid, _ := standInEngine(t, "phase")
+			recordEngine(t, directory, pid)
+		}
+		startFakeTunnelHelper(t, test.status)
+		out, stderr, err := runPhaseCommand(t, "", "down")
+		if err != nil || stderr != "" || out != test.want {
+			t.Errorf("%s: phase down said %q (%v %s)", name, out, err, stderr)
+		}
 	}
 
 	foreign, foreignExited := standInProcess(t, "engine.test", "-test.run=OnThisMac")
