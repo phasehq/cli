@@ -166,6 +166,13 @@ type RuntimePrincipal struct {
 	ID   string `json:"id"`
 }
 
+// RuntimeLeakProtection is what an Agent's settings in the Console say the
+// proxy looks for in model traffic. Values stored in Phase are looked for
+// whatever it says; CredentialFormats adds the known credential formats.
+type RuntimeLeakProtection struct {
+	CredentialFormats bool `json:"credentialFormats"`
+}
+
 // PolicyEffect is what an access policy decides for a call.
 type PolicyEffect string
 

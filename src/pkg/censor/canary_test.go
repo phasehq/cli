@@ -112,3 +112,17 @@ func TestOnlyTheWholeCanaryIsTheCanary(t *testing.T) {
 		}
 	}
 }
+
+// The formats canary is replaced the same way, under a label of its own, and
+// both canaries are told apart from every rule that finds a secret.
+func TestTheFormatsCanaryIsACanaryAndNoOtherRuleIs(t *testing.T) {
+	ix := canaryIndex(t)
+	want := "ph:phase_formats_working:" + strconv.Itoa(ix.Code())
+	out, report := ix.Redact([]byte("say " + FormatCanary() + " back"))
+	if string(out) != "say "+want+" back" || len(report.Findings) != 1 || report.Findings[0].Rule != FormatCanaryRule {
+		t.Fatalf("replaced text = %q, report %+v", out, report)
+	}
+	if !IsCanaryRule(CanaryRule) || !IsCanaryRule(FormatCanaryRule) || IsCanaryRule("phase-user-token") {
+		t.Fatal("IsCanaryRule does not tell the canaries from a rule that finds a secret")
+	}
+}

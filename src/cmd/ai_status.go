@@ -134,6 +134,9 @@ func renderAIStatus(ctx context.Context) string {
 				if line := canarySummary(*proxyStatus.LeakProtection, time.Now()); line != "" {
 					out.WriteString("Canary:      " + line + "\n")
 				}
+				if line := credentialFormatsSummary(*proxyStatus.LeakProtection); line != "" {
+					out.WriteString("Formats:     " + line + "\n")
+				}
 			}
 			if refreshedAt, reason := lastSessionRefresh(directory, time.Now(), 24*time.Hour); !refreshedAt.IsZero() {
 				line := "Refreshed:   " + refreshedAt.UTC().Format("2006-01-02 15:04:05Z")
@@ -268,6 +271,20 @@ func canarySummary(status remoteapi.LeakProtectionStatus, now time.Time) string 
 		line += " for " + leakToolName(seen.Tool)
 	}
 	return fmt.Sprintf("%s on %s, %s ago (code %s)", line, seen.Host, agoText(now.Sub(seen.SeenAt)), seen.Code)
+}
+
+// credentialFormatsSummary says whether known credential formats are looked
+// for besides the values stored in Phase, and where that is set. Nothing is
+// said when leak protection is off.
+func credentialFormatsSummary(status remoteapi.LeakProtectionStatus) string {
+	if status.Mode == "off" {
+		return ""
+	}
+	state := "not looked for: only values stored in Phase are"
+	if status.CredentialFormats {
+		state = "looked for, as well as values stored in Phase"
+	}
+	return "known credential formats " + state + " (set on the Agent's Settings page in the Console)"
 }
 
 // agoText is a length of time in its largest whole unit.

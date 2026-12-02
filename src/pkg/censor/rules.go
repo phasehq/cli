@@ -1355,6 +1355,18 @@ const CanaryRule = "phase-canary"
 // whole: a tool that reads one through Phase would be shown a placeholder there.
 func Canary() string { return "phase_canary_check_" + "9btl5AC70q4j" + "0qxpkChjRi8f" }
 
+// FormatCanaryRule is the id of the rule that replaces the formats canary:
+// another fixed value that is no secret, which a person sends to see that
+// known credential formats are looked for. The proxy applies the rule only
+// when they are.
+const FormatCanaryRule = "phase-format-canary"
+
+// FormatCanary is the formats canary, put together as Canary is.
+func FormatCanary() string { return "phase_formats_check_" + "t54hcJAYDn5Jx2" + "juIqpraVxO" }
+
+// IsCanaryRule says a rule replaces one of the canaries: a check, never a leak.
+func IsCanaryRule(id string) bool { return id == CanaryRule || id == FormatCanaryRule }
+
 // CanaryPrompt is what a person says to an AI tool to send the canary through
 // it. It never says what the canary is replaced with: a model told that could
 // answer with it unread.

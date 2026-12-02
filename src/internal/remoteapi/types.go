@@ -199,6 +199,9 @@ type LeakProtectionStatus struct {
 	// Canary says when the Phase canary was last replaced in a request, since
 	// this proxy started. It is absent until that has happened.
 	Canary *CanaryStatus `json:"canary,omitempty"`
+	// CredentialFormats says the known credential formats are looked for as
+	// well as the values stored in Phase: the Agent's setting in the Console.
+	CredentialFormats bool `json:"credentialFormats"`
 }
 
 // CanaryStatus is the last time the proxy replaced the Phase canary: a fixed

@@ -800,6 +800,16 @@ Content-Type: application/json
   from a request the proxy rewrote. The canary is never counted or reported as
   a leak, and in `observe` and `off` mode it goes on as it came and `canary`
   stays absent. `phase ai status` prints it on a `Canary:` line.
+- `credentialFormats` is `true` while known credential formats are looked
+  for as well as the values stored in Phase: the Agent's setting on its
+  Settings page in the Console, as the last config the proxy took in said
+  (`leakProtection.credentialFormats` in the runtime config; absent means
+  `false`). It follows each refreshed config, so a change in the Console takes
+  effect without the tool starting again. The formats canary,
+  `phase_formats_check_` followed by a fixed suffix, is replaced with
+  `ph:phase_formats_working:<code>` (the same code as the Phase canary) only
+  while it is `true`, so an answer that holds that placeholder shows the
+  formats are looked for. `phase ai status` prints it on a `Formats:` line.
 - The mode comes from `PHASE_AI_LEAK_PROTECTION` in the proxy's environment:
   `censor` (default; anything unknown counts as censor), `observe`, `off`.
 
@@ -923,9 +933,14 @@ Each request to a read host is inspected before the secret guard, the access
 policy and credential injection. The URL of every request is read; headers
 (all but `Authorization`, `Proxy-Authorization`, `X-Api-Key` and `Cookie`) and
 the body only when there is a body. On the paths that carry conversation
-content (`conversationPaths` in the table) every pattern rule applies;
-elsewhere on the host only registered values and Phase's own token formats are
-looked for.
+content (`conversationPaths` in the table) registered values, Phase's own
+token formats and the Phase canary are always looked for. The other pattern
+rules, the known credential formats (vendor keys such as AWS key ids and
+GitHub tokens, the guessing rules and the formats canary), apply there only
+while the Agent's setting in the Console turns them on (`credentialFormats`
+above), which is off unless turned on. Elsewhere on the host only registered
+values and Phase's own token formats are looked for. A WebSocket or a Connect
+stream follows the setting message by message.
 
 One table (`internal/aiproxy/leak_policy.go`) says what happens in each kind of
 bytes, and a request body, a WebSocket message and a message of a Connect
@@ -1002,11 +1017,13 @@ A request or message is reported when:
   unread is reported again at that pace for as long as it stays open;
 - its only finding sits in text the provider signed (a thinking block,
   `encrypted_content`), which is never changed: one `reported` event, then at
-  most one a minute for its tool and host.
+  most one a minute for its tool and host;
+- a canary was replaced in it: one `canary` event, apart from the request's
+  own, once per tool and host for each canary, then at most once a minute.
 
 Alerts alone are not reported. `outcome` is `denied` (blocked), `censored`
 (something was replaced), `reported` (found, nothing changed), `observed`
-(`observe` mode), `unread` or `bypass`. Only blocks are spooled durably; the
+(`observe` mode), `unread`, `bypass` or `canary`. Only blocks are spooled durably; the
 others may be dropped while the Console is unreachable and never make the
 session unavailable. `detail` holds:
 
@@ -1030,6 +1047,17 @@ session unavailable. `detail` holds:
 An event's `protocol` is `http`, `http2` when the request reached the proxy
 over HTTP/2, or `websocket` for a message of one.
 
+A canary is a check a person sends, never a leak: no other event names one,
+counts it or lists its placeholder. When one was replaced in a request or
+message that went on (in `censor` mode; in `observe` mode nothing is
+replaced and nothing is reported), the proxy sends a `leak_protection` event
+with `proxyDecision` `allow`, `outcome` `canary` and `reason`
+`canary_replaced`, whose `detail` holds `mode`, `harness`, `capture` (and
+`peer`, as above) and `labels`: `phase_interceptor_working` for the Phase
+canary, `phase_formats_working` for the formats canary, comma-separated when a
+request holds both. It has no placeholders, counts, `severity` or `where`. A
+request that also holds a leak gets its own event as well, without the canary.
+
 A pass-through window opens only when a client answers the proxy's
 certificate with a TLS certificate alert twice in a row for a tool and host,
 and it is for that client alone (see above). A client that drops the
@@ -1044,8 +1072,9 @@ domain read.
 Two flags of a table entry, both set for Cursor (`cursor.sh` and every name
 under it): `http2`, the host's clients may speak HTTP/2, and `connect`, the
 host's API is Connect (connectrpc.com) over protobuf. On such a host a path
-shaped like a call (`/<dotted.package.Service>/<Method>`) is read with every
-pattern rule whatever its body's type; any other path keeps its own rules.
+shaped like a call (`/<dotted.package.Service>/<Method>`) is read with the
+conversation's rules whatever its body's type; any other path keeps its own
+rules.
 
 Cursor's command-line agent takes the proxy and its certificate from its
 environment (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`). Its unary calls go to
@@ -1111,7 +1140,7 @@ a body is (the type alone: `application/connect+proto; charset=utf-8` is
 
 Connect and gRPC calls, in protobuf or JSON, carry conversation content
 whatever their path, and so does any body on a path shaped like a call, so
-every pattern rule applies to them. Everything else on such a host, traces
+the conversation's rules apply to them. Everything else on such a host, traces
 for one, is read for registered values and Phase's own tokens only, with the
 rules of its path.
 

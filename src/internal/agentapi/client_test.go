@@ -525,6 +525,9 @@ func TestFetchConfigParsesConsoleGoldenContractAndRedacts(t *testing.T) {
 	if response.Run != testRun || response.ConfigGeneration != 1 {
 		t.Fatalf("unexpected response: %s", response)
 	}
+	if response.LeakProtection == nil || !response.LeakProtection.CredentialFormats {
+		t.Fatalf("the Agent's leak protection settings were dropped: %+v", response.LeakProtection)
+	}
 	if response.ConfigEnv["AWS_DEFAULT_REGION"] != "us-east-1" || response.Connections[0].ConfigEnv["AWS_DEFAULT_REGION"] != "us-east-1" ||
 		response.Connections[0].ConnectionName != "Production AWS" ||
 		len(response.Connections[0].EnvironmentBindings) != 15 {

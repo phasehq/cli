@@ -458,11 +458,11 @@ func randomUUIDText(t testing.TB) string {
 }
 
 // rulesBeforeIdentifiers are the rules the first version shipped, which have
-// their own tests. Every rule added since needs a formatCase, but the Phase
-// canary: it is one fixed value, and its placeholder ends in the index's code
-// (canary_test.go).
+// their own tests. Every rule added since needs a formatCase, but the two
+// canaries: each is one fixed value, and its placeholder ends in the index's
+// code (canary_test.go).
 var rulesBeforeIdentifiers = map[string]bool{
-	CanaryRule:         true,
+	CanaryRule: true, FormatCanaryRule: true,
 	"phase-user-token": true, "phase-service-token": true, "phase-agent-token": true, "aws-secret-access-key": true,
 	"github-fine-grained-token": true, "private-key-block": true, "private-key-header": true, "slack-token": true,
 	"jwt": true, "keyword-high-entropy": true,

@@ -35,12 +35,16 @@ const (
 	outcomeObserved = "observed"
 	outcomeUnread   = "unread"
 	outcomeBypass   = "bypass"
+	// outcomeCanary means a canary was replaced in a request that went on: a
+	// check a person sent, reported so the Agent's logs show it, never a leak.
+	outcomeCanary = "canary"
 
 	leakReasonFound       = "secret_in_request"
 	leakReasonOverLimit   = "body_over_limit"
 	leakReasonUndecodable = "body_undecodable"
 	leakReasonCompressed  = "message_compressed"
 	leakReasonTLSRefused  = "tls_refused"
+	leakReasonCanary      = "canary_replaced"
 	// Why a message of a Connect stream went on unread: it is compressed with
 	// an encoding the proxy does not undo (any but gzip, or none named), or
 	// it is marked as gzip and does not inflate.
@@ -144,6 +148,9 @@ type leakScan struct {
 	// canary says the Phase canary was found where the request can be
 	// rewritten. It is no leak: it is in no count, label or placeholder here.
 	canary bool
+	// canaries are the canaries found there, each once, by rule and label:
+	// what the canary event names. Their placeholders are kept nowhere.
+	canaries []leakCanary
 	// listed are the placeholders an event names.
 	listed  []string
 	labels  []string
@@ -153,6 +160,9 @@ type leakScan struct {
 	// scope says how much the unread reason covers.
 	scope string
 }
+
+// leakCanary is a canary a scan found.
+type leakCanary struct{ rule, label string }
 
 func (s *leakScan) found() bool {
 	return s.inventory > 0 || s.redacted > 0 || s.alerts > 0 || s.left > 0
@@ -165,9 +175,9 @@ func (s *leakScan) noteWhere(where string) {
 }
 
 func (s *leakScan) addFinding(f censor.Finding, where string) {
-	// The Phase canary is a check a person sends, not a secret: nothing of it
-	// is counted, named in an event or blocked.
-	if f.Rule == censor.CanaryRule {
+	// A canary is a check a person sends, not a secret: nothing of it is
+	// counted, named in an event or blocked.
+	if censor.IsCanaryRule(f.Rule) {
 		return
 	}
 	s.noteWhere(where)
@@ -229,8 +239,15 @@ func (s *leakScan) addReport(report *censor.Report, where string) {
 		s.capped = true
 	}
 	for _, finding := range report.Findings {
-		if finding.Rule == censor.CanaryRule && finding.Action == "redact" {
-			s.canary = true
+		if censor.IsCanaryRule(finding.Rule) {
+			// Not counted among what was replaced either.
+			if finding.Action == "redact" {
+				s.canary = s.canary || finding.Rule == censor.CanaryRule
+				if canary := (leakCanary{rule: finding.Rule, label: finding.Label}); !slices.Contains(s.canaries, canary) {
+					s.canaries = append(s.canaries, canary)
+				}
+			}
+			continue
 		}
 		s.addFinding(finding, where)
 		if finding.Action != "left" && finding.Placeholder != "" {
@@ -466,7 +483,7 @@ func (p *httpProxy) inspectForLeaks(req, upstream *http.Request, binding *bindin
 	// or, on a path shaped like a call, whatever its type.
 	kind := match.body(req.Header)
 	if kind.conversation() || (match.inPlace() && connectCallPath(req.URL.Path)) {
-		opts = censor.ScanOptions{}
+		opts = guard.conversationOptions()
 	}
 	protocol := leakProtocolHTTP
 	if req.ProtoMajor == 2 {
@@ -729,6 +746,8 @@ func (p *httpProxy) emitLeakEvent(binding *binding, req *http.Request, host stri
 	if p.events == nil {
 		return
 	}
+	// After the request's own event, when it has one, which never names a canary.
+	defer p.emitCanaryEvent(binding, req, host, port, scan, status, started)
 	key, kept := scan.stateKey(host), p.leak.memoryOf(scan.match)
 	fresh := kept.reported.fresh(key, scan.placeholders)
 	report := len(fresh) > 0
@@ -765,11 +784,7 @@ func (p *httpProxy) leakEvent(binding *binding, req *http.Request, host string, 
 		p.leak.memoryOf(scan.match).reported.fresh(scan.stateKey(host), scan.placeholders)
 		scan.listed = p.leak.eventPlaceholders(scan.placeholders)
 	}
-	method, path := req.Method, req.URL.EscapedPath()
-	if p.leak != nil && len(p.leak.index.Find([]byte(path))) > 0 {
-		path = "/redacted"
-	}
-	event := newRequestEvent(binding, method, host, port, path, decision, outcome, reason, status, time.Since(started), "")
+	event := newRequestEvent(binding, req.Method, host, port, p.leakEventPath(req), decision, outcome, reason, status, time.Since(started), "")
 	event.EventType = leakEventType
 	event.Protocol = scan.protocol
 	event.Detail = scan.detail()
@@ -780,6 +795,45 @@ func (p *httpProxy) leakEvent(binding *binding, req *http.Request, host string, 
 		}
 	}
 	return event
+}
+
+// leakEventPath is a request's path as an event says it: one that holds a
+// finding is not repeated.
+func (p *httpProxy) leakEventPath(req *http.Request) string {
+	path := req.URL.EscapedPath()
+	if p.leak != nil && len(p.leak.index.Find([]byte(path))) > 0 {
+		return "/redacted"
+	}
+	return path
+}
+
+// emitCanaryEvent reports that a canary was replaced in a request that went
+// on, so the Agent's logs show the check worked: in observe mode nothing is
+// replaced, and nothing is reported. It names the canaries' labels and
+// nothing else of the request's findings, and each canary is reported once
+// for its tool and host, then at most once a minute, as a person may send it
+// in every request of a session.
+func (p *httpProxy) emitCanaryEvent(binding *binding, req *http.Request, host string, port int, scan *leakScan, status int, started time.Time) {
+	if !scan.changed || len(scan.canaries) == 0 {
+		return
+	}
+	key, kept := scan.stateKey(host), p.leak.memoryOf(scan.match)
+	var labels []string
+	for _, canary := range scan.canaries {
+		if kept.unread.fresh(key, leakQuietCanary+canary.rule) {
+			labels = append(labels, canary.label)
+		}
+	}
+	if len(labels) == 0 {
+		return
+	}
+	sort.Strings(labels)
+	event := newRequestEvent(binding, req.Method, host, port, p.leakEventPath(req), "allow", outcomeCanary, leakReasonCanary, status, time.Since(started), "")
+	event.EventType = leakEventType
+	event.Protocol = scan.protocol
+	event.Detail = leakFlowDetail(scan.mode, scan.match)
+	event.Detail["labels"] = joinWithin(labels, maxLeakDetailText)
+	p.events.Emit(event)
 }
 
 // leakFlowDetail is what every leak protection event says of the connection

@@ -107,6 +107,7 @@ func newStoredLeakRigAs(t *testing.T, store *phaseproxy.InventoryStore, identity
 	if err != nil {
 		t.Fatal(err)
 	}
+	lookForFormats(guard)
 	rig.guard, rig.proxy.leak, rig.proxy.control.leak = guard, guard, guard
 	return rig
 }

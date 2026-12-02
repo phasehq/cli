@@ -257,7 +257,7 @@ func (p *httpProxy) pumpLeakFrames(reader *bufio.Reader, upstream io.Writer, dow
 			if _, err := io.CopyN(upstream, reader, int64(frame.length)); err != nil {
 				return
 			}
-			scan := guard.newScan(match, "websocket", opts)
+			scan := guard.newScan(match, "websocket", guard.currentOptions(opts))
 			scan.leaveUnread(leakReasonOverLimit, leakScopeMessage)
 			p.emitLeakMessageEvent(request, host, port, scan)
 			if messageOpcode == wsOpText {
@@ -283,7 +283,7 @@ func (p *httpProxy) pumpLeakFrames(reader *bufio.Reader, upstream io.Writer, dow
 		}
 		// The message is in hand: what follows is the inspection itself.
 		began := time.Now()
-		scan := guard.newScan(match, "websocket", opts)
+		scan := guard.newScan(match, "websocket", guard.currentOptions(opts))
 		var rewritten []byte
 		if compressed {
 			// The compression offer is removed from the handshake, so this is a

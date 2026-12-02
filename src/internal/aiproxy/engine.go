@@ -196,6 +196,14 @@ func validateExplicitListenPort(address, label string) error {
 	return nil
 }
 
+// followLeakSettings has the guard look for what this start's config says,
+// and then what each refreshed config says. The guard outlives a start of the
+// proxy, so a later start's config replaces what an earlier one said.
+func followLeakSettings(leak *leakGuard, state *runtimeState, config *agentapi.RuntimeConfig) {
+	leak.setLeakProtection(config.LeakProtection)
+	state.setLeakSettings(leak.setLeakProtection)
+}
+
 // errLeakIdentityChanged refuses a start for a login that is not the one the
 // process's leak protection was opened for: its inventory is another tenant's
 // or login's.
@@ -592,6 +600,7 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	if err != nil {
 		return err
 	}
+	followLeakSettings(leak, state, session.Config)
 	events, err := newEventBuffer(state, e.EventFlushInterval, e.EventSpoolDirectory, 0)
 	if err != nil {
 		return err

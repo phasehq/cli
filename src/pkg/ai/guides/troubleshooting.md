@@ -14,7 +14,7 @@ Every proxied request and every proxy refusal carries an `X-Phase-Event-Id` resp
 
 ## Leak protection
 
-The proxy reads what AI tools send to their model providers and replaces secret values Phase handed out with `ph:<type>:<id>` placeholders. `phase ai status` shows the mode on its `Leaks:` line. The human sets it with `PHASE_AI_LEAK_PROTECTION` where the proxy starts:
+The proxy reads what AI tools send to their model providers and replaces secret values Phase handed out with `ph:<type>:<id>` placeholders. Phase's own tokens are replaced too. Other known credential formats are replaced only when the human turns that setting on, on the Agent's Settings page in the Console; `phase ai status` says which on its `Formats:` line. `phase ai status` shows the mode on its `Leaks:` line. The human sets it with `PHASE_AI_LEAK_PROTECTION` where the proxy starts:
 
 - `censor` (the default): values are replaced, in JSON and in any other text. A value in a URL, or in bytes that are not text (a binary body), cannot be replaced, so that request is refused with `secret_in_request`. On Cursor's hosts nothing in a body is refused: there a value in protobuf, or in any other bytes that are not text, is overwritten where it sits (below). A WebSocket message is treated like a body of the same bytes, whichever way the client framed it: text is replaced, and bytes that are not text and hold a value close the WebSocket with close code 1008. A value in a header is reported and the request goes out, and text the provider signed (thinking blocks) is never changed.
 - `observe`: values are found and reported to the Console, nothing is changed.

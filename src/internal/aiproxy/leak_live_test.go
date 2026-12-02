@@ -410,8 +410,9 @@ func (m *liveMeter) measure(observation leakObservation) {
 	}
 	allSeen := append(append([]string(nil), seen...), seenExpected...)
 	sort.Strings(allSeen)
-	// Every pattern rule applies on a conversation path and only there.
-	conversation := scan.opts.Rules == nil
+	// Off the conversation paths only Phase's token rules apply; on them
+	// whatever the Agent's setting for known credential formats says.
+	conversation := scan.opts.Rules != m.guard.limitedRules
 	// A stream sends a message for every step of a session. Those with
 	// nothing in them are counted; one gets a line when a value was sent in
 	// it, the proxy found something in it, or it was not read.

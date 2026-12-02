@@ -787,10 +787,13 @@ type RuntimeConfig struct {
 	// Organisation and Principal say whose config this is: ids only.
 	Organisation *RuntimeOrganisation `json:"organisation,omitempty"`
 	Principal    *RuntimePrincipal    `json:"principal,omitempty"`
+	// LeakProtection is what the Agent's settings in the Console say the proxy looks for. Absent means the defaults.
+	LeakProtection *RuntimeLeakProtection `json:"leakProtection,omitempty"`
 }
 
 type RuntimeOrganisation = sdkagents.RuntimeOrganisation
 type RuntimePrincipal = sdkagents.RuntimePrincipal
+type RuntimeLeakProtection = sdkagents.RuntimeLeakProtection
 
 // String never prints what the config holds: its Connections carry live
 // values and decoys.

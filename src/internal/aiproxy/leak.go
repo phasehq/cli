@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/remoteapi"
 	"github.com/phasehq/cli/pkg/censor"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
@@ -81,6 +82,13 @@ type leakGuard struct {
 	// Phase's own token formats. Elsewhere a pattern rule could fire on the
 	// harness's own login or telemetry token and break it.
 	limitedRules *censor.Rules
+	// storedOnlyRules are the rules applied on the conversation paths while
+	// the Agent's setting leaves known credential formats off: Phase's token
+	// rules and the Phase canary. Values stored in Phase are found either way.
+	storedOnlyRules *censor.Rules
+	// credentialFormats is that setting, as the Console last said. It changes
+	// while the proxy runs; its zero value is off.
+	credentialFormats atomic.Bool
 
 	// matches remembers what the table says about the hosts seen, per flow, so
 	// the check every request makes allocates nothing.
@@ -229,8 +237,13 @@ func newLeakGuardWithInventory(mode string, rules *censor.Rules, inventory *phas
 	if err != nil {
 		return nil, fmt.Errorf("the rule file lacks one of Phase's token rules: %w", err)
 	}
+	storedOnly, err := rules.Only(append(slices.Clone(phaseTokenRules), censor.CanaryRule)...)
+	if err != nil {
+		return nil, fmt.Errorf("the rule file lacks one of Phase's token rules or the canary: %w", err)
+	}
 	guard := &leakGuard{
-		mode: leakModeFrom(mode), hosts: defaultLeakHosts, identity: identity, principal: principal, key: key, index: index, inventory: inventory, limitedRules: limited,
+		mode: leakModeFrom(mode), hosts: defaultLeakHosts, identity: identity, principal: principal, key: key, index: index, inventory: inventory,
+		limitedRules: limited, storedOnlyRules: storedOnly,
 		unprotected: map[string]struct{}{}, partial: map[string]struct{}{}, keyNamed: map[string]struct{}{}, peerMemory: newPeerMemory(),
 		passing: newUnreadTools(),
 	}
@@ -333,14 +346,43 @@ func (g *leakGuard) place(stated phaseproxy.InventoryIdentity) (leakPlace, error
 	return leakPlace{key: key}, err
 }
 
-// scanOptionsFor applies every rule where conversation content travels and
-// only Phase's token rules elsewhere on the host. Indexed values are found on
-// every path.
+// scanOptionsFor applies the conversation's rules where conversation content
+// travels and only Phase's token rules elsewhere on the host. Indexed values
+// are found on every path.
 func (g *leakGuard) scanOptionsFor(match *leakHostMatch, path string) censor.ScanOptions {
 	if match.conversation(path) {
-		return censor.ScanOptions{}
+		return g.conversationOptions()
 	}
 	return censor.ScanOptions{Rules: g.limitedRules}
+}
+
+// conversationOptions are what conversation content is scanned with: every
+// rule when the Agent's setting turns known credential formats on, and
+// otherwise only Phase's own token rules and the Phase canary.
+func (g *leakGuard) conversationOptions() censor.ScanOptions {
+	if g.credentialFormats.Load() {
+		return censor.ScanOptions{}
+	}
+	return censor.ScanOptions{Rules: g.storedOnlyRules}
+}
+
+// currentOptions are opts as the setting stands now. A WebSocket or a stream
+// is read message by message for as long as it stays open, and the setting
+// can change meanwhile; off the conversation paths nothing depends on it.
+func (g *leakGuard) currentOptions(opts censor.ScanOptions) censor.ScanOptions {
+	if opts.Rules == g.limitedRules {
+		return opts
+	}
+	return g.conversationOptions()
+}
+
+// setLeakProtection takes in what the Agent's settings in the Console say;
+// nil is the defaults.
+func (g *leakGuard) setLeakProtection(settings *agentapi.RuntimeLeakProtection) {
+	if g == nil {
+		return
+	}
+	g.credentialFormats.Store(settings != nil && settings.CredentialFormats)
 }
 
 func (g *leakGuard) newScan(match *leakHostMatch, protocol string, opts censor.ScanOptions) *leakScan {
@@ -417,12 +459,15 @@ func (l *placeholderLog) fresh(key leakStateKey, placeholders []string) []string
 // at most once a minute: a client whose connections, bodies or messages cannot
 // be read sends one after another, and each would say the same thing. A
 // finding that sits only in text the provider signed is limited the same way,
-// under a reason of its own.
+// under a reason of its own, and so is each canary.
 const (
 	unreadPeriod = time.Minute
 	// leakQuietSignedText is the key a signed-text finding is limited under.
 	// It is never an event's reason.
 	leakQuietSignedText = "signed_text"
+	// leakQuietCanary, with a canary's rule id after it, is the key a canary
+	// event is limited under.
+	leakQuietCanary = "canary:"
 )
 
 type unreadKey struct {
@@ -683,7 +728,7 @@ func (g *leakGuard) status() *remoteapi.LeakProtectionStatus {
 	status := &remoteapi.LeakProtectionStatus{
 		Mode: g.mode, SecretsKnown: g.index.Stats().Secrets, Unprotected: unprotected, Partial: partial,
 		Inventory: g.inventoryStatus(), UnreadTools: g.passing.list(),
-		Canary: g.canarySeen(),
+		Canary: g.canarySeen(), CredentialFormats: g.credentialFormats.Load(),
 	}
 	if g.mode == leakModeOff {
 		unread = append(inspected, unread...)

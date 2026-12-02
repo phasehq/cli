@@ -2,6 +2,9 @@
   "schemaVersion": 1,
   "run": "run-01J00000000000000000000000",
   "configGeneration": 1,
+  "leakProtection": {
+    "credentialFormats": true
+  },
   "configEnv": {
     "AWS_REGION": "us-east-1",
     "AWS_DEFAULT_REGION": "us-east-1"

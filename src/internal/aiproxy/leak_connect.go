@@ -336,7 +336,7 @@ func (s *connectStream) envelope(prefix, payload []byte) {
 		}
 		message = decoded
 	}
-	scan := guard.newScan(s.match, s.protocol, s.opts)
+	scan := guard.newScan(s.match, s.protocol, guard.currentOptions(s.opts))
 	var rewritten []byte
 	if s.json {
 		rewritten = guard.readPayload(scan, message, "message")
@@ -377,7 +377,7 @@ func (s *connectStream) envelope(prefix, payload []byte) {
 // unread reports what goes on as it came without being read: one message, or
 // the rest of the request. found is looked at for the report alone.
 func (s *connectStream) unread(reason, scope string, found []byte) {
-	scan := s.proxy.leak.newScan(s.match, s.protocol, s.opts)
+	scan := s.proxy.leak.newScan(s.match, s.protocol, s.proxy.leak.currentOptions(s.opts))
 	if len(found) > 0 {
 		scan.addFixed(s.proxy.leak.index.FindWith(found, scan.opts), "message", false)
 	}

@@ -484,6 +484,17 @@ rules:
     label: phase_interceptor_working
     code: true
 
+  # The formats canary: the same, for the Agent's setting that turns the known
+  # credential formats on. The proxy applies this rule only with them, so an answer
+  # that holds its placeholder shows that the formats are looked for. Its value is
+  # written with a class for the same reason.
+  - id: phase-format-canary
+    description: the Phase formats canary, a fixed value that is no secret, replaced to show that known credential formats are being looked for
+    regex: 'phase_formats_check_t54hcJAYDn5Jx2[j]uIqpraVxO'
+    score: 100
+    label: phase_formats_working
+    code: true
+
   # Fires only through scoring: a high-entropy value with a letter and a digit,
   # assigned right after a keyword. With no keyword nearby there is no candidate at
   # all, so git hashes, UUIDs and base64 images elsewhere never reach it. Nor is there

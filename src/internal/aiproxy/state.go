@@ -57,6 +57,9 @@ type runtimeState struct {
 	// process environment compiled for a refreshed configuration is already
 	// satisfied by the one this proxy started with; see replaceConfig.
 	environmentHolds func(*agentapi.RuntimeConfig) bool
+	// leakSettings is supplied by the engine: it takes in what each config
+	// taken in says the proxy looks for in model traffic.
+	leakSettings func(*agentapi.RuntimeLeakProtection)
 	// retiredEnvironment holds what custom Connections removed from the
 	// running proxy had exported. Those variables stay behind in processes
 	// that already started; they name decoys nothing accepts any more.
@@ -525,8 +528,13 @@ func (s *runtimeState) replaceConfig(config *agentapi.RuntimeConfig) error {
 	s.generation = config.ConfigGeneration
 	s.configEnv = cloneStringMap(config.ConfigEnv)
 	s.healthy = true
+	leakSettings := s.leakSettings
 	s.notifyLocked()
 	s.mu.Unlock()
+	// A setting changed in the Console takes effect without the tool starting again.
+	if leakSettings != nil {
+		leakSettings(config.LeakProtection)
+	}
 	s.decoys.remember(config.Connections)
 	for _, old := range oldBindings {
 		old.connection.SecretMaterial.Destroy()
@@ -757,6 +765,13 @@ func equalStringMap(left, right map[string]string) bool {
 func (s *runtimeState) setEnvironmentCheck(holds func(*agentapi.RuntimeConfig) bool) {
 	s.mu.Lock()
 	s.environmentHolds = holds
+	s.mu.Unlock()
+}
+
+// setLeakSettings is called once by the engine, before it serves traffic.
+func (s *runtimeState) setLeakSettings(take func(*agentapi.RuntimeLeakProtection)) {
+	s.mu.Lock()
+	s.leakSettings = take
 	s.mu.Unlock()
 }
 

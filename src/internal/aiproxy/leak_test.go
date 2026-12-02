@@ -35,7 +35,8 @@ const (
 )
 
 // newTestLeakGuard is the guard of a proxy whose session the Console named:
-// the tests' own login, with an inventory kept in memory.
+// the tests' own login, with an inventory kept in memory, and known credential
+// formats looked for.
 func newTestLeakGuard(t *testing.T, mode string) *leakGuard {
 	t.Helper()
 	inventory, err := phaseproxy.MemoryInventory()
@@ -46,6 +47,14 @@ func newTestLeakGuard(t *testing.T, mode string) *leakGuard {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return lookForFormats(guard)
+}
+
+// lookForFormats turns on the Agent's setting that has known credential
+// formats looked for: most tests here are of those rules. The tests of the
+// setting itself turn it off again.
+func lookForFormats(guard *leakGuard) *leakGuard {
+	guard.credentialFormats.Store(true)
 	return guard
 }
 
