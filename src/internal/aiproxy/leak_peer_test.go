@@ -138,7 +138,7 @@ func TestEachPeerHasAMemoryOfItsOwn(t *testing.T) {
 	if _, _, passed := two.connections.counts(host); passed != nil {
 		t.Fatalf("one peer's connection was counted for another: %v", passed)
 	}
-	if status := guard.status(); len(status.UnreadHosts) != 0 || status.UnreadReasons != nil || !slices.Contains(status.InspectedHosts, host) {
+	if status := guard.status(); !reflect.DeepEqual(status.UnreadHosts, neverReadHosts) || status.UnreadReasons != nil || !slices.Contains(status.InspectedHosts, host) {
 		t.Fatalf("another peer's window and connection changed this machine's status: %+v", status)
 	}
 
@@ -274,7 +274,7 @@ func TestPeersWithTheSameToolAndHostAreReadApart(t *testing.T) {
 		t.Fatalf("window events: %+v", window)
 	}
 	// Status is this machine's, and this machine is read.
-	if status := rig.guard.status(); len(status.UnreadHosts) != 0 || status.UnreadReasons != nil {
+	if status := rig.guard.status(); !reflect.DeepEqual(status.UnreadHosts, neverReadHosts) || status.UnreadReasons != nil {
 		t.Fatalf("a peer's window is in this machine's status: %+v", status)
 	}
 	if _, _, passed := rig.memoryOfPeer("sandbox-1").connections.counts(host); passed[leakReasonTLSRefused] != 1 {

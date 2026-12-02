@@ -45,6 +45,9 @@ const (
 	// it sends its model traffic to a service the proxy does not read.
 	UnreadCertificate = "tls_refused"
 	UnreadElsewhere   = "model_host_elsewhere"
+	// UnreadNotSupported: Phase has no reader for what the tool sends its own
+	// service, so its model traffic is never read.
+	UnreadNotSupported = "not_supported"
 )
 
 // ErrNotThroughTunnel means the question sent through the tunnel got no answer from

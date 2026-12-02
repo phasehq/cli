@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,10 @@ const (
 // newTestLeakGuard is the guard of a proxy whose session the Console named:
 // the tests' own login, with an inventory kept in memory, and known credential
 // formats looked for.
+// neverReadHosts are the hosts the default table lists as not read, as status
+// names them: Grok Build's, which was Cursor.
+var neverReadHosts = []string{"*.cursor.sh", "cursor.sh"}
+
 func newTestLeakGuard(t *testing.T, mode string) *leakGuard {
 	t.Helper()
 	inventory, err := phaseproxy.MemoryInventory()
@@ -149,11 +154,12 @@ func TestLeakHostTable(t *testing.T) {
 		{"opencode.ai", "/", 443, true, "opencode"},
 		{"opencode.ai", "/zen/v1/chat/completions", 8443, false, ""},
 		{"api.opencode.ai", "/zen/v1/chat/completions", 443, false, ""},
-		{"api2.cursor.sh", "/aiserver.v1.InferenceService/RunInference", 443, true, "cursor"},
-		{"api2.cursor.sh", "/v1/traces", 443, true, "cursor"},
-		{"agentn.global.api5.cursor.sh", "/agent.v1.AgentService/Run", 443, true, "cursor"},
-		{"Agentn-GCPP-apsoutheast.api5.Cursor.sh.", "/agent.v1.AgentService/Run", 443, true, "cursor"},
-		{"cursor.sh", "/", 443, true, "cursor"},
+		// Grok Build's hosts (Cursor's, as it was named) are listed as not read.
+		{"api2.cursor.sh", "/aiserver.v1.InferenceService/RunInference", 443, false, ""},
+		{"api2.cursor.sh", "/v1/traces", 443, false, ""},
+		{"agentn.global.api5.cursor.sh", "/agent.v1.AgentService/Run", 443, false, ""},
+		{"Agentn-GCPP-apsoutheast.api5.Cursor.sh.", "/agent.v1.AgentService/Run", 443, false, ""},
+		{"cursor.sh", "/", 443, false, ""},
 		{"api2.cursor.sh", "/aiserver.v1.InferenceService/RunInference", 8443, false, ""},
 		{"mycursor.sh", "/", 443, false, ""},
 		{"cursor.sh.example.com", "/", 443, false, ""},
@@ -169,12 +175,26 @@ func TestLeakHostTable(t *testing.T) {
 		}
 	}
 	// Cursor's agent goes to a host named per session and region: the whole
-	// domain is listed, and every name under it is read by the domain's rule.
-	if match := defaultLeakHosts.lookup("agentn.global.api5.cursor.sh"); match == nil || match.harness != "cursor" || !match.inspected() || !match.rule.HTTP2 || !match.rule.Connect {
-		t.Fatalf("a Cursor subdomain is not read as Connect over HTTP/2: %+v", match)
+	// domain is listed, as not read, with why.
+	if match := defaultLeakHosts.lookup("agentn.global.api5.cursor.sh"); match == nil || match.harness != "cursor" || match.inspected() || match.rule.Reason != leakReasonNotSupported {
+		t.Fatalf("a Cursor subdomain is not listed as not read: %+v", match)
 	}
-	if match := defaultLeakHosts.lookup("cursor.sh"); match == nil || match.harness != "cursor" {
-		t.Fatal("cursor.sh itself is not listed")
+	if match := defaultLeakHosts.lookup("cursor.sh"); match == nil || match.harness != "cursor" || match.inspected() {
+		t.Fatal("cursor.sh itself is not listed as not read")
+	}
+	// A tool none of whose hosts is read is never read, and the table says why.
+	if host, reason, never := defaultLeakHosts.neverRead("cursor"); !never || host != "cursor.sh" || reason != leakReasonNotSupported {
+		t.Fatalf("Cursor is not known as never read: %q %q %v", host, reason, never)
+	}
+	for _, tool := range []string{"claude", "codex", "opencode", "goose", ""} {
+		if _, _, never := defaultLeakHosts.neverRead(tool); never {
+			t.Fatalf("%q is known as never read", tool)
+		}
+	}
+	for _, label := range []string{"cursor", "cursor-agent", "grok"} {
+		if tool := defaultLeakHosts.toolFor(label); tool != "cursor" {
+			t.Fatalf("%s names %q", label, tool)
+		}
 	}
 	// An entry that leaves a host unread is still an entry: status can name it.
 	unread := leakHostTable{{Harness: "other", Hosts: []leakHostRule{{Host: "unread.example", Subdomains: true, Treatment: leakTreatmentUnread, Reason: "its client refuses inspection"}}}}
@@ -194,8 +214,13 @@ func TestLeakHostTable(t *testing.T) {
 			}
 		}
 	}
-	if len(flagged) != 1 || flagged[0] != "cursor cursor.sh http2=true connect=true" {
+	// No host of the table is: the one tool that speaks so is not read. The
+	// entry its tests use is the shape such a host would take.
+	if len(flagged) != 0 {
 		t.Fatalf("the hosts that speak Connect over HTTP/2: %v", flagged)
+	}
+	if rule := cursorReadHarness.Hosts[0]; !rule.HTTP2 || !rule.Connect || rule.Treatment != leakTreatmentInspect || rule.MirrorHello {
+		t.Fatalf("the entry the Connect tests read Cursor's hosts with: %+v", rule)
 	}
 	// Requests are re-sent with a copy of the client's hello for the hosts
 	// flagged in the table and for no other.
@@ -217,7 +242,7 @@ func TestLeakHostTable(t *testing.T) {
 	if strings.Count(string(encoded), `"mirrorHello":true`) != 1 {
 		t.Fatalf("the flag is not written as mirrorHello: %s", encoded)
 	}
-	if strings.Count(string(encoded), `"http2":true`) != 1 || strings.Count(string(encoded), `"connect":true`) != 1 {
+	if encoded, _ := json.Marshal(hostsReadingCursor()); strings.Count(string(encoded), `"http2":true`) != 1 || strings.Count(string(encoded), `"connect":true`) != 1 {
 		t.Fatalf("the flags are not written as http2 and connect: %s", encoded)
 	}
 	if off := newTestLeakGuard(t, leakModeOff); off.inspects(envFlow, "api.anthropic.com", 443) != nil {
@@ -407,7 +432,7 @@ func TestLeakStatusIsCountsAndHostsOnly(t *testing.T) {
 		t.Fatalf("status counts are wrong: %+v", status)
 	}
 	if !slices.Contains(status.InspectedHosts, "api.anthropic.com") || !slices.Contains(status.InspectedHosts, "opencode.ai") ||
-		!slices.Contains(status.InspectedHosts, "*.cursor.sh") || !slices.Contains(status.InspectedHosts, "cursor.sh") || len(status.UnreadHosts) != 0 {
+		slices.Contains(status.InspectedHosts, "*.cursor.sh") || slices.Contains(status.InspectedHosts, "cursor.sh") || !reflect.DeepEqual(status.UnreadHosts, neverReadHosts) {
 		t.Fatalf("status hosts are wrong: %+v", status)
 	}
 	// A host a list leaves unread is named as not read, with its domain.

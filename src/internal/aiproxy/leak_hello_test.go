@@ -197,9 +197,14 @@ func TestReadHostNamesAreNoneWhenLeakProtectionIsOff(t *testing.T) {
 			t.Fatal(err)
 		}
 		names := guard.readHostNames()
-		for _, host := range []string{"api.anthropic.com", "api.openai.com", "chatgpt.com", "cursor.sh", "*.cursor.sh"} {
+		for _, host := range []string{"api.anthropic.com", "api.openai.com", "chatgpt.com", "opencode.ai"} {
 			if !slices.Contains(names, host) {
 				t.Fatalf("%s: %s is read and not named: %v", mode, host, names)
+			}
+		}
+		for _, host := range neverReadHosts {
+			if slices.Contains(names, host) {
+				t.Fatalf("%s: %s is not read and is named: %v", mode, host, names)
 			}
 		}
 	}

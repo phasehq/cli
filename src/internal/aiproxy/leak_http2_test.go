@@ -215,9 +215,35 @@ func (s *connectService) count() int {
 	return len(s.calls)
 }
 
+// cursorReadHarness is the entry that read Cursor's hosts as Connect over
+// HTTP/2. The default table lists those hosts as not read (see leak_hosts.go);
+// the reader itself is the table's to turn on for any host, and its tests keep
+// this entry so it stays in working order.
+var cursorReadHarness = leakHarness{Harness: "cursor", Labels: []string{"cursor-agent", "grok"}, Hosts: []leakHostRule{
+	{Host: "cursor.sh", Subdomains: true, Treatment: leakTreatmentInspect, HTTP2: true, Connect: true},
+}}
+
+// hostsReadingCursor is the default table with that entry in place of the one
+// that leaves Cursor's hosts unread.
+func hostsReadingCursor() leakHostTable {
+	table := slices.Clone(defaultLeakHosts)
+	for i := range table {
+		if table[i].Harness == cursorReadHarness.Harness {
+			table[i] = cursorReadHarness
+		}
+	}
+	return table
+}
+
+// readingCursor makes a guard read Cursor's hosts.
+func readingCursor(guard *leakGuard) *leakGuard {
+	guard.hosts = hostsReadingCursor()
+	return guard
+}
+
 // newConnectRig is the proxy in front of a fake provider that also is a
 // Connect service for every name under cursor.sh, and speaks HTTP/2 as well
-// as HTTP/1.1.
+// as HTTP/1.1. Its table reads those hosts.
 func newConnectRig(t *testing.T, mode string) (*leakRig, *connectService) {
 	t.Helper()
 	service := &connectService{}
@@ -232,6 +258,7 @@ func newConnectRig(t *testing.T, mode string) (*leakRig, *connectService) {
 		})
 		provider.TLS.NextProtos = []string{"h2", "http/1.1"}
 	})
+	readingCursor(rig.guard)
 	return rig, service
 }
 

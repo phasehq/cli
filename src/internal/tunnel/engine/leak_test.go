@@ -401,9 +401,9 @@ func TestModelTrafficIsReadForItsOwnToolOnly(t *testing.T) {
 		if !contains(status.ReadTools["claude"], claudeHost) || contains(status.ReadTools["codex"], claudeHost) || !contains(status.ReadTools["codex"], codexHost) {
 			t.Errorf("read for: %v", status.ReadTools)
 		}
-		// A domain the proxy reads with every name under it is listed as both.
-		if !contains(status.ReadTools["cursor"], "cursor.sh") || !contains(status.ReadTools["cursor"], "*.cursor.sh") {
-			t.Errorf("Cursor's domain isn't listed with the names under it: %v", status.ReadTools)
+		// A tool the tunnel recognises and the proxy reads no host of has nothing listed.
+		if len(status.ReadTools["cursor"]) != 0 {
+			t.Errorf("hosts are listed as read for Grok Build: %v", status.ReadTools)
 		}
 		// With everything captured, a model host is caught by its TLS hello.
 		if contains(status.Domains, claudeHost) {

@@ -82,7 +82,7 @@ func DetectAIAgentExecutable(command []string) string {
 		switch name {
 		case "claude", "claude-code":
 			return "claude-code"
-		case "cursor", "cursor-agent":
+		case "cursor", "cursor-agent", "grok":
 			return "cursor"
 		case "codex":
 			return "codex"

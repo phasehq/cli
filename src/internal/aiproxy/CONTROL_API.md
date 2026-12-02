@@ -791,7 +791,7 @@ Content-Type: application/json
   took the hello. `passedThrough` counts the connections handed over unread,
   by reason, `tls_refused` for tunnels opened in a window.
 - `canary` is present once the proxy has replaced the Phase canary in a
-  request since it started: `{"code":"482917","seenAt":"2026-12-01T09:14:03Z","tool":"cursor","host":"api2.cursor.sh"}`.
+  request since it started: `{"code":"482917","seenAt":"2026-12-01T09:14:03Z","tool":"codex","host":"chatgpt.com"}`.
   The Phase canary is a fixed value that is no secret, which a person sends
   through an AI tool to see that its model traffic is read (`phase ai enable`
   prints the prompt). It is replaced with `ph:phase_interceptor_working:<code>`,
@@ -816,7 +816,13 @@ Content-Type: application/json
 #### Whose traffic is read
 
 The table (`internal/aiproxy/leak_hosts.go`) has one list of model hosts per AI
-tool: `claude`, `codex`, `opencode`, `cursor`. A provider's API that several
+tool: `claude`, `codex`, `opencode`, `cursor`. Cursor, now named Grok Build, is
+listed with its hosts (`cursor.sh` and every name under it) marked not read,
+reason `not_supported`: it sends the conversation as a zstd-compressed field
+inside a protobuf message of `/aiserver.v1.InferenceService/RunInference`, which
+the proxy has no reader for. Its hosts are tunnelled as they came, status lists
+them under `unreadHosts`, and `POST /v1/interception` answers `tool_unread` for
+a command under it at all times, naming `cursor.sh` with that reason. A provider's API that several
 tools call is listed under each of them with the same rule (`api.anthropic.com`
 and `api.openai.com` are also in OpenCode's list). Every connection carries a
 flow: how it reached the proxy (`capture`) and which tool opened it, when that
@@ -1069,14 +1075,17 @@ domain read.
 
 #### Connect over protobuf, and HTTP/2
 
-Two flags of a table entry, both set for Cursor (`cursor.sh` and every name
-under it): `http2`, the host's clients may speak HTTP/2, and `connect`, the
-host's API is Connect (connectrpc.com) over protobuf. On such a host a path
+Two flags of a table entry: `http2`, the host's clients may speak HTTP/2, and
+`connect`, the host's API is Connect (connectrpc.com) over protobuf. No entry
+of the default table sets them today. They were written for Cursor
+(`cursor.sh` and every name under it), whose hosts are no longer read (see
+"Whose traffic is read"); the reader is kept, with its tests, for the day they
+are. What follows describes it as it works for an entry that sets both. On such a host a path
 shaped like a call (`/<dotted.package.Service>/<Method>`) is read with the
 conversation's rules whatever its body's type; any other path keeps its own
 rules.
 
-Cursor's command-line agent takes the proxy and its certificate from its
+Cursor's command-line agent, as it was before it became Grok Build, takes the proxy and its certificate from its
 environment (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`). Its unary calls go to
 `api2.cursor.sh` over HTTP/1.1 with no protocol offered in the TLS hello; the
 stream of its session goes to a host named for the session's region

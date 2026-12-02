@@ -33,7 +33,7 @@ var aiEnableCmd = &cobra.Command{
 
 func init() {
 	aiEnableCmd.Flags().String("path", "", "Install skill doc to a specific path")
-	aiEnableCmd.Flags().String("harness", "", "Agent harness for automatic integration (claude-code, cursor, codex, opencode, or copilot)")
+	aiEnableCmd.Flags().String("harness", "", "Agent harness for automatic integration (claude-code, cursor for Grok Build, codex, opencode, or copilot)")
 	aiEnableCmd.Flags().String("workflow", "", "Default Agent Workflow ID (User auth)")
 	aiEnableCmd.Flags().Bool("trust-ca", false, "Trust the Phase AI CA for the current user without prompting (use --trust-ca=false to decline)")
 	aiEnableCmd.Flags().Bool("tunnel", false, "Read "+upWords.machine+"'s model traffic through the Phase tunnel, as phase up does, without prompting (use --tunnel=false to decline)")
@@ -383,6 +383,16 @@ func formatAIEnableSummary(target ai.SkillTarget, cfg *config.AIConfig, principa
 		return out.String()
 	}
 	open, restart := aiEnableHarnessLaunch(target)
+	// Grok Build's model traffic is not read, so there is no canary to try
+	// there, and what it can and cannot do with Phase is said in its place.
+	if target.ID == ai.HarnessCursor {
+		out.WriteString(util.Bold("👉 Final step: "+open+" and say:") + "\n")
+		out.WriteString("   \"" + aiEnableTryPrompt + "\"\n")
+		out.WriteString("   Connections work in Grok Build. Phase does not read Grok Build's model traffic in this version,\n")
+		out.WriteString("   so an Agent login is handed no secret values there. Use Claude Code, Codex or OpenCode for work that needs them.\n")
+		out.WriteString("   " + restart + "\n")
+		return out.String()
+	}
 	out.WriteString(util.Bold("👉 Final step: "+open+" and say:") + "\n")
 	out.WriteString("   \"" + censor.CanaryPrompt() + "\"\n")
 	out.WriteString("   That value is the Phase canary, which is no secret: Phase replaces it before the model sees it.\n")
@@ -414,7 +424,7 @@ func aiEnableHarnessLaunch(target ai.SkillTarget) (open, restart string) {
 	case ai.HarnessClaudeCode:
 		return "open Claude Code (desktop or CLI)", "Restart Claude Code only if it does not pick up Phase."
 	case ai.HarnessCursor:
-		return "open a new Agent chat in Cursor", "Reload the Cursor window only if it does not pick up Phase."
+		return "open a new Agent chat in Grok Build (formerly Cursor)", "Reload the Grok Build window only if it does not pick up Phase."
 	case ai.HarnessCodex:
 		return "start a new task in Codex (desktop or CLI)", "Restart Codex only if it does not pick up Phase."
 	case ai.HarnessOpenCode:

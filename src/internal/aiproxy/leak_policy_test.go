@@ -465,6 +465,7 @@ func TestWebSocketObserveModeAndCleanBinaryMessages(t *testing.T) {
 // length the message states still holds.
 func TestWebSocketBinaryMessageOnAConnectHostKeepsItsLength(t *testing.T) {
 	rig := newLeakRig(t, leakModeCensor)
+	readingCursor(rig.guard)
 	registerLeakValues(t, rig.guard, map[string]string{"stripe": leakSecretOne})
 	peer := rig.openWebSocket(t, "api2.cursor.sh", "/aiserver.v1.AnyService/AnyCall")
 	field := "key " + leakSecretOne

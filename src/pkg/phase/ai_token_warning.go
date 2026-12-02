@@ -21,7 +21,7 @@ var (
 
 var harnessDisplayNames = map[string]string{
 	"claude-code": "Claude Code",
-	"cursor":      "Cursor",
+	"cursor":      "Grok Build",
 	"codex":       "Codex",
 	"opencode":    "OpenCode",
 }

@@ -30,6 +30,9 @@ func TestIdentify(t *testing.T) {
 		{name: "Cursor's extension host", executable: "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin)", args: []string{"Cursor Helper (Plugin): extension-host [1-2]"}, want: "cursor"},
 		{name: "Cursor in the user's Applications", executable: home + "/Applications/Cursor.app/Contents/MacOS/Cursor", want: "cursor"},
 		{name: "Cursor's command-line agent, its own node started through its link", executable: home + "/.local/share/cursor-agent/versions/2026.11.19-f005e9d/node", args: []string{home + "/.local/bin/cursor-agent"}, want: "cursor"},
+		{name: "Grok Build, as Cursor is now named", executable: home + "/.grok/bin/agent-host", args: []string{"grok"}, want: "cursor"},
+		{name: "Grok Build's worker, the node it keeps", executable: home + "/.grok/runtime/906e049f57b1/node/bin/node", args: []string{"node", "worker.js"}, want: "cursor"},
+		{name: "another program named agent-host", executable: "/usr/local/bin/agent-host"},
 		{name: "a relative path", executable: "./claude", want: "claude"},
 		{name: "a bare name", executable: "codex", want: "codex"},
 

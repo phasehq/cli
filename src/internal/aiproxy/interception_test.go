@@ -193,6 +193,44 @@ func TestInterceptionIsNotWorkingForAToolThatPassesUnread(t *testing.T) {
 	ended()
 }
 
+// Grok Build (Cursor, as it was named) is a tool the table knows and reads no
+// host of: a command it runs is handed no values wherever the proxy sits, and
+// nobody else is told of it or held back by it.
+func TestInterceptionIsNeverWorkingForAToolWhoseHostsAreNotRead(t *testing.T) {
+	rig := newLeakRig(t, leakModeCensor)
+	rig.proxy.flows = newFlowNotes()
+	rig.proxy.control.flows = rig.proxy.flows
+	defer rig.proxy.flows.noteControl("127.0.0.1:50020", "cursor")()
+	defer rig.proxy.flows.noteControl("127.0.0.1:50021", "claude")()
+	defer rig.proxy.flows.noteControl("127.0.0.1:50022", "")()
+
+	want := []remoteapi.UnreadTool{{Tool: "cursor", Host: "cursor.sh", Reason: leakReasonNotSupported}}
+	// Through a tunnel that is capturing, with nothing passing unread.
+	if answer := askInterception(t, rig.proxy, "127.0.0.1:50020"); answer.Working || answer.Reason != InterceptionToolUnread || answer.Tool != "cursor" || !reflect.DeepEqual(answer.Unread, want) {
+		t.Fatalf("a command under Grok Build, through the tunnel: %+v", answer)
+	}
+	for _, from := range []string{"127.0.0.1:50021", "127.0.0.1:50022"} {
+		if answer := askInterception(t, rig.proxy, from); !answer.Working || len(answer.Unread) != 0 {
+			t.Fatalf("from %s: %+v", from, answer)
+		}
+	}
+	// It is no connection passing unread: status has nothing to warn of.
+	if status := rig.leakStatus(t); len(status.UnreadTools) != 0 || !reflect.DeepEqual(status.UnreadHosts, neverReadHosts) {
+		t.Fatalf("status: %+v", status)
+	}
+	// Behind the proxy phase ai run started it with, under either of its names.
+	for _, label := range []string{"cursor-agent", "grok"} {
+		rig.proxy.control.harness, rig.proxy.control.tool = true, rig.guard.hosts.toolFor(label)
+		if answer := askInterception(t, rig.proxy, "127.0.0.1:50001"); answer.Working || answer.Reason != InterceptionToolUnread || !reflect.DeepEqual(answer.Unread, want) {
+			t.Fatalf("behind the proxy of phase ai run -- %s: %+v", label, answer)
+		}
+	}
+	// Its hosts go on as they came: nothing is read, and nothing is replaced.
+	if rig.guard.inspects(proxyFlow("cursor"), "api2.cursor.sh", 443) != nil || rig.guard.inspects(tunnelFlow("cursor"), "api2.cursor.sh", 443) != nil {
+		t.Fatal("a host of Grok Build's is read")
+	}
+}
+
 func TestInterceptionIsNotWorkingWithLeakProtectionOff(t *testing.T) {
 	rig := newLeakRig(t, leakModeOff)
 	rig.proxy.control.harness = true

@@ -55,7 +55,7 @@ var errLeakProtectionOff = errors.New("Phase's leak protection is turned off, so
 
 // leakToolNames are the AI tools as a person knows them, by the names the proxy
 // uses for them.
-var leakToolNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "cursor": "Cursor"}
+var leakToolNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "cursor": "Grok Build"}
 
 func leakToolName(tool string) string {
 	if name := leakToolNames[tool]; name != "" {
@@ -74,6 +74,9 @@ func unreadWhy(unread leakguard.UnreadTool) (why, fix string) {
 	case leakguard.UnreadElsewhere:
 		return "it sends its model traffic to " + unread.Host + ", which Phase cannot read",
 			"Point the tool back at its own provider to use secrets with it."
+	case leakguard.UnreadNotSupported:
+		return "this version of Phase cannot read what it sends " + unread.Host,
+			"Connections work there as usual. For work that needs secret values, use Claude Code, Codex or OpenCode."
 	}
 	// One body or message that went on unread, which the proxy names body_… or
 	// message_…: nothing was handed over, and it clears by itself.

@@ -57,6 +57,12 @@ var Tools = []Tool{
 		{Path: "/Cursor.app/"},
 		// Its command-line agent runs as the copy of node kept beside each release.
 		{File: "node", Path: "/cursor-agent/"},
+		// Grok Build, as Cursor is now named: its own program, and the runtimes
+		// it keeps for its workers. Its model traffic is not read (the proxy's
+		// host table says so); it is named so that a command run under it is
+		// known to be under a tool, and is handed no secret values.
+		{File: "agent-host", Path: "/.grok/bin/"},
+		{Path: "/.grok/runtime/"},
 	}},
 }
 

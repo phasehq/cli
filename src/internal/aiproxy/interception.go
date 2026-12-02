@@ -30,8 +30,9 @@ import (
 // And the proxy does not know of model traffic that is passing it unread, for the
 // tool the command runs under: a tool that keeps refusing the proxy's certificate
 // and is handed to its service as it came, one that sends its model traffic to a
-// service the proxy cannot read, or one that has just sent a model host something
-// the proxy could not read, where the host's rule counts that (countUnread). A
+// service the proxy cannot read, one whose own service the proxy has no reader for
+// (the table lists its hosts as not read), or one that has just sent a model host
+// something the proxy could not read, where the host's rule counts that (countUnread). A
 // command no tool started is answered yes while the proxy is in the path, and told
 // which tools are passing unread.
 //
@@ -278,6 +279,10 @@ func (h *controlHandler) interception(w http.ResponseWriter, req *http.Request) 
 		tool = h.tool
 	}
 	answer := remoteapi.InterceptionResponse{SchemaVersion: agentapi.SchemaVersion, Tool: tool, Unread: h.leak.passing.list()}
+	// A tool the table knows and reads no host of is unread at all times.
+	if host, reason, never := h.leak.hosts.neverRead(tool); never && !unreadFor(answer.Unread, tool) {
+		answer.Unread = append(answer.Unread, remoteapi.UnreadTool{Tool: tool, Host: host, Reason: reason})
+	}
 	switch {
 	case h.leak.mode == leakModeOff:
 		answer.Reason = InterceptionOff

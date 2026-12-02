@@ -155,7 +155,7 @@ func SkillTargets() []SkillTarget {
 func skillTargetsIn(home, openCodeRoot, skillName string) []SkillTarget {
 	return []SkillTarget{
 		{ID: HarnessClaudeCode, Name: "Claude Code", Path: filepath.Join(home, ".claude", "skills", skillName, "SKILL.md"), Note: "global + automatic proxy"},
-		{ID: HarnessCursor, Name: "Cursor", Path: filepath.Join(home, ".cursor", "skills", skillName, "SKILL.md"), Note: "global + automatic proxy"},
+		{ID: HarnessCursor, Name: "Grok Build", Path: filepath.Join(home, ".cursor", "skills", skillName, "SKILL.md"), Note: "global + automatic proxy"},
 		{ID: HarnessCopilot, Name: "VS Code Copilot", Path: filepath.Join(home, ".copilot", "skills", skillName, "SKILL.md"), Note: "global"},
 		{ID: HarnessCodex, Name: "Codex", Path: filepath.Join(home, ".agents", "skills", skillName, "SKILL.md"), Note: "global + automatic proxy"},
 		{ID: HarnessOpenCode, Name: "OpenCode", Path: filepath.Join(openCodeRoot, "skills", skillName, "SKILL.md"), Note: "global + automatic proxy"},

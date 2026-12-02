@@ -109,14 +109,33 @@ var defaultLeakHosts = leakHostTable{
 		anthropicAPIHost,
 		openAIAPIHost,
 	}},
-	// Every Connect call of Cursor's carries conversation content; what else
-	// its hosts take (traces, for one) is read for registered values and
-	// Phase's own tokens only. The agent's stream goes to a host named per
-	// session and region (agentn.global.api5.cursor.sh and its like), over
-	// HTTP/2 and nothing else.
-	{Harness: "cursor", Labels: []string{"cursor-agent"}, Hosts: []leakHostRule{
-		{Host: "cursor.sh", Subdomains: true, Treatment: leakTreatmentInspect, HTTP2: true, Connect: true},
+	// Grok Build, as Cursor is now named, is a known tool whose model traffic
+	// is not read: it sends the conversation as a compressed field inside a
+	// protobuf message, which the proxy has no reader for. Its hosts go on as
+	// they came, and an Agent's command under it is handed no values.
+	{Harness: "cursor", Labels: []string{"cursor-agent", "grok"}, Hosts: []leakHostRule{
+		{Host: "cursor.sh", Subdomains: true, Treatment: leakTreatmentUnread, Reason: leakReasonNotSupported},
 	}},
+}
+
+// leakReasonNotSupported is why a tool's model traffic is not read when the
+// proxy has no reader for what the tool sends its own service.
+const leakReasonNotSupported = "not_supported"
+
+// neverRead says whether the table knows tool and reads none of its hosts,
+// and names the first of them with why. The model traffic of such a tool
+// passes unread whatever is in the path.
+func (t leakHostTable) neverRead(tool string) (host, reason string, never bool) {
+	rules := t.rulesOf(tool)
+	if len(rules) == 0 {
+		return "", "", false
+	}
+	for _, rule := range rules {
+		if rule.Treatment == leakTreatmentInspect {
+			return "", "", false
+		}
+	}
+	return rules[0].Host, rules[0].Reason, true
 }
 
 // leakStateKey is what leak protection remembers things under: a tool and a

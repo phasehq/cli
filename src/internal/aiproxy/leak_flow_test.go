@@ -53,8 +53,9 @@ func TestLeakLookupFollowsTheFlow(t *testing.T) {
 		{"claude calls Anthropic through a tunnel", tunnelFlow("claude"), "api.anthropic.com", "claude"},
 		{"claude's processes on another tool's host, tunnel", tunnelFlow("claude"), "api.openai.com", ""},
 		{"codex's processes on Anthropic, tunnel", tunnelFlow("codex"), "api.anthropic.com", ""},
-		{"cursor calls its own host through a tunnel", tunnelFlow("cursor"), "api2.cursor.sh", "cursor"},
-		{"cursor's agent stream through a tunnel", tunnelFlow("cursor"), "agentn.global.api5.cursor.sh", "cursor"},
+		// Grok Build (Cursor, as it was named) is listed and not read.
+		{"cursor calls its own host through a tunnel", tunnelFlow("cursor"), "api2.cursor.sh", ""},
+		{"cursor's agent stream through a tunnel", tunnelFlow("cursor"), "agentn.global.api5.cursor.sh", ""},
 		{"claude's processes on cursor's host, tunnel", tunnelFlow("claude"), "api2.cursor.sh", ""},
 		{"a tool with no entries, tunnel", tunnelFlow("goose"), "api.anthropic.com", ""},
 		// A tunnel's flow from a program that is not a listed tool: never read.
@@ -80,10 +81,10 @@ func TestLeakLookupFollowsTheFlow(t *testing.T) {
 		{"opencode's session calls Anthropic", proxyFlow("opencode"), "api.anthropic.com", "opencode"},
 		{"opencode's session calls OpenAI", proxyFlow("opencode"), "api.openai.com", "opencode"},
 		{"opencode's session, a host of codex's alone", proxyFlow("opencode"), "chatgpt.com", "codex"},
-		// A name under a listed domain is read like the domain, in any session.
-		{"cursor's host in claude's session", proxyFlow("claude"), "api2.cursor.sh", "cursor"},
-		{"cursor's host in cursor's session", proxyFlow("cursor"), "api2.cursor.sh", "cursor"},
-		{"cursor's domain itself", proxyFlow(""), "cursor.sh", "cursor"},
+		// A domain listed as not read is not read under any name, in any session.
+		{"cursor's host in claude's session", proxyFlow("claude"), "api2.cursor.sh", ""},
+		{"cursor's host in cursor's session", proxyFlow("cursor"), "api2.cursor.sh", ""},
+		{"cursor's domain itself", proxyFlow(""), "cursor.sh", ""},
 		{"a host outside the table", proxyFlow("claude"), "example.com", ""},
 		{"a name that only ends like a listed domain", proxyFlow("cursor"), "mycursor.sh", ""},
 	}
@@ -155,8 +156,11 @@ func TestOpenCodeListsTheProvidersItCallsWithTheSameRules(t *testing.T) {
 	}
 	// Each host is named once in status, however many tools list it.
 	names := defaultLeakHosts.hostNames(leakTreatmentInspect)
-	if !reflect.DeepEqual(names, []string{"*.cursor.sh", "api.anthropic.com", "api.openai.com", "chatgpt.com", "cursor.sh", "opencode.ai", "openrouter.ai"}) {
+	if !reflect.DeepEqual(names, []string{"api.anthropic.com", "api.openai.com", "chatgpt.com", "opencode.ai", "openrouter.ai"}) {
 		t.Fatalf("the inspected hosts: %v", names)
+	}
+	if unread := defaultLeakHosts.hostNames(leakTreatmentUnread); !reflect.DeepEqual(unread, neverReadHosts) {
+		t.Fatalf("the hosts listed as not read: %v", unread)
 	}
 	var own []string
 	for _, rule := range defaultLeakHosts.rulesOf("opencode") {
@@ -1029,11 +1033,11 @@ func TestAProxyStartedForOneToolStillReadsEveryListedHost(t *testing.T) {
 			if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &status) != nil || status.LeakProtection == nil {
 				t.Fatalf("status: %d %s", recorder.Code, recorder.Body.String())
 			}
-			if got := status.LeakProtection.InspectedHosts; !reflect.DeepEqual(got, []string{"*.cursor.sh", "api.anthropic.com", "api.openai.com", "chatgpt.com", "cursor.sh", "opencode.ai", "openrouter.ai"}) {
+			if got := status.LeakProtection.InspectedHosts; !reflect.DeepEqual(got, []string{"api.anthropic.com", "api.openai.com", "chatgpt.com", "opencode.ai", "openrouter.ai"}) {
 				t.Fatalf("inspected: %v", got)
 			}
-			// The table leaves no host unread, and nothing was passed through.
-			if got := status.LeakProtection.UnreadHosts; len(got) != 0 {
+			// Only the hosts the table never reads are unread: nothing was passed through.
+			if got := status.LeakProtection.UnreadHosts; !reflect.DeepEqual(got, neverReadHosts) {
 				t.Fatalf("not inspected: %v", got)
 			}
 		})
@@ -1188,8 +1192,8 @@ func TestEngineTellsACaptureLayerWhatToHandOver(t *testing.T) {
 		{"codex", "chatgpt.com", true},
 		{"claude", "api.openai.com", false},
 		{"codex", "api.anthropic.com", false},
-		{"cursor", "api2.cursor.sh", true},
-		{"cursor", "agentn-gcpp-apsoutheast.api5.cursor.sh", true},
+		{"cursor", "api2.cursor.sh", false},
+		{"cursor", "agentn-gcpp-apsoutheast.api5.cursor.sh", false},
 		{"claude", "api2.cursor.sh", false},
 		{"cursor", "api.anthropic.com", false},
 		{"", "api.anthropic.com", false},
@@ -1208,8 +1212,8 @@ func TestEngineTellsACaptureLayerWhatToHandOver(t *testing.T) {
 	if got := engine.ReadHosts("claude"); !reflect.DeepEqual(got, []ReadHost{{Host: "api.anthropic.com"}}) {
 		t.Fatalf("Claude's hosts: %+v", got)
 	}
-	// A domain entry is handed over as one: every name under it is read.
-	if got := engine.ReadHosts("cursor"); !reflect.DeepEqual(got, []ReadHost{{Host: "cursor.sh", Subdomains: true}}) {
+	// A tool whose hosts are listed as not read has nothing to hand over.
+	if got := engine.ReadHosts("cursor"); len(got) != 0 {
 		t.Fatalf("Cursor's hosts: %+v", got)
 	}
 	for _, tool := range []string{"", "goose"} {
@@ -1339,7 +1343,7 @@ func TestEngineNamesItsClientsAfterTheToolOfItsSession(t *testing.T) {
 	authorization := base64.StdEncoding.EncodeToString([]byte("phase:" + password))
 	// The session's NO_PROXY was compiled with the hosts the proxy reads, so
 	// an inherited entry cannot take one of them off the proxy.
-	if !slices.Contains(session.ReadHosts, "api.anthropic.com") || !slices.Contains(session.ReadHosts, "*.cursor.sh") {
+	if !slices.Contains(session.ReadHosts, "api.anthropic.com") || !slices.Contains(session.ReadHosts, "opencode.ai") || slices.Contains(session.ReadHosts, "*.cursor.sh") {
 		t.Fatalf("the engine did not name the hosts it reads to the session's environment: %v", session.ReadHosts)
 	}
 
@@ -1433,7 +1437,7 @@ func TestEngineNamesItsClientsAfterTheToolOfItsSession(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&status); err != nil || status.LeakProtection == nil {
 		t.Fatalf("status: %v", err)
 	}
-	if got := status.LeakProtection.InspectedHosts; !reflect.DeepEqual(got, []string{"*.cursor.sh", "api.anthropic.com", "api.openai.com", "chatgpt.com", "cursor.sh", "opencode.ai", "openrouter.ai"}) {
+	if got := status.LeakProtection.InspectedHosts; !reflect.DeepEqual(got, []string{"api.anthropic.com", "api.openai.com", "chatgpt.com", "opencode.ai", "openrouter.ai"}) {
 		t.Fatalf("a proxy started for one tool says it inspects %v", got)
 	}
 }

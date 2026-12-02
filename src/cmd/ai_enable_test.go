@@ -318,7 +318,7 @@ func TestFormatAIEnableSummaryEndsWithTheFinalStep(t *testing.T) {
 		harness, open, restart string
 	}{
 		{ai.HarnessClaudeCode, "open Claude Code (desktop or CLI)", "Restart Claude Code only if it does not pick up Phase."},
-		{ai.HarnessCursor, "open a new Agent chat in Cursor", "Reload the Cursor window only if it does not pick up Phase."},
+		{ai.HarnessCursor, "open a new Agent chat in Grok Build (formerly Cursor)", "Reload the Grok Build window only if it does not pick up Phase."},
 		{ai.HarnessCodex, "start a new task in Codex (desktop or CLI)", "Restart Codex only if it does not pick up Phase."},
 		{ai.HarnessOpenCode, "start a new OpenCode session", "Restart OpenCode only if it does not pick up Phase."},
 		{ai.HarnessCopilot, "start a new Copilot chat in VS Code", "Reload VS Code only if Copilot does not pick up the Phase skill."},
@@ -330,6 +330,19 @@ func TestFormatAIEnableSummaryEndsWithTheFinalStep(t *testing.T) {
 			if test.harness == ai.HarnessCodex {
 				want += "\n" + util.Bold("Before Codex can use Phase:") + "\n" +
 					"   1. Open the Codex CLI, run /hooks, and trust every hook from " + ai.CodexBootstrapPluginName + "@" + ai.CodexBootstrapMarketplaceName + ".\n"
+			}
+			// Grok Build's model traffic is not read: no canary is offered
+			// there, and the summary says what works and what does not.
+			if test.harness == ai.HarnessCursor {
+				want += "\n" + util.Bold("👉 Final step: "+test.open+" and say:") + "\n" +
+					"   \"Set up an AWS connection using Phase and run get caller identity\"\n" +
+					"   Connections work in Grok Build. Phase does not read Grok Build's model traffic in this version,\n" +
+					"   so an Agent login is handed no secret values there. Use Claude Code, Codex or OpenCode for work that needs them.\n" +
+					"   " + test.restart + "\n"
+				if summary != want || strings.Contains(summary, censor.Canary()) {
+					t.Fatalf("summary:\n%s\nwant:\n%s", summary, want)
+				}
+				return
 			}
 			// The Phase canary comes first: it shows that Phase reads the tool's
 			// model traffic, and it never says what the canary is replaced with.

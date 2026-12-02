@@ -57,6 +57,9 @@ func TestDetectAIAgentCommandPrefersChildExecutable(t *testing.T) {
 		{[]string{"/usr/local/bin/claude", "--print"}, "claude-code"},
 		{[]string{`C:\\Tools\\codex.exe`}, "codex"},
 		{[]string{"cursor-agent"}, "cursor"},
+		// Grok Build, as Cursor is now named, starts as grok.
+		{[]string{"grok"}, "cursor"},
+		{[]string{"/Users/someone/.local/bin/grok", "-p", "hello"}, "cursor"},
 		{[]string{"opencode"}, "opencode"},
 		{[]string{"unknown-harness"}, "codex"},
 		{nil, "codex"},

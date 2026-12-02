@@ -84,13 +84,13 @@ func TestStaleSkillsJoinsSeveralHarnesses(t *testing.T) {
 		writeReleasedSkill(t, target.Path, id == HarnessClaudeCode, body)
 	}
 	got := StaleSkillNotice(staleForTest())
-	want := "Phase: the Phase skill installed for Claude Code, Cursor and Codex is from an older CLI. Run phase ai enable to update it."
+	want := "Phase: the Phase skill installed for Claude Code, Grok Build and Codex is from an older CLI. Run phase ai enable to update it."
 	if got != want {
 		t.Fatalf("notice = %q", got)
 	}
 	custom := filepath.Join(home, "custom", "phase-cli", "SKILL.md")
 	writeReleasedSkill(t, custom, false, body)
-	if got := StaleSkillNotice(staleForTest(custom)); !strings.Contains(got, "Claude Code, Cursor, Codex and an AI tool") {
+	if got := StaleSkillNotice(staleForTest(custom)); !strings.Contains(got, "Claude Code, Grok Build, Codex and an AI tool") {
 		t.Fatalf("notice = %q", got)
 	}
 }

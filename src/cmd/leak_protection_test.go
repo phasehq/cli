@@ -2008,22 +2008,40 @@ func TestMaskedValuesAreLearnedAndNeverRefused(t *testing.T) {
 func TestCanarySummarySaysWhenTheCanaryWasReplacedAndItsCodeOnlyThen(t *testing.T) {
 	now := time.Date(2026, 12, 1, 9, 15, 0, 0, time.UTC)
 	seen := func(ago time.Duration, tool string) *remoteapi.CanaryStatus {
-		return &remoteapi.CanaryStatus{Code: "482917", SeenAt: now.Add(-ago), Tool: tool, Host: "api2.cursor.sh"}
+		return &remoteapi.CanaryStatus{Code: "482917", SeenAt: now.Add(-ago), Tool: tool, Host: "chatgpt.com"}
 	}
 	for name, c := range map[string]struct {
 		status remoteapi.LeakProtectionStatus
 		want   string
 	}{
 		"not sent yet":      {remoteapi.LeakProtectionStatus{Mode: "censor"}, "not seen since this proxy started"},
-		"seconds ago":       {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(12*time.Second, "cursor")}, "replaced for Cursor on api2.cursor.sh, 12 s ago (code 482917)"},
-		"minutes ago":       {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(5*time.Minute+30*time.Second, "cursor")}, "replaced for Cursor on api2.cursor.sh, 5 min ago (code 482917)"},
-		"hours ago":         {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(3*time.Hour, "")}, "replaced on api2.cursor.sh, 3 h ago (code 482917)"},
+		"seconds ago":       {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(12*time.Second, "codex")}, "replaced for Codex on chatgpt.com, 12 s ago (code 482917)"},
+		"minutes ago":       {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(5*time.Minute+30*time.Second, "codex")}, "replaced for Codex on chatgpt.com, 5 min ago (code 482917)"},
+		"hours ago":         {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(3*time.Hour, "")}, "replaced on chatgpt.com, 3 h ago (code 482917)"},
 		"observe":           {remoteapi.LeakProtectionStatus{Mode: "observe"}, ""},
 		"off":               {remoteapi.LeakProtectionStatus{Mode: "off"}, ""},
-		"a clock that went": {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(-time.Minute, "cursor")}, "replaced for Cursor on api2.cursor.sh, 0 s ago (code 482917)"},
+		"a clock that went": {remoteapi.LeakProtectionStatus{Mode: "censor", Canary: seen(-time.Minute, "codex")}, "replaced for Codex on chatgpt.com, 0 s ago (code 482917)"},
 	} {
 		if got := canarySummary(c.status, now); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+// An Agent's command under Grok Build is told that Phase cannot read the
+// tool's model traffic at all, what still works there, and where to go for
+// secret values. It is not told to run phase up, which changes nothing.
+func TestAnAgentUnderGrokBuildIsToldItsModelTrafficIsNeverRead(t *testing.T) {
+	answer := leakguard.Interception{Reason: leakguard.ReasonToolUnread, Tool: "cursor", Unread: []leakguard.UnreadTool{
+		{Tool: "cursor", Host: "cursor.sh", Reason: leakguard.UnreadNotSupported},
+	}}
+	got := errLeakToolUnread(answer).Error()
+	want := "Phase is not reading Grok Build's model traffic right now: this version of Phase cannot read what it sends cursor.sh. " +
+		"So no secret values were handed out. Connections work there as usual. For work that needs secret values, use Claude Code, Codex or OpenCode."
+	if got != want {
+		t.Fatalf("message:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Contains(got, "phase up") || strings.Contains(got, "phase ai run") {
+		t.Fatalf("the message names something that would not help: %s", got)
 	}
 }
