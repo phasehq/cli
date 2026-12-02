@@ -267,8 +267,8 @@ func TestAnchoringHoldsForOtherRegexes(t *testing.T) {
 		file.WriteString("  - id: r" + string(rune('a'+i)) + "\n    regex: '" + pattern + "'\n")
 	}
 	rules, err := ParseRules([]byte(file.String()))
-	if err != nil || len(rules.Skipped()) != 0 || len(rules.unanchored) != 0 {
-		t.Fatalf("%v %+v, %d not anchored", err, rules.Skipped(), len(rules.unanchored))
+	if err != nil || len(rules.unanchored) != 0 {
+		t.Fatalf("%v, %d not anchored", err, len(rules.unanchored))
 	}
 	pieces := []string{
 		"tok_abcd", "tok_ab", "tok_abcdefgh", "\ntok_wxyz\n", "gh_123", "xgh_1234", " gh_123", "key_a_end", "key_abc_end_end", "key__end",
@@ -449,12 +449,12 @@ func FuzzAnchoredRules(f *testing.F) {
 	})
 }
 
-// FuzzParseRules: a rule file comes from outside, so whatever it holds must
-// either be refused or give rules that scan without trouble, and a rule that
-// is anchored must find what its regex finds over the whole text.
+// FuzzParseRules: whatever a rule file holds must either be refused or give
+// rules that scan without trouble, and a rule that is anchored must find what
+// its regex finds over the whole text.
 func FuzzParseRules(f *testing.F) {
 	f.Add(defaultRules, []byte("token=Zq8Lm2Zr6Tx4Nb9Wc1Ke7 ghp_"+strings.Repeat("a1B2", 9)))
-	f.Add([]byte("scoring:\n  keywords: [token]\nrules:\n  - id: a\n    regex: '(?i)k[st]?ab(?:c|cd)e?[0-9]{2,4}$'\n  - id: b\n    keyword_value: true\n    regex: '^[a-f0-9]{8}$'\n    min_length: 8\n  - id: c\n    prefix: zz_\n    charset: a-z\n    length: 4\n  - id: d\n    regex: 'x'\n    validator: later\n"),
+	f.Add([]byte("scoring:\n  keywords: [token]\nrules:\n  - id: a\n    regex: '(?i)k[st]?ab(?:c|cd)e?[0-9]{2,4}$'\n  - id: b\n    keyword_value: true\n    regex: '^[a-f0-9]{8}$'\n    min_length: 8\n  - id: c\n    prefix: zz_\n    charset: a-z\n    length: 4\n  - id: d\n    regex: 'x'\n"),
 		[]byte("Kab12 kSabcd123\nzz_abcd token=0a1b2c3d \u212aab99"))
 	f.Add([]byte("rules:\n  - id: a\n    regex: '\\b[sr]k_(?:live|test)_[0-9A-Za-z]{4,}'\n    hints: [k_]\n  - id: b\n    regex: '[0-9]+:[a-z]+'\n"), []byte("sk_live_abcd rk_test_1234 12:ab"))
 	f.Fuzz(func(t *testing.T, file, data []byte) {
@@ -466,12 +466,7 @@ func FuzzParseRules(f *testing.F) {
 			return
 		}
 		if rules.Len() == 0 {
-			t.Fatal("a file with no usable rule was accepted")
-		}
-		for _, s := range rules.Skipped() {
-			if s.ID == "" || s.Reason == "" {
-				t.Fatalf("skipped %+v", s)
-			}
+			t.Fatal("a file with no rule was accepted")
 		}
 		anchored := anchoredScan(rules, data)
 		for _, rule := range rules.list {

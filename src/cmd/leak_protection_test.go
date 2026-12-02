@@ -25,11 +25,9 @@ import (
 	"github.com/phasehq/cli/internal/tunnel/engine"
 	"github.com/phasehq/cli/internal/tunnel/helper"
 	"github.com/phasehq/cli/pkg/censor"
-	"github.com/phasehq/cli/pkg/config"
 	"github.com/phasehq/cli/pkg/phase"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 	sdk "github.com/phasehq/golang-sdk/v2/phase"
-	gokeyring "github.com/zalando/go-keyring"
 )
 
 // downSession makes the process look like it runs inside a Phase AI session
@@ -251,49 +249,6 @@ func TestStatusLineSummarisesLeakProtection(t *testing.T) {
 	want = "censor (secrets in model traffic are replaced with placeholders); 2 secrets known; not inspected: *.cursor.sh, api.anthropic.com (tls_refused), cursor.sh, opencode.ai (hello_resumption, upstream_handshake_failed)"
 	if line != want {
 		t.Fatalf("status line:\n%s\n%s", line, want)
-	}
-}
-
-// The status line counts the pattern rules that are not applied and names
-// none: the ids are in the status JSON for whoever needs them. phase ai status
-// prints the line as the proxy's status says it.
-func TestStatusLineCountsSkippedRulesAndNamesNone(t *testing.T) {
-	status := remoteapi.LeakProtectionStatus{
-		Mode: "censor", SecretsKnown: 3, Unprotected: 1, RulesSkipped: 2, SkippedRules: []string{"later-format", "phase-user-token"},
-		InspectedHosts: []string{"api.anthropic.com"}, UnreadHosts: []string{"cursor.sh"},
-	}
-	want := "censor (secrets in model traffic are replaced with placeholders); 3 secrets known, 1 too short or plain to protect; 2 pattern rules skipped; not inspected: cursor.sh"
-	if line := leakProtectionSummary(status); line != want || strings.Contains(line, "later-format") || strings.Contains(line, "phase-user-token") {
-		t.Fatalf("status line:\n%s\n%s", line, want)
-	}
-	status.RulesSkipped, status.Unprotected, status.UnreadHosts = 1, 0, nil
-	if line := leakProtectionSummary(status); line != "censor (secrets in model traffic are replaced with placeholders); 3 secrets known; 1 pattern rule skipped" {
-		t.Fatalf("one rule: %s", line)
-	}
-
-	// The whole command, against a proxy whose status says so. It reads the
-	// setup and the login, so both point at files of the test's own.
-	directory := withHookRuntimeDirectory(t)
-	withAICAKeystore(t, gokeyring.ErrNotFound)
-	originalAIConfig, originalConfig := config.AIConfigPath, config.ConfigFilePath
-	config.AIConfigPath = filepath.Join(t.TempDir(), "ai.json")
-	config.ConfigFilePath = filepath.Join(t.TempDir(), "config.json")
-	t.Cleanup(func() { config.AIConfigPath, config.ConfigFilePath = originalAIConfig, originalConfig })
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.String() != "http://phase.invalid/v1/status" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`{"schemaVersion":1,"kind":"phase.ai.status","safeToPrint":true,"connections":[],` +
-			`"leakProtection":{"mode":"censor","secretsKnown":3,"unprotected":0,"inspectedHosts":["api.anthropic.com"],"unreadHosts":[],` +
-			`"rulesSkipped":2,"skippedRules":["later-format","phase-user-token"]}}`))
-	}))
-	t.Cleanup(proxy.Close)
-	hookProxyState(t, directory, strings.Replace(proxy.URL, "http://", "http://phase:"+leakTestCapability+"@", 1), os.Getpid())
-	rendered := renderAIStatus(context.Background())
-	if !strings.Contains(rendered, "Leaks:       censor (secrets in model traffic are replaced with placeholders); 3 secrets known; 2 pattern rules skipped\n") ||
-		strings.Contains(rendered, "later-format") {
-		t.Fatalf("phase ai status:\n%s", rendered)
 	}
 }
 

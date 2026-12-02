@@ -9,107 +9,38 @@ import (
 	"time"
 )
 
-// A rule file can come from a server newer than this binary. A rule it cannot
-// apply must cost that rule, be reported, and leave the rest of the file working.
-// One whose validator alone is unknown is applied without it, and reported too.
-func TestARuleFileSurvivesARuleItDoesNotUnderstand(t *testing.T) {
-	file := []byte(`
-scoring:
-  keywords: [token]
-  keyword_bonus: 30
-rules:
-  - id: known
-    regex: '\bknown_[a-z0-9]{20}\b'
-  - id: later-validator
-    regex: '\blater_[a-z0-9]{20}\b'
-    validator: luhn-2031
-  - id: later-action
-    regex: '\baction_[a-z0-9]{20}\b'
-    action: quarantine
-  - id: later-value
-    regex: '\bvalue_[a-z0-9]{20}\b'
-    score: {base: 60, ceiling: 90}
-  - id: later-list
-    regex: ['\blist_[a-z0-9]{20}\b', '\bother_[a-z0-9]{20}\b']
-  - id: later-kind
-    wordlist: [alpha, beta]
-  - id: later-syntax
-    regex: '\bsyntax_(?=[a-z])[a-z0-9]{20}'
-  - id: Odd Id
-    regex: '\boddid_[a-z0-9]{20}\b'
-  - id: odd-label
-    regex: '\blabel_[a-z0-9]{20}\b'
-    label: Odd Label
-  - id: later-field
-    regex: '\bfield_[a-z0-9]{20}\b'
-    severity: high
-  - id: by-keyword
-    keyword_value: true
-`)
-	rules, err := ParseRules(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// In the order of the file. The rule with an id that is no identifier is
-	// listed by its place, the eighth.
-	wantSkipped := []SkippedRule{
-		{ID: "later-validator", Reason: `unknown validator "luhn-2031": the rule is applied without it`},
-		{ID: "later-action", Reason: `unknown action "quarantine"`},
-		{ID: "later-value", Reason: "does not read"},
-		{ID: "later-list", Reason: "does not read"},
-		{ID: "later-kind", Reason: `unknown key "wordlist"`},
-		{ID: "later-syntax", Reason: "error parsing regexp"},
-		{ID: "rule #8", Reason: "its id is not"},
-		{ID: "odd-label", Reason: "label must be"},
-		{ID: "later-field", Reason: `unknown key "severity"`},
-	}
-	skipped := rules.Skipped()
-	if len(skipped) != len(wantSkipped) || rules.Len() != 3 {
-		t.Fatalf("%d rules, skipped %+v", rules.Len(), skipped)
-	}
-	for i, s := range skipped {
-		if want := wantSkipped[i]; s.ID != want.ID || !strings.Contains(s.Reason, want.Reason) || len(s.Reason) > 260 || strings.Contains(s.Reason, "\n") {
-			t.Errorf("skipped %+v, want %s with a reason holding %q", s, want.ID, want.Reason)
+// A rule this version cannot apply refuses the whole file, with an error that
+// names the rule (by its place when its id is no identifier) and why.
+func TestARuleItCannotApplyRefusesTheFile(t *testing.T) {
+	const known = "  - id: known\n    regex: '\\bknown_[a-z0-9]{20}\\b'\n"
+	for name, c := range map[string]struct{ rule, want string }{
+		"an unknown key":          {"  - id: later-field\n    regex: 'x{3}'\n    severity: high\n", `rule later-field: unknown key "severity"`},
+		"an unknown action":       {"  - id: later-action\n    regex: 'x{3}'\n    action: quarantine\n", `rule later-action: unknown action "quarantine"`},
+		"an uncompilable pattern": {"  - id: later-syntax\n    regex: '\\bsyntax_(?=[a-z])'\n", "rule later-syntax: error parsing regexp"},
+		"a map for a number":      {"  - id: later-value\n    regex: 'x{3}'\n    score: {base: 60}\n", "rule later-value: yaml: unmarshal errors"},
+		"a list for a string":     {"  - id: later-list\n    regex: ['x{3}', 'y{3}']\n", "rule later-list: yaml: unmarshal errors"},
+		"a bad id":                {"  - id: Odd Id\n    regex: 'x{3}'\n", `rule #2: its id "Odd Id" is not`},
+		"a bad label":             {"  - id: odd-label\n    regex: 'x{3}'\n    label: Odd Label\n", "rule odd-label: label must be"},
+		"an unknown validator":    {"  - id: later-validator\n    regex: 'x{3}'\n    validator: luhn-2031\n", `rule later-validator: unknown validator "luhn-2031"`},
+		"no keyword list":         {"  - id: by-keyword\n    keyword_value: true\n", "rule by-keyword: needs a keyword list"},
+	} {
+		rules, err := ParseRules([]byte("rules:\n" + known + c.rule))
+		if err == nil {
+			t.Errorf("%s: accepted with %d rules", name, rules.Len())
+		} else if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want it to hold %q", name, err, c.want)
 		}
 	}
-	// What Skipped returns is the caller's own.
-	skipped[0].ID = "changed"
-	if rules.Skipped()[0].ID == "changed" {
-		t.Fatal("Skipped handed out its own list")
-	}
-
-	key := newKey(t)
-	ix, err := NewIndex(key, IndexOptions{Rules: rules})
+	// Only refuses an id the file never had.
+	rules, err := ParseRules([]byte("rules:\n" + known))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tail := "a1b2c3d4e5f6g7h8i9j0"
-	text := "known_" + tail + " later_" + tail + " action_" + tail + " value_" + tail + " list_" + tail + " syntax_" + tail + " oddid_" + tail + " label_" + tail + " field_" + tail + " token=Zq8Lm2Zr6Tx4Nb9Wc1Ke7"
-	out, report := ix.Redact([]byte(text))
-	// The rule with the unknown validator is applied; the one with the unknown
-	// key, which may have been a constraint, is not.
-	want := "ph:known:1 ph:later_validator:1 action_" + tail + " value_" + tail + " list_" + tail + " syntax_" + tail + " oddid_" + tail + " label_" + tail + " field_" + tail + " token=ph:by_keyword:1"
-	if string(out) != want || report.Redacted != 3 {
-		t.Fatalf("got  %s\nwant %s", out, want)
-	}
-
-	// Only takes a rule that is applied though listed, passes over one the file
-	// had and this version left out, whatever its id, and still refuses an id
-	// the file never had.
-	limited, err := rules.Only("known", "later-validator", "later-action", "Odd Id")
-	if err != nil || limited.Len() != 2 || len(limited.Skipped()) != len(wantSkipped) {
-		t.Fatalf("%v %d", err, limited.Len())
-	}
-	if none, err := rules.Only("later-action"); err != nil || none.Len() != 0 {
-		t.Fatalf("a set of only skipped rules: %v", err)
-	} else if out, _ := ix.RedactWith([]byte(text), ScanOptions{Rules: none}); string(out) != text {
-		t.Fatalf("an empty set found something: %s", out)
+	if limited, err := rules.Only("known"); err != nil || limited.Len() != 1 {
+		t.Fatalf("%v", err)
 	}
 	if _, err := rules.Only("known", "never-there"); err == nil {
 		t.Fatal("an id the file never had was accepted")
-	}
-	if _, err := rules.Only("rule #8"); err == nil {
-		t.Fatal("the name a rule is listed by was taken for an id")
 	}
 }
 
@@ -118,12 +49,10 @@ func TestARuleFileThatCannotBeUsedIsAnError(t *testing.T) {
 		"not YAML":            "rules: [",
 		"no rules":            "scoring:\n  keywords: [token]\n",
 		"an empty list":       "rules: []\n",
-		"nothing usable":      "rules:\n  - id: a\n    regex: 'x{3}'\n    action: later\n  - id: b\n    regex: 'y{3}('\n",
 		"a rule with no id":   "rules:\n  - id: a\n    regex: 'abc[0-9]{3}'\n  - regex: 'def[0-9]{3}'\n",
 		"an id that is a map": "rules:\n  - id: {name: a}\n    regex: 'abc[0-9]{3}'\n",
 		"a rule not a map":    "rules:\n  - just text\n",
 		"an id twice":         "rules:\n  - id: a\n    regex: 'abc[0-9]{3}'\n  - id: a\n    regex: 'def[0-9]{3}'\n",
-		"a skipped id twice":  "rules:\n  - id: a\n    regex: 'abc[0-9]{3}'\n  - id: b\n    action: later\n    regex: 'x'\n  - id: b\n    regex: 'def[0-9]{3}'\n",
 		"a bad ignore list":   "scoring:\n  ignore_patterns: ['abcd(']\nrules:\n  - id: a\n    regex: 'abc[0-9]{3}'\n",
 		"scoring of a kind":   "scoring:\n  keyword_bonus: plenty\nrules:\n  - id: a\n    regex: 'abc[0-9]{3}'\n",
 	} {
@@ -131,19 +60,10 @@ func TestARuleFileThatCannotBeUsedIsAnError(t *testing.T) {
 			t.Errorf("%s: accepted with %d rules", name, rules.Len())
 		}
 	}
-	_, err := ParseRules([]byte("rules:\n  - id: a\n    regex: 'x{3}'\n    action: later\n  - id: b\n    regex: 'y{3}('\n"))
-	if err == nil || !strings.Contains(err.Error(), "no usable rules") || !strings.Contains(err.Error(), "2 skipped") || !strings.Contains(err.Error(), `unknown action "later"`) {
-		t.Fatalf("%v", err)
-	}
-	// A keyword rule in a file without keywords cannot do anything.
-	rules, err := ParseRules([]byte("rules:\n  - id: a\n    regex: 'abc[0-9]{3}'\n  - id: k\n    keyword_value: true\n"))
-	if err != nil || rules.Len() != 1 || len(rules.Skipped()) != 1 || rules.Skipped()[0].ID != "k" {
-		t.Fatalf("%v %+v", err, rules.Skipped())
-	}
 	// The names validators had before still load.
-	rules, err = ParseRules([]byte("rules:\n  - id: a\n    regex: '\\bgh[pousr]_[A-Za-z0-9]{36}\\b'\n    validator: github-checksum\n  - id: b\n    regex: '\\bAKIA[0-9A-Z]{16}\\b'\n    validator: aws-key-id\n"))
-	if err != nil || rules.Len() != 2 || len(rules.Skipped()) != 0 {
-		t.Fatalf("%v %+v", err, rules.Skipped())
+	rules, err := ParseRules([]byte("rules:\n  - id: a\n    regex: '\\bgh[pousr]_[A-Za-z0-9]{36}\\b'\n    validator: github-checksum\n  - id: b\n    regex: '\\bAKIA[0-9A-Z]{16}\\b'\n    validator: aws-key-id\n"))
+	if err != nil || rules.Len() != 2 {
+		t.Fatalf("%v", err)
 	}
 }
 
@@ -276,69 +196,38 @@ func TestARuleFileCannotQuietlySwitchProtectionOff(t *testing.T) {
 		t.Fatalf("keyword_bonus: 0 was not kept: %v", err)
 	}
 
-	// A validator this version does not know: the rule is applied without it,
-	// since a validator only ever adds, and listed.
-	renamed, err := ParseRules(change("validator: github_crc32", "validator: github_crc32_v2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	skipped := renamed.Skipped()
-	if len(skipped) != 1 || skipped[0].ID != "github-classic-token" || skipped[0].Reason != `unknown validator "github_crc32_v2": the rule is applied without it` || renamed.Len() != DefaultRules().Len() {
-		t.Fatalf("a renamed validator: %d rules, %+v", renamed.Len(), skipped)
-	}
-	if out := scan(renamed); out != scan(DefaultRules()) {
-		t.Fatalf("a renamed validator switched the rule off: %s", out)
-	}
-	ix, _ := NewIndex(newKey(t), IndexOptions{Rules: renamed})
-	if _, report := ix.Redact([]byte("clone with " + classic)); len(report.Findings) != 1 || report.Findings[0].Score != 60 {
-		t.Fatalf("without its validator the rule scores as one that has none: %+v", report.Findings)
-	}
-
-	// A key this version does not know may be a constraint: the rule is left
-	// out, and listed, never applied without the constraint.
-	typo, err := ParseRules(change("    regex: '\\bhf_[A-Za-z]{34}\\b'\n    min_entropy: 3.0", "    regex: '\\bhf_[A-Za-z]{34}\\b'\n    min_entorpy: 3.0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	skipped = typo.Skipped()
-	if len(skipped) != 1 || skipped[0].ID != "huggingface-token" || skipped[0].Reason != `unknown key "min_entorpy"` || typo.Len() != DefaultRules().Len()-1 {
-		t.Fatalf("a misspelt key: %d rules, %+v", typo.Len(), skipped)
-	}
-	if out := scan(typo); !strings.Contains(out, hugging) || strings.Contains(out, classic) {
-		t.Fatalf("a misspelt key: %s", out)
-	}
-
-	// An id is a plain identifier, or the rule is left out and listed by its
-	// place: nothing a file calls a rule reaches whoever prints the list.
-	hostile, err := ParseRules([]byte("rules:\n  - id: \"x\\e[31mRED\\n\\tinjected line\"\n    regex: 'abc[0-9]{3}'\n  - id: UPPER\n    regex: 'ghi[0-9]{3}'\n    validator: \"\\e[2Jnope\\u202e\"\n" +
-		"  - id: " + strings.Repeat("a", 65) + "\n    regex: 'jkl[0-9]{3}'\n  - id: -dash\n    regex: 'mno[0-9]{3}'\n  - id: ok\n    regex: 'def[0-9]{3}'\n    validator: \"\\e[2Jnope\\u202e\\0\"\n  - id: ok-2\n    regex: 'pqr[0-9]{3}'\n    score: \"\\e[1mbold\"\n"))
-	if err != nil || hostile.Len() != 1 {
-		t.Fatalf("%v", err)
-	}
-	skipped = hostile.Skipped()
-	if len(skipped) != 6 || skipped[0].ID != "rule #1" || skipped[1].ID != "rule #2" || skipped[2].ID != "rule #3" || skipped[3].ID != "rule #4" || skipped[4].ID != "ok" || skipped[5].ID != "ok-2" {
-		t.Fatalf("%+v", skipped)
-	}
-	printable := regexp.MustCompile(`^[ -~]+$`)
-	for _, s := range skipped {
-		if !printable.MatchString(s.ID) || !printable.MatchString(s.Reason) {
-			t.Errorf("a listed rule holds what does not print: %q %q", s.ID, s.Reason)
+	// A validator this version does not know, or a misspelt key, refuses the
+	// file and names the rule.
+	for _, c := range []struct {
+		file []byte
+		want string
+	}{
+		{change("validator: github_crc32", "validator: github_crc32_v2"), `rule github-classic-token: unknown validator "github_crc32_v2"`},
+		{change("    regex: '\\bhf_[A-Za-z]{34}\\b'\n    min_entropy: 3.0", "    regex: '\\bhf_[A-Za-z]{34}\\b'\n    min_entorpy: 3.0"), `rule huggingface-token: unknown key "min_entorpy"`},
+	} {
+		if _, err := ParseRules(c.file); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v, want it to hold %q", err, c.want)
 		}
 	}
-	if !strings.Contains(skipped[4].Reason, `nope`) || !strings.Contains(skipped[4].Reason, "applied without it") {
-		t.Errorf("%+v", skipped[4])
+
+	// An id is a plain identifier, or the file is refused naming the rule by
+	// its place, and the error prints.
+	printable := regexp.MustCompile(`^[ -~]+$`)
+	if _, err := ParseRules([]byte("rules:\n  - id: ok\n    regex: 'def[0-9]{3}'\n  - id: \"x\\e[31mRED\\n\\tinjected line\"\n    regex: 'abc[0-9]{3}'\n")); err == nil ||
+		!strings.HasPrefix(err.Error(), "rule #2: ") || !printable.MatchString(err.Error()) {
+		t.Errorf("a hostile id: %q", err)
 	}
 	if _, err := ParseRules([]byte("rules:\n  - id: \"a\\e[31m\"\n    regex: 'abc'\n  - id: \"a\\e[31m\"\n    regex: 'def'\n")); err == nil || !printable.MatchString(err.Error()) {
 		t.Errorf("an id twice: %q", err)
 	}
 	for _, id := range []string{"a", "0", "a-b", "a1", "1a", strings.Repeat("a", 64), "github-classic-token"} {
-		if rules, err := ParseRules([]byte("rules:\n  - id: " + id + "\n    regex: 'abc[0-9]{3}'\n")); err != nil || len(rules.Skipped()) != 0 {
+		if _, err := ParseRules([]byte("rules:\n  - id: " + id + "\n    regex: 'abc[0-9]{3}'\n")); err != nil {
 			t.Errorf("the id %s was refused: %v", id, err)
 		}
 	}
 	for _, id := range []string{"A", "a_b", "a.b", "a b", "-a", "é", strings.Repeat("a", 65)} {
-		if rules, err := ParseRules([]byte("rules:\n  - id: ok\n    regex: 'def[0-9]{3}'\n  - id: \"" + id + "\"\n    regex: 'abc[0-9]{3}'\n")); err != nil || len(rules.Skipped()) != 1 || rules.Skipped()[0].ID != "rule #2" {
-			t.Errorf("the id %q was taken: %v", id, err)
+		if _, err := ParseRules([]byte("rules:\n  - id: ok\n    regex: 'def[0-9]{3}'\n  - id: \"" + id + "\"\n    regex: 'abc[0-9]{3}'\n")); err == nil || !strings.HasPrefix(err.Error(), "rule #2: its id") {
+			t.Errorf("the id %q: %v", id, err)
 		}
 	}
 }
@@ -415,10 +304,10 @@ func TestARuleFileIsBounded(t *testing.T) {
 	}
 }
 
-// TestDamagedRuleFilesAreRefusedOrUsable: a rule file comes from outside. The
-// shipped one, damaged in every way a file gets damaged and with odd values
-// swapped in, is either refused or gives rules that scan, and neither takes
-// long: ParseRules never panics on what it is given.
+// TestDamagedRuleFilesAreRefusedOrUsable: the shipped rule file, damaged in
+// every way a file gets damaged and with odd values swapped in, is either
+// refused or gives rules that scan, and neither takes long: ParseRules never
+// panics on what it is given.
 func TestDamagedRuleFilesAreRefusedOrUsable(t *testing.T) {
 	rounds := 600
 	if raceEnabled || testing.Short() {
@@ -479,12 +368,7 @@ func TestDamagedRuleFilesAreRefusedOrUsable(t *testing.T) {
 		}
 		parsed++
 		if rules.Len() == 0 {
-			t.Fatal("a file with no usable rule was accepted")
-		}
-		for _, s := range rules.Skipped() {
-			if s.ID == "" || s.Reason == "" || strings.ContainsAny(s.ID+s.Reason, "\x1b\n\r\t\x00") {
-				t.Fatalf("a listed rule: %q %q", s.ID, s.Reason)
-			}
+			t.Fatal("a file with no rule was accepted")
 		}
 		ix, err := NewIndex(newKey(t), IndexOptions{Rules: rules})
 		if err != nil {

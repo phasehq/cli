@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -84,7 +83,6 @@ type Rule struct {
 	run      *[256]bool // the token's alphabet, for a rule whose match is extended over its run
 	own      [][]byte   // its own keywords, in lower case
 	except   [][]byte   // the words that cancel them
-	note     string     // why Skipped lists the rule although it is applied
 
 	// Set when every match begins with one of a few literals, as a token's does
 	// with its prefix: the regex is then tried only where one of them is found.
@@ -121,25 +119,12 @@ type Scoring struct {
 	IgnorePatterns   []string `yaml:"ignore_patterns"`
 }
 
-// SkippedRule is a rule of a parsed file that this version cannot apply as the
-// file has it, and why. Nearly always the rule is left out; one whose validator
-// alone is unknown is applied without it, and its reason says so. ID is the
-// rule's id, or "rule #n" for the n-th rule of the file when its id is not a
-// plain identifier, and Reason holds printable text only: both are meant to be
-// shown to whoever loaded the file.
-type SkippedRule struct {
-	ID     string `json:"id"`
-	Reason string `json:"reason"`
-}
-
 // Rules is a compiled rule file.
 type Rules struct {
 	list           []*Rule // regex and prefix rules, in file order
 	keywordRules   []*Rule
 	unanchored     []*Rule     // the rules of list that run over the whole text
 	literals       *literalSet // where the other rules of list can begin, and the keywords
-	skipped        []SkippedRule
-	leftOut        []string // the ids, as the file has them, of the rules that are not applied
 	scoring        Scoring
 	keywords       *keywordSet
 	ignoreValues   map[string]bool
@@ -179,10 +164,8 @@ func (r *Rules) index() {
 }
 
 // Only returns the rules whose ids are given, sharing everything else. An id
-// the file never had is an error, so a typo never silently drops a rule; an id
-// whose rule was skipped when the file was parsed is left out without one, and
-// stays listed by Skipped. The result can be passed in ScanOptions.Rules to
-// restrict one call.
+// the file never had is an error, so a typo never silently drops a rule. The
+// result can be passed in ScanOptions.Rules to restrict one call.
 func (r *Rules) Only(ids ...string) (*Rules, error) {
 	want := map[string]bool{}
 	for _, id := range ids {
@@ -202,30 +185,12 @@ func (r *Rules) Only(ids ...string) (*Rules, error) {
 			delete(want, rule.ID)
 		}
 	}
-	for _, id := range r.leftOut {
-		delete(want, id)
-	}
 	for id := range want {
 		return nil, fmt.Errorf("no rule has the id %s", id)
 	}
 	subset.index()
 	subset.tag = rulesTags.Add(1)
 	return &subset, nil
-}
-
-// Skipped lists the rules of the parsed file that this version cannot apply as
-// the file has them. Left out: a rule with an action or a key it does not know,
-// a pattern it cannot compile, a field holding a kind of value it does not
-// read, or an id that is not a plain identifier. Applied, without its
-// validator: a rule naming a validator it does not know, since a validator only
-// ever adds confidence. The other rules of the file apply as usual. The file
-// may come from a server newer than this binary, so whoever loads one should
-// report what is listed here.
-func (r *Rules) Skipped() []SkippedRule {
-	if r == nil {
-		return nil
-	}
-	return append([]SkippedRule(nil), r.skipped...)
 }
 
 // DefaultRules are the rules shipped with the CLI. They are compiled once and,
@@ -236,11 +201,6 @@ var defaultRulesOnce = sync.OnceValue(func() *Rules {
 	rules, err := ParseRules(defaultRules)
 	if err != nil {
 		panic("censor: the shipped rules do not compile: " + err.Error())
-	}
-	// Leaving a rule out is for files newer than the binary; the shipped file
-	// is exactly as old.
-	if len(rules.skipped) > 0 {
-		panic("censor: the shipped rule " + rules.skipped[0].ID + " does not compile: " + rules.skipped[0].Reason)
 	}
 	return rules
 })
@@ -308,11 +268,13 @@ func (f scoringFile) scoring() Scoring {
 	return scoring
 }
 
-// ParseRules compiles a YAML (or JSON) rule file. A rule this version cannot
-// apply is left out and listed by Skipped rather than failing the file. What
-// would quietly switch protection off is an error instead: a file with no
-// usable rule or more than 512 rules, a rule without an id, two rules with one
-// id, and an ignore entry so short, or an ignore pattern so wide, that it
+// ParseRules compiles a YAML (or JSON) rule file. The file ships in the same
+// binary as the matcher, so anything in it this version cannot apply is an
+// error naming the rule: a key, action or validator it does not know, a
+// pattern it cannot compile, a field holding a kind of value it does not read,
+// or an id that is not a plain identifier. So is what would quietly switch
+// protection off: a file with no rules or more than 512 rules, two rules with
+// one id, and an ignore entry so short, or an ignore pattern so wide, that it
 // matches nearly every value.
 func ParseRules(content []byte) (*Rules, error) {
 	var file struct {
@@ -360,46 +322,38 @@ func ParseRules(content []byte) (*Rules, error) {
 	}
 	seen := map[string]bool{}
 	for i := range file.Rules {
-		// Each rule is decoded on its own, so a value of a kind this version
-		// does not read costs that rule and not the file.
 		rule := &Rule{}
 		decodeErr := file.Rules[i].Decode(rule)
+		// A rule is named by its id, or by its place in the file when the id
+		// is not a plain identifier.
+		name := "rule #" + strconv.Itoa(i+1)
+		if ruleID.MatchString(rule.ID) {
+			name = "rule " + rule.ID
+		}
+		if decodeErr != nil {
+			return nil, fmt.Errorf("%s: %w", name, decodeErr)
+		}
 		if rule.ID == "" {
-			return nil, errors.New("every rule needs an id")
+			return nil, fmt.Errorf("%s: every rule needs an id", name)
+		}
+		if !ruleID.MatchString(rule.ID) {
+			return nil, fmt.Errorf("%s: its id %q is not 1 to 64 of a-z, 0-9 and '-', beginning with a letter or digit", name, truncate(rule.ID))
 		}
 		if seen[rule.ID] {
-			return nil, fmt.Errorf("rule id %q appears twice", truncate(rule.ID))
+			return nil, fmt.Errorf("rule id %q appears twice", rule.ID)
 		}
 		seen[rule.ID] = true
-		// What Skipped lists gets printed by whoever loaded the file, so an id
-		// that is not a plain identifier is never handed on: the rule is left
-		// out and listed by its place in the file.
-		listed, err := rule.ID, decodeErr
-		if !ruleID.MatchString(rule.ID) {
-			listed = "rule #" + strconv.Itoa(i+1)
-			err = errors.New("its id is not 1 to 64 of a-z, 0-9 and '-', beginning with a letter or digit")
+		// A key this version does not know may be a constraint, as a misspelt
+		// min_entropy is: applying the rule without it could replace what the
+		// rule was written to leave alone.
+		if key, unknown := unknownKey(&file.Rules[i]); unknown {
+			return nil, fmt.Errorf("%s: unknown key %q", name, truncate(key))
 		}
-		if err == nil {
-			// A key this version does not know may be a constraint, as a
-			// misspelt min_entropy is: applying the rule without it could
-			// replace what the rule was written to leave alone.
-			if key, unknown := unknownKey(&file.Rules[i]); unknown {
-				err = fmt.Errorf("unknown key %q", truncate(key))
-			}
+		if err := rule.compile(); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		if err == nil {
-			err = rule.compile()
-		}
-		if err == nil && rule.KeywordValue && rules.keywords.empty() {
-			err = errors.New("needs a keyword list")
-		}
-		if err != nil {
-			rules.skipped = append(rules.skipped, SkippedRule{ID: listed, Reason: skipReason(err)})
-			rules.leftOut = append(rules.leftOut, rule.ID)
-			continue
-		}
-		if rule.note != "" {
-			rules.skipped = append(rules.skipped, SkippedRule{ID: listed, Reason: shorten(rule.note)})
+		if rule.KeywordValue && rules.keywords.empty() {
+			return nil, fmt.Errorf("%s: needs a keyword list", name)
 		}
 		if rule.KeywordValue {
 			// Keyword rules come after the others wherever two rules tie.
@@ -415,10 +369,6 @@ func ParseRules(content []byte) (*Rules, error) {
 	rules.labels = map[string]bool{}
 	for _, rule := range append(append([]*Rule(nil), rules.list...), rules.keywordRules...) {
 		rules.labels[rule.Label] = true
-	}
-	if rules.Len() == 0 {
-		first := rules.skipped[0]
-		return nil, fmt.Errorf("the rule file has no usable rules: %d skipped, the first %s (%s)", len(rules.skipped), first.ID, first.Reason)
 	}
 	rules.index()
 	return rules, nil
@@ -445,35 +395,6 @@ func unknownKey(node *yaml.Node) (string, bool) {
 	return "", false
 }
 
-// skipReason says in one line why a rule was left out.
-func skipReason(err error) string {
-	var typeErr *yaml.TypeError
-	if errors.As(err, &typeErr) && len(typeErr.Errors) > 0 {
-		return "a field holds a value this version does not read: " + shorten(typeErr.Errors[0])
-	}
-	return shorten(err.Error())
-}
-
-// shorten makes text from a rule file fit to show: one line, of printable
-// characters only, and not long.
-func shorten(text string) string {
-	const limit = 200
-	text = strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsSpace(r):
-			return ' '
-		case r == utf8.RuneError || !unicode.IsPrint(r):
-			return -1
-		}
-		return r
-	}, text)
-	text = strings.Join(strings.Fields(text), " ")
-	if len(text) > limit {
-		return strings.ToValidUTF8(text[:limit], "") + "..."
-	}
-	return text
-}
-
 func intOr(value *int, fallback int) int {
 	if value == nil {
 		return fallback
@@ -481,7 +402,7 @@ func intOr(value *int, fallback int) int {
 	return *value
 }
 
-// compile readies one rule. Its error is the reason the rule is skipped.
+// compile readies one rule. Its error is why the file is refused.
 func (rule *Rule) compile() error {
 	if rule.Action == "" {
 		rule.Action = "redact"
@@ -505,10 +426,7 @@ func (rule *Rule) compile() error {
 	if rule.Validator != "" {
 		validate, ok := validators[rule.Validator]
 		if !ok {
-			// A validator only ever adds confidence, so the rule is worth
-			// applying without one this version does not know. Leaving it out
-			// would let a file that renames a validator switch the rule off.
-			rule.note = fmt.Sprintf("unknown validator %q: the rule is applied without it", rule.Validator)
+			return fmt.Errorf("unknown validator %q", rule.Validator)
 		}
 		rule.validate = validate
 	}

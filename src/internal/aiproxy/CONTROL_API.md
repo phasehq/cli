@@ -790,14 +790,6 @@ Content-Type: application/json
   connections or requests away, and it is counted whether or not the service
   took the hello. `passedThrough` counts the connections handed over unread,
   by reason, `tls_refused` for tunnels opened in a window.
-- A rule file can be newer or older than the binary. A pattern rule in it
-  that this version cannot apply, and one of Phase's own token rules that it
-  does not hold, never stop the proxy: the rules that do apply still protect,
-  and status adds `"rulesSkipped": 2, "skippedRules": ["<rule id>", ...]`.
-  `rulesSkipped` counts them all; `skippedRules` names at most 64, and only
-  ids that are plain identifiers. Both members are absent when every rule
-  applies, as with the rule file the CLI ships. `phase ai status` adds
-  `; 2 pattern rules skipped` to its `Leaks:` line and names none.
 - `canary` is present once the proxy has replaced the Phase canary in a
   request since it started: `{"code":"482917","seenAt":"2026-12-01T09:14:03Z","tool":"cursor","host":"api2.cursor.sh"}`.
   The Phase canary is a fixed value that is no secret, which a person sends

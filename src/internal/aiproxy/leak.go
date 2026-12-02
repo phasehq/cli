@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"reflect"
 	"slices"
@@ -80,9 +81,6 @@ type leakGuard struct {
 	// Phase's own token formats. Elsewhere a pattern rule could fire on the
 	// harness's own login or telemetry token and break it.
 	limitedRules *censor.Rules
-	// skipped are the pattern rules this proxy is not applying. Status counts
-	// and names them.
-	skipped []censor.SkippedRule
 
 	// matches remembers what the table says about the hosts seen, per flow, so
 	// the check every request makes allocates nothing.
@@ -169,14 +167,8 @@ func newLeakGuard(mode string) (*leakGuard, error) {
 	return newLeakGuardWithRules(mode, censor.DefaultRules())
 }
 
-// leakRuleAbsent is why a rule the proxy depends on is not applied when its
-// rule file does not hold it.
-const leakRuleAbsent = "the rule file does not hold this rule"
-
-// newLeakGuardWithRules makes the guard for a rule file. The file can be
-// newer or older than the binary, so a rule in it that this version cannot
-// apply, and a Phase token rule it does not hold, never stop the proxy: the
-// rules that do apply still protect, and status says what was left out.
+// newLeakGuardWithRules makes the guard for a rule file, which has to hold
+// every one of Phase's own token rules.
 func newLeakGuardWithRules(mode string, rules *censor.Rules) (*leakGuard, error) {
 	inventory, err := phaseproxy.MemoryInventory()
 	if err != nil {
@@ -233,13 +225,12 @@ func newLeakGuardWithInventory(mode string, rules *censor.Rules, inventory *phas
 	if err != nil {
 		return nil, err
 	}
-	limited, absent, err := phaseTokenRuleSet(rules)
+	limited, err := rules.Only(phaseTokenRules...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the rule file lacks one of Phase's token rules: %w", err)
 	}
 	guard := &leakGuard{
 		mode: leakModeFrom(mode), hosts: defaultLeakHosts, identity: identity, principal: principal, key: key, index: index, inventory: inventory, limitedRules: limited,
-		skipped:     append(rules.Skipped(), absent...),
 		unprotected: map[string]struct{}{}, partial: map[string]struct{}{}, keyNamed: map[string]struct{}{}, peerMemory: newPeerMemory(),
 		passing: newUnreadTools(),
 	}
@@ -340,44 +331,6 @@ func (g *leakGuard) place(stated phaseproxy.InventoryIdentity) (leakPlace, error
 	}
 	key, err := g.guests.key(stated)
 	return leakPlace{key: key}, err
-}
-
-// phaseTokenRuleSet returns the rules that run on every path of an inspected
-// host: Phase's own token formats, as far as the rule file holds them. A rule
-// the file does not hold is returned as left out. One the file holds and this
-// version could not apply is left out too, and is already among the file's
-// skipped rules.
-func phaseTokenRuleSet(rules *censor.Rules) (*censor.Rules, []censor.SkippedRule, error) {
-	var held []string
-	var absent []censor.SkippedRule
-	for _, id := range phaseTokenRules {
-		one, err := rules.Only(id)
-		switch {
-		case err != nil:
-			// Only refuses an id the file never had.
-			absent = append(absent, censor.SkippedRule{ID: id, Reason: leakRuleAbsent})
-		case one.Len() > 0:
-			held = append(held, id)
-		}
-	}
-	limited, err := rules.Only(held...)
-	return limited, absent, err
-}
-
-// maxStatusRules bounds the rule ids status names; the count goes on past it.
-const maxStatusRules = 64
-
-// skippedRuleIDs names the rules that are not applied, for status. An id is
-// text from the rule file, so only one that is a plain identifier is named.
-func (g *leakGuard) skippedRuleIDs() []string {
-	var ids []string
-	for _, rule := range g.skipped {
-		if len(ids) < maxStatusRules && controlIdentifier.MatchString(rule.ID) && !slices.Contains(ids, rule.ID) {
-			ids = append(ids, rule.ID)
-		}
-	}
-	sort.Strings(ids)
-	return ids
 }
 
 // scanOptionsFor applies every rule where conversation content travels and
@@ -729,7 +682,6 @@ func (g *leakGuard) status() *remoteapi.LeakProtectionStatus {
 	unprotected, partial := g.unprotectedCount()
 	status := &remoteapi.LeakProtectionStatus{
 		Mode: g.mode, SecretsKnown: g.index.Stats().Secrets, Unprotected: unprotected, Partial: partial,
-		RulesSkipped: len(g.skipped), SkippedRules: g.skippedRuleIDs(),
 		Inventory: g.inventoryStatus(), UnreadTools: g.passing.list(),
 		Canary: g.canarySeen(),
 	}

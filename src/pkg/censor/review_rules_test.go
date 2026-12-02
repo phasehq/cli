@@ -138,8 +138,8 @@ func TestATokenThatRunsOnIsReplacedWhole(t *testing.T) {
 	// The option that does it, on a rule of a file's own: with a charset the run
 	// is followed, and without one the rule matches what it always did.
 	rules, err := ParseRules([]byte("rules:\n  - id: with-run\n    regex: '\\bzz_[0-9a-f]{8}'\n    charset: 0-9a-f\n  - id: without\n    regex: '\\byy_[0-9a-f]{8}'\n  - id: by-prefix\n    prefix: xx_\n    charset: 0-9a-f\n    length: 8\n"))
-	if err != nil || len(rules.Skipped()) != 0 {
-		t.Fatalf("%v %+v", err, rules.Skipped())
+	if err != nil {
+		t.Fatal(err)
 	}
 	out, _ := ix.RedactWith([]byte("zz_0123456789abcdef yy_0123456789abcdef xx_0123456789abcdef zz_01234567."), ScanOptions{Rules: rules})
 	if string(out) != "ph:with_run:1 ph:without:189abcdef ph:by_prefix:1 ph:with_run:2." {
@@ -214,8 +214,8 @@ func TestGoogleKeysAreReportedUnlessTheNameSaysGemini(t *testing.T) {
 	// The option, on a rule of a file's own: its keywords are used instead of the
 	// general ones, and an exception cancels them within one name.
 	rules, err := ParseRules([]byte("scoring:\n  keywords: [token]\nrules:\n  - id: own\n    regex: '\\bzz_[0-9]{8}\\b'\n    score: 40\n    keywords: [special]\n    keywords_except: [public]\n  - id: general\n    regex: '\\byy_[0-9]{8}\\b'\n    score: 40\n  - id: by-keyword\n    keyword_value: true\n    min_length: 8\n    score: 20\n"))
-	if err != nil || len(rules.Skipped()) != 0 {
-		t.Fatalf("%v %+v", err, rules.Skipped())
+	if err != nil {
+		t.Fatal(err)
 	}
 	for text, want := range map[string]string{
 		"token zz_12345678":          "token zz_12345678",
@@ -238,7 +238,7 @@ func TestGoogleKeysAreReportedUnlessTheNameSaysGemini(t *testing.T) {
 		"an empty exception":           "rules:\n  - id: a\n    regex: 'abc[0-9]{3}'\n    keywords: [abc]\n    keywords_except: ['']\n  - id: b\n    regex: 'def[0-9]{3}'\n",
 		"an exception and no keywords": "rules:\n  - id: a\n    regex: 'abc[0-9]{3}'\n    keywords_except: [public]\n  - id: b\n    regex: 'def[0-9]{3}'\n",
 	} {
-		if rules, err := ParseRules([]byte(file)); err != nil || rules.Len() != 1 || len(rules.Skipped()) != 1 || rules.Skipped()[0].ID != "a" {
+		if _, err := ParseRules([]byte(file)); err == nil || !strings.HasPrefix(err.Error(), "rule a: ") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

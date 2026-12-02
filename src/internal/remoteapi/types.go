@@ -190,12 +190,6 @@ type LeakProtectionStatus struct {
 	// MirroredHosts counts how the connections went to each host that is sent
 	// a copy of its client's TLS hello.
 	MirroredHosts []MirroredHostStatus `json:"mirroredHosts,omitempty"`
-	// RulesSkipped counts the pattern rules the proxy is not applying: rules
-	// of its rule file that this version cannot apply, and rules it depends
-	// on that the file does not hold. SkippedRules names them by rule id.
-	// Both are absent when every rule applies, as with the shipped file.
-	RulesSkipped int      `json:"rulesSkipped,omitempty"`
-	SkippedRules []string `json:"skippedRules,omitempty"`
 	// Inventory says whether the values the proxy knows outlive it.
 	Inventory *LeakInventoryStatus `json:"inventory,omitempty"`
 	// UnreadTools lists the AI tools whose model traffic is passing unread at

@@ -234,9 +234,6 @@ func leakProtectionSummary(status remoteapi.LeakProtectionStatus) string {
 	if status.Inventory != nil {
 		line += "; " + leakInventorySummary(*status.Inventory)
 	}
-	if status.RulesSkipped > 0 {
-		line += fmt.Sprintf("; %d pattern %s skipped", status.RulesSkipped, plural(status.RulesSkipped, "rule", "rules"))
-	}
 	for _, unread := range status.UnreadTools {
 		why, _ := unreadWhy(leakguard.UnreadTool{Tool: unread.Tool, Host: unread.Host, Reason: unread.Reason})
 		line += fmt.Sprintf("; %s's model traffic is not being read (%s)", leakToolName(unread.Tool), why)

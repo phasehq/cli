@@ -728,9 +728,6 @@ func TestAFailedChecksumNeverSavesAToken(t *testing.T) {
 // plain form.
 func TestShippedRulesAreWellFormed(t *testing.T) {
 	rules := DefaultRules()
-	if skipped := rules.Skipped(); len(skipped) != 0 {
-		t.Fatalf("shipped rules were skipped: %+v", skipped)
-	}
 	label := regexp.MustCompile(`^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$`)
 	for _, rule := range append(append([]*Rule(nil), rules.list...), rules.keywordRules...) {
 		if !label.MatchString(rule.Label) {
