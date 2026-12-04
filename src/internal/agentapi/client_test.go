@@ -993,6 +993,10 @@ func TestAPIErrorKeepsThePositionsOfTheEventsARefusalNames(t *testing.T) {
 		{name: "a position that is not whole", details: `{"eventIndexes":[0.5]}`},
 		{name: "a position before the batch", details: `{"eventIndexes":[0,-1]}`},
 		{name: "one position before the batch", details: `{"eventIndex":-1}`},
+		{name: "a position that is null", details: `{"eventIndexes":[null]}`},
+		{name: "a null among positions", details: `{"eventIndexes":[2,null]}`},
+		{name: "one position that is null", details: `{"eventIndex":null}`},
+		{name: "positions that are null", details: `{"eventIndexes":null}`},
 		{name: "more positions than a batch holds", details: `{"eventIndexes":[` + strings.Repeat("0,", maxRefusedEventIndexes) + `0]}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {

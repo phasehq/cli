@@ -341,24 +341,28 @@ func decodeAPIError(statusCode int, payload []byte, headers http.Header) error {
 // "eventIndexes" of a refusal that names several, or the one "eventIndex" of
 // an event that is malformed. Nothing else of the details is kept.
 func refusedEventIndexes(details json.RawMessage) []int {
+	// A null is not a position: read into an int it would be 0, the first
+	// event of the batch.
 	var named struct {
-		EventIndexes []int `json:"eventIndexes"`
-		EventIndex   *int  `json:"eventIndex"`
+		EventIndexes []*int `json:"eventIndexes"`
+		EventIndex   *int   `json:"eventIndex"`
 	}
 	if len(details) == 0 || json.Unmarshal(details, &named) != nil {
 		return nil
 	}
-	indexes := named.EventIndexes
+	positions := named.EventIndexes
 	if named.EventIndex != nil {
-		indexes = append(indexes, *named.EventIndex)
+		positions = append(positions, named.EventIndex)
 	}
-	if len(indexes) > maxRefusedEventIndexes {
+	if len(positions) == 0 || len(positions) > maxRefusedEventIndexes {
 		return nil
 	}
-	for _, index := range indexes {
-		if index < 0 {
+	indexes := make([]int, 0, len(positions))
+	for _, position := range positions {
+		if position == nil || *position < 0 {
 			return nil
 		}
+		indexes = append(indexes, *position)
 	}
 	return indexes
 }
