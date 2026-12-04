@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -921,6 +922,62 @@ func TestStoppingRulesMatchAPathWithAJSONEnding(t *testing.T) {
 // The real transports report the error a request body ended with, so the
 // proxy can tell a body it ended itself from a service that is down; and the
 // service never receives the part that names the method.
+// A blank line ends a part's head, whichever line end the body uses, and it is
+// found in one pass over the bytes.
+func TestBlankLineIsFoundWhicheverLineEndABodyUses(t *testing.T) {
+	for _, test := range []struct {
+		data          string
+		index, length int
+	}{
+		{data: "", index: -1},
+		{data: "\n", index: -1},
+		{data: "a\r\n", index: -1},
+		{data: "a\nb\r\nc", index: -1},
+		{data: "\n\r", index: -1},
+		{data: "\n\n", index: 0, length: 2},
+		{data: "\n\r\n", index: 0, length: 3},
+		{data: "a: b\r\n\r\nbody\n\n", index: 5, length: 3},
+		{data: "a: b\nc: d\n\nbody\r\n\r\n", index: 9, length: 2},
+		{data: "a\r\r\n\nb", index: 3, length: 2},
+		{data: "a\n\rb\n\n", index: 4, length: 2},
+	} {
+		if index, length := blankLine([]byte(test.data)); index != test.index || (index >= 0 && length != test.length) {
+			t.Errorf("blankLine(%q) = %d, %d, want %d, %d", test.data, index, length, test.index, test.length)
+		}
+	}
+	// The same answer as looking for each kind of blank line on its own.
+	generator := rand.New(rand.NewPCG(1, 2))
+	for range 20000 {
+		data := make([]byte, generator.IntN(24))
+		for position := range data {
+			data[position] = "\r\n\n\na"[generator.IntN(5)]
+		}
+		wantIndex, wantLength := firstIndex(data, []byte("\n\n"), []byte("\n\r\n"))
+		if index, length := blankLine(data); index != wantIndex || (index >= 0 && length != wantLength) {
+			t.Fatalf("blankLine(%q) = %d, %d, want %d, %d", data, index, length, wantIndex, wantLength)
+		}
+	}
+}
+
+// A body of many small parts is read once: each head is searched for where it
+// ends, not to the end of the body. Read the slow way, this body takes most of
+// a minute.
+func TestABodyOfManySmallPartsIsReadOnce(t *testing.T) {
+	const part = "--boundary\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nv\r\n"
+	delimiters := [][]byte{[]byte("--boundary")}
+	for _, lineEnd := range []string{"\r\n", "\n"} {
+		body := []byte(strings.Repeat(strings.ReplaceAll(part, "\r\n", lineEnd), (4<<20)/len(part)))
+		started := time.Now()
+		methods, resume, err := multipartOverrides(body, true, delimiters)
+		if err != nil || len(methods) != 0 || resume != len(body) {
+			t.Fatalf("multipartOverrides = %v, %d, %v, want no method and the whole body read", methods, resume, err)
+		}
+		if elapsed := time.Since(started); elapsed > 10*time.Second {
+			t.Fatalf("a %d-byte body of small parts took %s to read", len(body), elapsed)
+		}
+	}
+}
+
 func TestALateMethodOverrideEndsTheRequestOnARealTransport(t *testing.T) {
 	connection := httpPolicyConnection(t, `{"version":1,"default":"allow","rules":[{"class":"delete","effect":"block"}]}`)
 	upload := "--b\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"a.bin\"\r\n\r\n" + strings.Repeat("a", 300<<10) + "\r\n"

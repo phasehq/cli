@@ -118,12 +118,32 @@ func nextPartHead(data []byte, from int, delimiters [][]byte) (start, end int, c
 		return -1, 0, false
 	}
 	start = from + found
-	// A line may end in LF alone, so a blank line is LF, an optional CR, LF.
-	blank, length := firstIndex(data[start:], []byte("\n\n"), []byte("\n\r\n"))
+	blank, length := blankLine(data[start:])
 	if blank < 0 {
 		return start, len(data), false
 	}
 	return start, start + blank + length, true
+}
+
+// blankLine finds the first blank line in data: where it begins, and how many
+// bytes it is; -1 when data holds none. A line may end in LF alone, so a blank
+// line is LF, an optional CR, LF. data is read once, whichever line end it
+// uses: a body of many small parts is searched for one after every delimiter.
+func blankLine(data []byte) (index, length int) {
+	for offset := 0; ; {
+		found := bytes.IndexByte(data[offset:], '\n')
+		if found < 0 {
+			return -1, 0
+		}
+		index = offset + found
+		switch rest := data[index+1:]; {
+		case len(rest) >= 1 && rest[0] == '\n':
+			return index, 2
+		case len(rest) >= 2 && rest[0] == '\r' && rest[1] == '\n':
+			return index, 3
+		}
+		offset = index + 1
+	}
 }
 
 // headNamesOverride reports whether a part head may name the override field.
@@ -196,6 +216,7 @@ func multipartOverrides(data []byte, whole bool, delimiters [][]byte) (methods [
 type multipartOverrideGuard struct {
 	source     io.Reader
 	delimiters [][]byte
+	chunk      []byte // what one read of the source is taken into
 	pending    []byte // read from the source and not yet searched to its end
 	cleared    []byte // searched, and not yet handed on
 	err        error  // what the source ended with, or ErrLateMethodOverride
@@ -217,9 +238,11 @@ func (g *multipartOverrideGuard) Read(p []byte) (int, error) {
 // that cannot be part of a head still being read.
 func (g *multipartOverrideGuard) search() {
 	if g.err == nil {
-		chunk := make([]byte, 32<<10)
-		read, err := g.source.Read(chunk)
-		g.pending = append(g.pending, chunk[:read]...)
+		if g.chunk == nil {
+			g.chunk = make([]byte, 32<<10)
+		}
+		read, err := g.source.Read(g.chunk)
+		g.pending = append(g.pending, g.chunk[:read]...)
 		g.err = err
 	}
 	ended := g.err != nil
