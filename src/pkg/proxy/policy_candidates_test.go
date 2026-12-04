@@ -570,3 +570,91 @@ func TestPOSTCallsAreCreatesWhateverTheyDo(t *testing.T) {
 		t.Errorf("a GitHub GET: effect=%s", decision.Effect)
 	}
 }
+
+// A query-protocol service takes any action over GET. Such a request is a
+// create as the POST it stands for is, so "read" never lets an action through.
+func TestAnAWSActionOutsideAPOSTIsAlsoACreate(t *testing.T) {
+	const readOnly = `{"version":1,"default":"block","rules":[{"class":"read","effect":"allow"}]}`
+	connection := awsPolicyConnection(t, readOnly)
+	tests := map[string]struct {
+		request *http.Request
+		classes []string
+	}{
+		"a query action over GET": {
+			awsCall(t, "GET", "https://ec2.us-east-1.amazonaws.com/?Action=TerminateInstances&InstanceId.1=i-0abc&Version=2016-11-15", "ec2", "", "", nil),
+			[]string{"read", "create"}},
+		"a reading action over GET is one too: the name is not looked at": {
+			awsCall(t, "GET", "https://ec2.us-east-1.amazonaws.com/?Action=DescribeInstances&Version=2016-11-15", "ec2", "", "", nil),
+			[]string{"read", "create"}},
+		"a query action over HEAD": {
+			awsCall(t, "HEAD", "https://iam.amazonaws.com/?Action=DeleteUser&UserName=x", "iam", "", "", nil),
+			[]string{"read", "create"}},
+		"a JSON-protocol target on a GET": {
+			awsCall(t, "GET", "https://dynamodb.us-east-1.amazonaws.com/", "dynamodb", "", "", map[string]string{"X-Amz-Target": "DynamoDB_20120810.DeleteTable"}),
+			[]string{"read", "create"}},
+		"a Smithy RPC path on a GET": {
+			awsCall(t, "GET", "https://monitoring.us-east-1.amazonaws.com/service/GraniteServiceVersion20100801/operation/DeleteAlarms", "monitoring", "", "", nil),
+			[]string{"read", "create"}},
+		"a query action in the body of a GET": {
+			awsCall(t, "GET", "https://ec2.us-east-1.amazonaws.com/", "ec2", "application/x-www-form-urlencoded", "Action=TerminateInstances&InstanceId.1=i-0abc", nil),
+			[]string{"read", "create"}},
+		"an action on a DELETE keeps the method's class too": {
+			awsCall(t, "DELETE", "https://ec2.us-east-1.amazonaws.com/?Action=RunInstances", "ec2", "", "", nil),
+			[]string{"delete", "create"}},
+	}
+	for name, test := range tests {
+		if classes := callClasses(t, test.request, connection); !reflect.DeepEqual(classes, test.classes) {
+			t.Errorf("%s: classes = %v, want %v", name, classes, test.classes)
+		}
+		if decision := decide(t, test.request, connection); decision.Effect != agentapi.PolicyBlock {
+			t.Errorf("%s: effect=%s under a read-only policy, want block", name, decision.Effect)
+		}
+	}
+
+	// A request that names no action is what its method says, as before.
+	unchanged := map[string]struct {
+		request *http.Request
+		classes []string
+	}{
+		"an S3 GET":        {awsCall(t, "GET", "https://bucket.s3.us-east-1.amazonaws.com/key?versionId=3", "s3", "", "", nil), []string{"read"}},
+		"an S3 list":       {awsCall(t, "GET", "https://bucket.s3.us-east-1.amazonaws.com/?list-type=2&prefix=a", "s3", "", "", nil), []string{"read"}},
+		"a Lambda GET":     {awsCall(t, "GET", "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions/", "lambda", "", "", nil), []string{"read"}},
+		"an S3 DELETE":     {awsCall(t, "DELETE", "https://bucket.s3.us-east-1.amazonaws.com/key", "s3", "", "", nil), []string{"delete"}},
+		"a POSTed action":  {awsCall(t, "POST", "https://ec2.us-east-1.amazonaws.com/", "ec2", "application/x-www-form-urlencoded", "Action=TerminateInstances", nil), []string{"create"}},
+		"a POSTed target":  {awsCall(t, "POST", "https://dynamodb.us-east-1.amazonaws.com/", "dynamodb", "application/x-amz-json-1.0", `{}`, map[string]string{"X-Amz-Target": "DynamoDB_20120810.GetItem"}), []string{"create"}},
+		"a GET to IAM '/'": {awsCall(t, "GET", "https://iam.amazonaws.com/", "iam", "", "", nil), []string{"read"}},
+	}
+	for name, test := range unchanged {
+		if classes := callClasses(t, test.request, connection); !reflect.DeepEqual(classes, test.classes) {
+			t.Errorf("%s: classes = %v, want %v", name, classes, test.classes)
+		}
+	}
+
+	// The same query on another service's Connection names nothing.
+	other := httpPolicyConnection(t, readOnly)
+	if classes := callClasses(t, policyRequest(t, "GET", "https://api.example.test/?Action=TerminateInstances"), other); !reflect.DeepEqual(classes, []string{"read"}) {
+		t.Errorf("a custom Connection: classes = %v, want read", classes)
+	}
+}
+
+// An action a query-protocol service would act on but the proxy cannot read
+// is refused, as the secret guard refuses it, and an upload is never read.
+func TestAnAWSActionThatCannotBeReadOutsideAPOSTIsRefused(t *testing.T) {
+	connection := awsPolicyConnection(t, `{"version":1,"default":"block","rules":[{"class":"read","effect":"allow"}]}`)
+	repeated := awsCall(t, "GET", "https://dynamodb.us-east-1.amazonaws.com/", "dynamodb", "", "", nil)
+	repeated.Header.Add("X-Amz-Target", "DynamoDB_20120810.GetItem")
+	repeated.Header.Add("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
+	if _, err := ClassifyCall(repeated, connection); !errors.Is(err, ErrCallUninspectable) {
+		t.Fatalf("a repeated target was classified: %v", err)
+	}
+	hidden := awsCall(t, "GET", "https://ec2.us-east-1.amazonaws.com/", "ec2", "application/x-www-form-urlencoded", strings.Repeat("a", 64), nil)
+	hidden.ContentLength = maximumMintingInspectionBytes + 1
+	if _, err := ClassifyCall(hidden, connection); !errors.Is(err, ErrCallUninspectable) {
+		t.Fatalf("a query-protocol body too large to read was classified: %v", err)
+	}
+	upload, _ := http.NewRequest(http.MethodPut, "https://bucket.s3.us-east-1.amazonaws.com/key", errorReader{err: errors.New("the body was read")})
+	upload.ContentLength = 5 << 30
+	if calls, err := ClassifyCall(upload, connection); err != nil || !reflect.DeepEqual(calls, []ClassifiedCall{{Class: agentapi.ClassUpdate}}) {
+		t.Fatalf("an S3 PUT upload = %+v err=%v", calls, err)
+	}
+}

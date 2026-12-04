@@ -25,8 +25,9 @@ import (
 //  1. Classify the call (ClassifyCall) by its HTTP method alone, on every HTTP
 //     Connection, AWS included. A request that could run as something else
 //     gets that as a further candidate: a method named by a method override,
-//     and an update for a protocol upgrade, whose traffic the proxy does not
-//     see.
+//     an update for a protocol upgrade, whose traffic the proxy does not see,
+//     and a create for an AWS request that names an action without being the
+//     POST an action is sent as.
 //  2. The secret guard runs first and is not part of this file's evaluation:
 //     a credential-minting call never reaches it (see minting.go).
 //  3. Every rule that matches is collected and the strongest effect wins:
@@ -74,7 +75,15 @@ func ClassifyCall(req *http.Request, connection agentapi.Connection) ([]Classifi
 	}
 	methods := overriddenMethods(req)
 	// AWS never reads _method from a body, and its bodies can be large uploads.
-	if !strings.EqualFold(connection.ServiceType, "aws") {
+	if strings.EqualFold(connection.ServiceType, "aws") {
+		named, err := awsActionOutsideAPOST(req)
+		if err != nil {
+			return nil, err
+		}
+		if named {
+			calls = appendCall(calls, ClassifiedCall{Class: agentapi.ClassCreate})
+		}
+	} else {
 		formMethods, err := formOverriddenMethods(req)
 		if err != nil {
 			return nil, err
@@ -101,6 +110,36 @@ func classifyHTTPMethod(method string) string {
 	default:
 		return agentapi.ClassUpdate
 	}
+}
+
+// awsActionOutsideAPOST reports whether an AWS request names an action
+// without being a POST.
+//
+// An AWS action is sent as a POST and so is a create, whatever it does. A
+// query-protocol service takes the same action over GET, though, with
+// nothing else changed. Such a request is also a create, or reading would be
+// every action of those services. Which action it names is not looked at.
+//
+// Like the secret guard, this takes every selector the request carries, and
+// reads no body but the small form a query-protocol service acts on.
+func awsActionOutsideAPOST(req *http.Request) (bool, error) {
+	if strings.EqualFold(req.Method, http.MethodPost) {
+		return false, nil
+	}
+	service := awsScopeService(req)
+	var (
+		operations []string
+		err        error
+	)
+	if awsQueryProtocolCall(req, service) {
+		operations, err = awsOperations(req, service)
+	} else {
+		operations, err = awsHeaderAndQueryOperations(req)
+	}
+	if err != nil {
+		return false, ErrCallUninspectable
+	}
+	return len(operations) > 0, nil
 }
 
 func appendCall(calls []ClassifiedCall, call ClassifiedCall) []ClassifiedCall {
