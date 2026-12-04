@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -66,8 +68,10 @@ type eventKind struct {
 	// statusClass is the hundreds of the status code: a call the service
 	// starts refusing or failing is a kind of its own, and is recorded.
 	statusClass int
-	// The detail members that tell one kind of call from another.
-	class, operation, connectionID string
+	// The detail members that tell one kind of call from another. rule is the
+	// rule that stopped the call: a block by one rule does not stand for a
+	// block by another, on another path.
+	class, operation, connectionID, rule string
 }
 
 // kindOfEvent reads an event's kind once its fields are safe to keep. Leak
@@ -86,7 +90,23 @@ func kindOfEvent(event agentapi.Event) (eventKind, bool) {
 		decision: event.ProxyDecision, outcome: event.Outcome, reason: event.Reason,
 		statusClass: event.StatusCode / 100,
 		class:       text("class"), operation: text("operation"), connectionID: text("connectionId"),
+		rule: ruleOfEvent(event),
 	}, true
+}
+
+// ruleOfEvent is the rule an event's detail names, as text that is the same
+// for the same rule. A rule is at most a class or a few methods and a path
+// glob, each bounded before the event is kept.
+func ruleOfEvent(event agentapi.Event) string {
+	rule, present := event.Detail["rule"]
+	if !present {
+		return ""
+	}
+	encoded, err := json.Marshal(rule)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
 }
 
 // eventRepeat is what is remembered of one kind of call.
@@ -567,22 +587,73 @@ func (b *eventBuffer) flush(pending []agentapi.Event) []agentapi.Event {
 	return nil
 }
 
+// flushWithContext sends one batch and reports whether none of it is left to
+// send. The Console refuses a whole batch for one event it will never take (a
+// malformed one, or one under a grant it cannot find), and names it. Such an
+// event is given up, so that it does not hold back every event after it for
+// as long as the proxy runs, and the rest of the batch is sent again.
 func (b *eventBuffer) flushWithContext(ctx context.Context, pending []agentapi.Event) bool {
-	if len(pending) == 0 {
-		return true
+	// Every resend follows a refusal that named an event, so there is at most
+	// one for each event of the batch.
+	for resends := len(pending); len(pending) > 0 && resends >= 0; resends-- {
+		_, err := b.state.client.ShipEvents(ctx, b.state.envelope, agentapi.EventBatch{
+			BatchID: randomEventID("batch-"),
+			Events:  pending,
+		})
+		delivered := pending
+		if err != nil {
+			kept, refused := splitRefusedEvents(pending, err)
+			if len(refused) == 0 {
+				return false
+			}
+			for _, event := range refused {
+				// The next call of its kind is recorded: no row stands for it.
+				if kind, paced := kindOfEvent(event); paced {
+					b.repeats.lost(kind, event.EventID, 0)
+				}
+			}
+			delivered, pending = refused, kept
+		} else {
+			pending = nil
+		}
+		if err := b.spool.Acknowledge(delivered); err != nil {
+			b.state.fail(fmt.Errorf("acknowledge durable Agent audit events: %w", err))
+			return false
+		}
 	}
-	_, err := b.state.client.ShipEvents(ctx, b.state.envelope, agentapi.EventBatch{
-		BatchID: randomEventID("batch-"),
-		Events:  pending,
-	})
-	if err != nil {
-		return false
+	return len(pending) == 0
+}
+
+// splitRefusedEvents takes out of a batch the events the Console named when
+// it refused the batch for good. It names none when the refusal is one a
+// later attempt may not get: a failure to reach the Console, an error it
+// calls retryable, or an answer about the caller and not about the events.
+func splitRefusedEvents(batch []agentapi.Event, err error) (kept, refused []agentapi.Event) {
+	var apiError *agentapi.Error
+	if !errors.As(err, &apiError) || apiError.Retryable || len(apiError.EventIndexes) == 0 {
+		return batch, nil
 	}
-	if err := b.spool.Acknowledge(pending); err != nil {
-		b.state.fail(fmt.Errorf("acknowledge durable Agent audit events: %w", err))
-		return false
+	switch status := apiError.StatusCode; {
+	case status < 400 || status >= 500,
+		status == http.StatusUnauthorized, status == http.StatusForbidden,
+		status == http.StatusRequestTimeout, status == http.StatusTooManyRequests:
+		return batch, nil
 	}
-	return true
+	named := make(map[int]bool, len(apiError.EventIndexes))
+	for _, index := range apiError.EventIndexes {
+		if index >= len(batch) {
+			return batch, nil
+		}
+		named[index] = true
+	}
+	for index, event := range batch {
+		if named[index] {
+			refused = append(refused, event)
+		} else {
+			kept = append(kept, event)
+		}
+	}
+	return kept, refused
 }
 
 func (b *eventBuffer) flushAllWithContext(ctx context.Context, pending []agentapi.Event) bool {

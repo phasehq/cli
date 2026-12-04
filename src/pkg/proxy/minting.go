@@ -42,6 +42,9 @@ import (
 //     and optionally a query parameter the request must carry. The path is
 //     compared as guardPathMatch reads it, so a respelling or an encoded
 //     slash inside a segment does not get past.
+//   - GraphQL (a GraphQL API at a path): field names, searched for in the
+//     request's document wherever a server may take one from (see
+//     minting_graphql.go).
 //
 // Postgres (ALTER ROLE ... PASSWORD) is not covered here; it needs statement
 // inspection in the protocol adapter.
@@ -127,6 +130,9 @@ func CredentialMintingBlocked(req *http.Request, connection agentapi.Connection)
 		if guardPathMatch(rule.Pattern, req.URL) {
 			return &CredentialMintingBlock{Operation: rule.Operation}, nil
 		}
+	}
+	if blocked, err := graphQLMintingBlocked(req, rules.GraphQL); blocked != nil || err != nil {
+		return blocked, err
 	}
 	if len(rules.Operations) == 0 {
 		return nil, nil

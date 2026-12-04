@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -327,7 +328,7 @@ func RedactAWSSigV4Response(response *http.Response, redactions []CredentialReda
 	})
 	response.Status = replaceAWSResponseText(response.Status, redactions)
 	response.Header = replaceAWSResponseHeader(response.Header, redactions)
-	response.Trailer = replaceAWSResponseHeader(response.Trailer, redactions)
+	redactHeaderInPlace(response.Trailer, redactions)
 	if response.StatusCode == http.StatusSwitchingProtocols || response.Body == nil || response.Body == http.NoBody {
 		return nil
 	}
@@ -351,7 +352,8 @@ func RedactAWSSigV4Response(response *http.Response, redactions []CredentialReda
 		}
 		body = outermost
 	}
-	outermost.onDone = func() { response.Trailer = replaceAWSResponseHeader(response.Trailer, redactions) }
+	// The transport fills the trailer in as the body ends.
+	outermost.onDone = func() { redactHeaderInPlace(response.Trailer, redactions) }
 	response.Body = body
 	return nil
 }
@@ -394,7 +396,7 @@ func checkGzipAWSResponse(response *http.Response, redactions []CredentialRedact
 	if err != nil {
 		return errEncodedAWSResponse
 	}
-	response.Trailer = replaceAWSResponseHeader(response.Trailer, redactions)
+	redactHeaderInPlace(response.Trailer, redactions)
 	decoded, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
 		return errEncodedAWSResponse
@@ -442,6 +444,17 @@ func replaceAWSResponseHeader(header http.Header, redactions []CredentialRedacti
 		}
 	}
 	return replaced
+}
+
+// redactHeaderInPlace rewrites a header inside its own map. It is for a
+// response's trailer: the transport fills that in as the body ends, in the map
+// the response holds, and whoever writes the response on may hold a copy of
+// the response made before then, which shares the map. Putting a redacted map
+// in its place would leave that copy with the live values.
+func redactHeaderInPlace(header http.Header, redactions []CredentialRedaction) {
+	replaced := replaceAWSResponseHeader(header, redactions)
+	clear(header)
+	maps.Copy(header, replaced)
 }
 
 type exactReplacingReadCloser struct {

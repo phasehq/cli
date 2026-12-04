@@ -3,6 +3,7 @@ package agentapi
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -35,6 +36,8 @@ type SecretGuard struct {
 	// calls the client can name.
 	Operations map[string][]string `json:"operations,omitempty"`
 	Paths      []SecretGuardPath   `json:"paths,omitempty"`
+	// GraphQL: fields of a GraphQL API, which a path rule cannot tell apart.
+	GraphQL []SecretGuardGraphQL `json:"graphql,omitempty"`
 
 	raw         json.RawMessage
 	unsupported bool
@@ -57,17 +60,34 @@ type SecretGuardPath struct {
 	HostLabel string `json:"hostLabel,omitempty"`
 }
 
+// SecretGuardGraphQL names the fields of the GraphQL API at a path (path.Match
+// pattern) that hand back a new credential. Every call to such an API has the
+// same method and path and says what it does in its document, so a request is
+// refused when its document names one of the fields, wherever it does.
+type SecretGuardGraphQL struct {
+	Pattern string                    `json:"pattern"`
+	Fields  []SecretGuardGraphQLField `json:"fields"`
+}
+
+// SecretGuardGraphQLField is one field, and what to call it in the refusal and
+// the audit event.
+type SecretGuardGraphQLField struct {
+	Name      string `json:"name"`
+	Operation string `json:"operation"`
+}
+
 func (g *SecretGuard) UnmarshalJSON(data []byte) error {
 	*g = SecretGuard{raw: append(json.RawMessage(nil), data...)}
 	var wire struct {
-		Operations map[string][]string `json:"operations"`
-		Paths      []SecretGuardPath   `json:"paths"`
+		Operations map[string][]string  `json:"operations"`
+		Paths      []SecretGuardPath    `json:"paths"`
+		GraphQL    []SecretGuardGraphQL `json:"graphql"`
 	}
-	if strictDecode(data, &wire) != nil || validateSecretGuard(wire.Operations, wire.Paths) != nil {
+	if strictDecode(data, &wire) != nil || validateSecretGuard(wire.Operations, wire.Paths, wire.GraphQL) != nil {
 		g.unsupported = true
 		return nil
 	}
-	g.Operations, g.Paths = wire.Operations, wire.Paths
+	g.Operations, g.Paths, g.GraphQL = wire.Operations, wire.Paths, wire.GraphQL
 	return nil
 }
 
@@ -82,10 +102,20 @@ func (g SecretGuard) MarshalJSON() ([]byte, error) {
 // Unsupported reports whether the guard could not be read in full.
 func (g *SecretGuard) Unsupported() bool { return g != nil && g.unsupported }
 
-func validateSecretGuard(operations map[string][]string, paths []SecretGuardPath) error {
+func validateSecretGuard(operations map[string][]string, paths []SecretGuardPath, graphQL []SecretGuardGraphQL) error {
 	// A guard with nothing in it would read as "nothing to block".
-	if len(operations) == 0 && len(paths) == 0 {
+	if len(operations) == 0 && len(paths) == 0 && len(graphQL) == 0 {
 		return fmt.Errorf("secret guard has no rules")
+	}
+	for _, rule := range graphQL {
+		if !validGuardPattern(rule.Pattern) || len(rule.Fields) == 0 {
+			return fmt.Errorf("secret guard GraphQL rule is incomplete")
+		}
+		for _, field := range rule.Fields {
+			if !GraphQLName(field.Name) || strings.TrimSpace(field.Operation) == "" {
+				return fmt.Errorf("secret guard GraphQL field is incomplete")
+			}
+		}
 	}
 	for service, names := range operations {
 		if service == "" || len(names) == 0 {
@@ -98,11 +128,44 @@ func validateSecretGuard(operations map[string][]string, paths []SecretGuardPath
 		}
 	}
 	for _, rule := range paths {
-		if !strings.HasPrefix(rule.Pattern, "/") || rule.Operation == "" || rule.Method != strings.ToUpper(rule.Method) || hasEmpty(rule.Services) {
+		if !validGuardPattern(rule.Pattern) || rule.Operation == "" || rule.Method != strings.ToUpper(rule.Method) || hasEmpty(rule.Services) {
 			return fmt.Errorf("secret guard path rule is incomplete")
 		}
 	}
 	return nil
+}
+
+// validGuardPattern reports whether a rule's pattern is a path and one
+// path.Match can read. A malformed pattern matches nothing, so a rule that
+// held one would guard nothing.
+func validGuardPattern(pattern string) bool {
+	if !strings.HasPrefix(pattern, "/") {
+		return false
+	}
+	_, err := path.Match(strings.ToLower(pattern), "/")
+	return err == nil
+}
+
+// GraphQLName reports whether value is one GraphQL name: a letter or an
+// underscore, then letters, digits and underscores.
+func GraphQLName(value string) bool {
+	if value == "" {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		if !GraphQLNameByte(value[index]) || (index == 0 && value[0] >= '0' && value[0] <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// GraphQLNameByte reports whether a byte can be part of a GraphQL name.
+func GraphQLNameByte(character byte) bool {
+	return character == '_' ||
+		(character >= '0' && character <= '9') ||
+		(character >= 'A' && character <= 'Z') ||
+		(character >= 'a' && character <= 'z')
 }
 
 // hasEmpty reports whether a list has an empty or blank entry, which no guard

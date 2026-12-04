@@ -251,6 +251,112 @@ func TestCustomConnectionPolicyAnswers(t *testing.T) {
 	}
 }
 
+// "/v1/public/..;/admin" is "/v1/admin" to Tomcat, Jetty and Spring, and some
+// servers read a backslash as a slash. Such a path is held to every rule that
+// stops a path and to no allow. Where the Connection covers only some paths
+// of its host, the call is not the Connection's at all and leaves without the
+// credential.
+func TestAPathAServerWouldResolveElsewhereNeverCarriesTheCredential(t *testing.T) {
+	policy := policyDocument("block", []any{matchRule("allow", "/v1/public/*"), matchRule("block", "/v1/admin/*")})
+	elsewhere := []string{"/v1/public/..;/admin/users", "/v1/public/%2e%2e;x/admin/users", "/v1/public%5C..%5Cadmin/users"}
+
+	wholeHost := customPolicyConnection(policy)
+	wholeHost["hosts"] = []any{map[string]any{"match": "exact", "value": "api.example.test", "port": 443}}
+	_, proxy, upstream := policyProxy(t, wholeHost)
+	for _, path := range append([]string{"/v1/admin/users"}, elsewhere...) {
+		request, err := http.NewRequest(http.MethodDelete, "https://api.example.test"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result := processThrough(proxy, request); result.failure == nil || result.failure.code != codeAccessPolicyBlocked {
+			t.Errorf("%s: failure=%+v", path, result.failure)
+		}
+	}
+	if calls := upstream.calls.Load(); calls != 0 {
+		t.Fatalf("the service was called %d times", calls)
+	}
+
+	_, proxy, upstream = policyProxy(t, customPolicyConnection(policy))
+	for _, path := range elsewhere {
+		request, err := http.NewRequest(http.MethodDelete, "https://api.example.test"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+customDecoyToken)
+		before := upstream.calls.Load()
+		result := processThrough(proxy, request)
+		if upstream.calls.Load() == before {
+			continue
+		}
+		if sent := upstream.last.Load().Header.Get("Authorization"); strings.Contains(sent, customLiveToken) {
+			t.Errorf("%s left with the credential (failure=%+v)", path, result.failure)
+		}
+	}
+}
+
+// drainingUpstream reads a request's body as a transport sends it, and fails
+// as one does when the body ends in an error.
+type drainingUpstream struct {
+	calls atomic.Int32
+	sent  atomic.Int64
+}
+
+func (u *drainingUpstream) RoundTrip(request *http.Request) (*http.Response, error) {
+	u.calls.Add(1)
+	if request.Body != nil {
+		sent, err := io.Copy(io.Discard, request.Body)
+		u.sent.Store(sent)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+}
+
+// Rack, Laravel and Symfony run a POST as the method a _method field names,
+// wherever the field sits in a multipart body. One at the start is a further
+// method the call is judged by. One that turns up later ends the request
+// before its part is sent, and an upload without one is sent whole.
+func TestAMethodOverrideAnywhereInAMultipartBodyIsHeldToThePolicy(t *testing.T) {
+	policy := policyDocument("allow", []any{classRule("delete", "block")})
+	state, _, _ := policyProxy(t, customPolicyConnection(policy))
+	upstream := &drainingUpstream{}
+	proxy := &httpProxy{state: state, transport: upstream, control: &controlHandler{state: state}}
+	upload := "--b\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"a.bin\"\r\n\r\n" + strings.Repeat("a", 300<<10) + "\r\n"
+	const field = "--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nDELETE\r\n"
+	post := func(contentType, body string) processedResponse {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, "https://api.example.test/v1/items/42", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", contentType)
+		return processThrough(proxy, request)
+	}
+
+	early := post("multipart/mixed; boundary=b", field+upload+"--b--\r\n")
+	if early.failure == nil || early.failure.code != codeAccessPolicyBlocked || upstream.calls.Load() != 0 {
+		t.Fatalf("a _method field at the start: failure=%+v calls=%d", early.failure, upstream.calls.Load())
+	}
+
+	late := post("multipart/form-data; boundary=b", upload+field+"--b--\r\n")
+	if late.failure == nil || late.failure.status != http.StatusForbidden || late.failure.code != codeAccessPolicyUninspectable ||
+		!strings.Contains(late.failure.message, "_method") {
+		t.Fatalf("a _method field after an upload: failure=%+v", late.failure)
+	}
+	if late.event.ProxyDecision != "block" || late.event.Outcome != "denied" || late.event.Reason != reasonAccessPolicyUninspectable {
+		t.Fatalf("a _method field after an upload: event=%+v", late.event)
+	}
+	if sent := upstream.sent.Load(); sent > int64(len(upload)) {
+		t.Fatalf("%d bytes were sent, more than the %d before the _method part", sent, len(upload))
+	}
+
+	whole := upload + upload + "--b--\r\n"
+	if plain := post("multipart/form-data; boundary=b", whole); plain.failure != nil || upstream.sent.Load() != int64(len(whole)) {
+		t.Fatalf("an upload without the field: failure=%+v, %d of %d bytes sent", plain.failure, upstream.sent.Load(), len(whole))
+	}
+}
+
 func TestPolicyDefaultAnswersNameTheDefault(t *testing.T) {
 	for effect, code := range map[string]string{"ask": "agent_access_policy_ask", "block": "agent_access_policy_blocked"} {
 		_, proxy, upstream := policyProxy(t, customPolicyConnection(policyDocument(effect, []any{classRule("read", "allow")})))

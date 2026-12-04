@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -25,8 +23,9 @@ import (
 //  1. Classify the call (ClassifyCall) by its HTTP method alone, on every HTTP
 //     Connection, AWS included. A request that could run as something else
 //     gets that as a further candidate: a method named by a method override,
-//     and an update for a protocol upgrade, whose traffic the proxy does not
-//     see.
+//     an update for a protocol upgrade, whose traffic the proxy does not see,
+//     and a create for an AWS request that names an action without being the
+//     POST an action is sent as.
 //  2. The secret guard runs first and is not part of this file's evaluation:
 //     a credential-minting call never reaches it (see minting.go).
 //  3. Every rule that matches is collected and the strongest effect wins:
@@ -74,7 +73,15 @@ func ClassifyCall(req *http.Request, connection agentapi.Connection) ([]Classifi
 	}
 	methods := overriddenMethods(req)
 	// AWS never reads _method from a body, and its bodies can be large uploads.
-	if !strings.EqualFold(connection.ServiceType, "aws") {
+	if strings.EqualFold(connection.ServiceType, "aws") {
+		named, err := awsActionOutsideAPOST(req)
+		if err != nil {
+			return nil, err
+		}
+		if named {
+			calls = appendCall(calls, ClassifiedCall{Class: agentapi.ClassCreate})
+		}
+	} else {
 		formMethods, err := formOverriddenMethods(req)
 		if err != nil {
 			return nil, err
@@ -101,6 +108,36 @@ func classifyHTTPMethod(method string) string {
 	default:
 		return agentapi.ClassUpdate
 	}
+}
+
+// awsActionOutsideAPOST reports whether an AWS request names an action
+// without being a POST.
+//
+// An AWS action is sent as a POST and so is a create, whatever it does. A
+// query-protocol service takes the same action over GET, though, with
+// nothing else changed. Such a request is also a create, or reading would be
+// every action of those services. Which action it names is not looked at.
+//
+// Like the secret guard, this takes every selector the request carries, and
+// reads no body but the small form a query-protocol service acts on.
+func awsActionOutsideAPOST(req *http.Request) (bool, error) {
+	if strings.EqualFold(req.Method, http.MethodPost) {
+		return false, nil
+	}
+	service := awsScopeService(req)
+	var (
+		operations []string
+		err        error
+	)
+	if awsQueryProtocolCall(req, service) {
+		operations, err = awsOperations(req, service)
+	} else {
+		operations, err = awsHeaderAndQueryOperations(req)
+	}
+	if err != nil {
+		return false, ErrCallUninspectable
+	}
+	return len(operations) > 0, nil
 }
 
 func appendCall(calls []ClassifiedCall, call ClassifiedCall) []ClassifiedCall {
@@ -144,15 +181,51 @@ func overriddenMethods(req *http.Request) []string {
 			add(value)
 		}
 	}
-	query, err := url.ParseQuery(req.URL.RawQuery)
-	for _, value := range query[methodOverrideParameter] {
+	values, readable := overrideParameterValues(req.URL.RawQuery)
+	for _, value := range values {
 		add(value)
 	}
-	// A query the proxy cannot fully parse may still carry the parameter.
-	if err != nil && strings.Contains(strings.ToLower(req.URL.RawQuery), methodOverrideParameter) {
+	// A value the proxy cannot read may still name a method.
+	if !readable {
 		add("UNKNOWN")
 	}
 	return methods
+}
+
+// overrideParameterValues returns what a query string or an urlencoded form
+// gives the override parameter. Servers split one differently and PHP names
+// the parameter loosely, so it is read every way: split at "&" alone and at
+// ";" too, as Rack did before 3.0, and under each name overrideParameterName
+// takes. readable is false when one of its values cannot be unescaped.
+func overrideParameterValues(encoded string) (values []string, readable bool) {
+	readable = true
+	read := func(pieces []string) {
+		for _, piece := range pieces {
+			name, value, _ := strings.Cut(piece, "=")
+			// A name that cannot be unescaped is the parameter to no server.
+			if name, err := url.QueryUnescape(name); err != nil || !overrideParameterName(name) {
+				continue
+			}
+			value, err := url.QueryUnescape(value)
+			if err != nil {
+				readable = false
+				continue
+			}
+			values = append(values, value)
+		}
+	}
+	read(strings.Split(encoded, "&"))
+	if strings.Contains(encoded, ";") {
+		read(strings.FieldsFunc(encoded, func(separator rune) bool { return separator == '&' || separator == ';' }))
+	}
+	return values, readable
+}
+
+// overrideParameterName reports whether a server may read the name as
+// "_method". PHP drops leading spaces from a name and reads "." as "_".
+func overrideParameterName(name string) bool {
+	name = strings.TrimLeft(name, " ")
+	return name == methodOverrideParameter || name == ".method"
 }
 
 // formOverriddenMethods reads _method from a POST form body, where Rails
@@ -162,12 +235,12 @@ func formOverriddenMethods(req *http.Request) ([]string, error) {
 	if !strings.EqualFold(req.Method, http.MethodPost) || req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0 {
 		return nil, nil
 	}
-	// Rack also takes a POST without a Content-Type as a form.
-	mediaType, _, _ := strings.Cut(req.Header.Get("Content-Type"), ";")
-	if mediaType = strings.ToLower(strings.TrimSpace(mediaType)); mediaType == "multipart/form-data" {
+	if isMultipart(req) {
 		return multipartOverriddenMethods(req)
 	}
-	if mediaType != "" && mediaType != "application/x-www-form-urlencoded" {
+	// Rack also takes a POST without a Content-Type as a form.
+	mediaType, _, _ := strings.Cut(req.Header.Get("Content-Type"), ";")
+	if mediaType = strings.ToLower(strings.TrimSpace(mediaType)); mediaType != "" && mediaType != "application/x-www-form-urlencoded" {
 		return nil, nil
 	}
 	if req.ContentLength > maximumMintingInspectionBytes {
@@ -179,12 +252,12 @@ func formOverriddenMethods(req *http.Request) ([]string, error) {
 	if err != nil || int64(len(data)) > maximumMintingInspectionBytes {
 		return nil, ErrCallUninspectable
 	}
-	form, parseErr := url.ParseQuery(string(data))
-	if parseErr != nil && strings.Contains(strings.ToLower(string(data)), methodOverrideParameter) {
+	values, readable := overrideParameterValues(string(data))
+	if !readable {
 		return nil, ErrCallUninspectable
 	}
 	var methods []string
-	for _, value := range form[methodOverrideParameter] {
+	for _, value := range values {
 		if name := strings.ToUpper(strings.TrimSpace(value)); name != "" && name != http.MethodPost {
 			methods = append(methods, name)
 		}
@@ -192,9 +265,11 @@ func formOverriddenMethods(req *http.Request) ([]string, error) {
 	return methods, nil
 }
 
-// multipartOverriddenMethods reads _method parts from the first bytes of a
-// multipart body only, the bound a urlencoded body has: an upload is never
-// refused or held for this, and req forwards the whole body unchanged.
+// multipartOverriddenMethods reads the _method fields in the first bytes of a
+// multipart body, the bound a urlencoded body has, and leaves req forwarding
+// the whole body unchanged. An upload is never refused or held for its size:
+// what follows those bytes is searched as it is sent on, and a _method field
+// there ends the request with ErrLateMethodOverride (see multipart_override.go).
 func multipartOverriddenMethods(req *http.Request) ([]string, error) {
 	body := req.Body
 	prefix, err := io.ReadAll(io.LimitReader(body, maximumMintingInspectionBytes))
@@ -202,29 +277,21 @@ func multipartOverriddenMethods(req *http.Request) ([]string, error) {
 	if err != nil {
 		return nil, ErrCallUninspectable
 	}
-	_, parameters, parseErr := mime.ParseMediaType(req.Header.Get("Content-Type"))
-	if parseErr != nil || parameters["boundary"] == "" {
+	// Without a boundary no server reads the body as parts.
+	delimiters := multipartDelimiters(req)
+	if len(delimiters) == 0 {
 		return nil, nil
 	}
-	var methods []string
-	parts := multipart.NewReader(bytes.NewReader(prefix), parameters["boundary"])
-	for {
-		part, err := parts.NextPart()
-		if err != nil {
-			return methods, nil
-		}
-		// A part cut off by the bound is not read as a method.
-		value, readErr := io.ReadAll(part)
-		if readErr != nil {
-			return methods, nil
-		}
-		if part.FormName() != methodOverrideParameter {
-			continue
-		}
-		if name := strings.ToUpper(strings.TrimSpace(string(value))); name != "" && name != http.MethodPost {
-			methods = append(methods, name)
-		}
+	whole := int64(len(prefix)) < maximumMintingInspectionBytes
+	methods, resume, err := multipartOverrides(prefix, whole, delimiters)
+	if err != nil {
+		return nil, err
 	}
+	if !whole {
+		rest := &multipartOverrideGuard{source: io.MultiReader(bytes.NewReader(prefix[resume:]), body), delimiters: delimiters}
+		req.Body = prefixedBody{Reader: io.MultiReader(bytes.NewReader(prefix[:resume]), rest), Closer: body}
+	}
+	return methods, nil
 }
 
 // prefixedBody replays the bytes already read from a body, then the rest.

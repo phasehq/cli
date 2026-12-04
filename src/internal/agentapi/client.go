@@ -52,7 +52,13 @@ type Error struct {
 	Retryable  bool
 	RetryAfter time.Duration
 	RequestID  string
+	// EventIndexes are the positions, in the batch that was sent, of the
+	// events the Console named as the reason it refused the batch.
+	EventIndexes []int
 }
+
+// maxRefusedEventIndexes bounds the positions kept from one refusal.
+const maxRefusedEventIndexes = 1024
 
 func (e *Error) Error() string {
 	message := strings.TrimSpace(e.Message)
@@ -307,9 +313,10 @@ func zeroBytes(value []byte) {
 func decodeAPIError(statusCode int, payload []byte, headers http.Header) error {
 	var envelope struct {
 		Error struct {
-			Code      string `json:"code"`
-			Message   string `json:"message"`
-			Retryable bool   `json:"retryable"`
+			Code      string          `json:"code"`
+			Message   string          `json:"message"`
+			Retryable bool            `json:"retryable"`
+			Details   json.RawMessage `json:"details"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(payload, &envelope); err != nil {
@@ -320,13 +327,44 @@ func decodeAPIError(statusCode int, payload []byte, headers http.Header) error {
 		}
 	}
 	return &Error{
-		Code:       safeErrorText(envelope.Error.Code, 128),
-		Message:    safeErrorText(envelope.Error.Message, 512),
-		StatusCode: statusCode,
-		Retryable:  envelope.Error.Retryable,
-		RetryAfter: parseRetryAfter(headers.Get("Retry-After"), time.Now()),
-		RequestID:  headers.Get("X-Request-ID"),
+		Code:         safeErrorText(envelope.Error.Code, 128),
+		Message:      safeErrorText(envelope.Error.Message, 512),
+		StatusCode:   statusCode,
+		Retryable:    envelope.Error.Retryable,
+		RetryAfter:   parseRetryAfter(headers.Get("Retry-After"), time.Now()),
+		RequestID:    headers.Get("X-Request-ID"),
+		EventIndexes: refusedEventIndexes(envelope.Error.Details),
 	}
+}
+
+// refusedEventIndexes reads which events of a batch an error is about: the
+// "eventIndexes" of a refusal that names several, or the one "eventIndex" of
+// an event that is malformed. Nothing else of the details is kept.
+func refusedEventIndexes(details json.RawMessage) []int {
+	// A null is not a position: read into an int it would be 0, the first
+	// event of the batch.
+	var named struct {
+		EventIndexes []*int `json:"eventIndexes"`
+		EventIndex   *int   `json:"eventIndex"`
+	}
+	if len(details) == 0 || json.Unmarshal(details, &named) != nil {
+		return nil
+	}
+	positions := named.EventIndexes
+	if named.EventIndex != nil {
+		positions = append(positions, named.EventIndex)
+	}
+	if len(positions) == 0 || len(positions) > maxRefusedEventIndexes {
+		return nil
+	}
+	indexes := make([]int, 0, len(positions))
+	for _, position := range positions {
+		if position == nil || *position < 0 {
+			return nil
+		}
+		indexes = append(indexes, *position)
+	}
+	return indexes
 }
 
 func parseRetryAfter(value string, now time.Time) time.Duration {

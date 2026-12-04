@@ -976,6 +976,49 @@ func TestAPIErrorCarriesRetryMetadata(t *testing.T) {
 	}
 }
 
+// The Console refuses a whole batch of events for the ones it will never take,
+// and says which they are. Only their positions are kept from the details.
+func TestAPIErrorKeepsThePositionsOfTheEventsARefusalNames(t *testing.T) {
+	for _, test := range []struct {
+		name, details string
+		want          []int
+	}{
+		{name: "several events", details: `{"eventIndexes":[0,3]}`, want: []int{0, 3}},
+		{name: "one malformed event", details: `{"eventIndex":2,"field":"host"}`, want: []int{2}},
+		{name: "both members", details: `{"eventIndexes":[1],"eventIndex":4}`, want: []int{1, 4}},
+		{name: "no positions", details: `{"field":"batchId"}`},
+		{name: "empty details", details: `{}`},
+		{name: "details that are not an object", details: `"eventIndexes"`},
+		{name: "positions that are not numbers", details: `{"eventIndexes":["0"]}`},
+		{name: "a position that is not whole", details: `{"eventIndexes":[0.5]}`},
+		{name: "a position before the batch", details: `{"eventIndexes":[0,-1]}`},
+		{name: "one position before the batch", details: `{"eventIndex":-1}`},
+		{name: "a position that is null", details: `{"eventIndexes":[null]}`},
+		{name: "a null among positions", details: `{"eventIndexes":[2,null]}`},
+		{name: "one position that is null", details: `{"eventIndex":null}`},
+		{name: "positions that are null", details: `{"eventIndexes":null}`},
+		{name: "more positions than a batch holds", details: `{"eventIndexes":[` + strings.Repeat("0,", maxRefusedEventIndexes) + `0]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := `{"error":{"code":"agent_event_grant_not_found","message":"refused","retryable":false,"details":` + test.details + `}}`
+			var apiErr *Error
+			if err := decodeAPIError(http.StatusNotFound, []byte(body), http.Header{}); !errors.As(err, &apiErr) {
+				t.Fatalf("error = %T %v, want *Error", err, err)
+			}
+			if apiErr.Code != "agent_event_grant_not_found" || !reflect.DeepEqual(apiErr.EventIndexes, test.want) {
+				t.Fatalf("error = %+v, want the positions %v", apiErr, test.want)
+			}
+		})
+	}
+	// An answer with no details, or that is not the Console's envelope, names none.
+	for _, body := range []string{`{"error":{"code":"busy","message":"retry later","retryable":true}}`, `not-json`} {
+		var apiErr *Error
+		if err := decodeAPIError(http.StatusNotFound, []byte(body), http.Header{}); !errors.As(err, &apiErr) || apiErr.EventIndexes != nil {
+			t.Fatalf("error for %q = %+v, want no positions", body, err)
+		}
+	}
+}
+
 func TestConnectionAgentEnvironmentRedactsItsDecoys(t *testing.T) {
 	const decoy = "phx_decoy_sensitive_value_123456789"
 	var connection Connection

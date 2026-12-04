@@ -2,6 +2,7 @@ package aiproxy
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -45,6 +46,11 @@ const requestsURL = phaseproxy.ControlURL + "/v1/requests"
 func (p *httpProxy) enforceSecretGuard(req, upstream *http.Request, binding *binding, started time.Time) *processedResponse {
 	blocked, inspectErr := phaseproxy.CredentialMintingBlocked(upstream, binding.connection)
 	if blocked == nil && inspectErr == nil {
+		if len(guardedWebSocketFields(req, binding)) > 0 {
+			// The guard reads this WebSocket's messages (guard_websocket.go),
+			// and frames stay plain only when no compression is agreed.
+			upstream.Header.Del("Sec-WebSocket-Extensions")
+		}
 		return nil
 	}
 	operation := ""
@@ -55,6 +61,10 @@ func (p *httpProxy) enforceSecretGuard(req, upstream *http.Request, binding *bin
 	} else {
 		failure.code, failure.reason = "credential_minting_uninspectable", reasonCredentialMintingBlocked
 		failure.message = "Phase could not inspect this request to rule out credential minting (the body is too large or unreadable). Split the request or use a smaller body."
+		var unread *phaseproxy.MintingInspectionError
+		if errors.As(inspectErr, &unread) {
+			failure.message = "Phase could not inspect this request to rule out credential minting: " + unread.Reason
+		}
 	}
 	failure.details = p.policyDetails(binding.connection, req, agentapi.ClassCredentialMinting, operation, phaseproxy.SecretGuardRule)
 	event := makeEvent(binding, req, "block", "denied", failure.reason, failure.status, time.Since(started), binding.connection.PrimaryInjectionAction())
@@ -123,6 +133,22 @@ func (p *httpProxy) enforceAccessPolicy(req, upstream *http.Request, binding *bi
 	event := makeEvent(binding, req, failure.decision, "denied", failure.reason, failure.status, time.Since(started), action)
 	event.Detail = policyEventDetail(failure.details, connection)
 	return &processedResponse{event: event, failure: failure}
+}
+
+// lateMethodOverride answers a call whose multipart body was ended on its way
+// to the service: a _method field turned up after the bytes the access policy
+// judged the call by, and the part that holds it was not sent.
+func (p *httpProxy) lateMethodOverride(req *http.Request, binding *binding, started time.Time) processedResponse {
+	connection := binding.connection
+	failure := &requestFailure{
+		status: http.StatusForbidden, code: codeAccessPolicyUninspectable, decision: "block", reason: reasonAccessPolicyUninspectable, binding: binding,
+		message: "Phase ended this request before it was complete: a _method field far into its multipart body asks for it to be run as another method, " +
+			"after the part of the body Phase checks against the Connection's access rules. Send the _method field before any large part, or use the method itself.",
+	}
+	failure.details = p.policyDetails(connection, req, "", "", "default")
+	event := makeEvent(binding, req, "block", "denied", failure.reason, failure.status, time.Since(started), connection.PrimaryInjectionAction())
+	event.Detail = policyEventDetail(failure.details, connection)
+	return processedResponse{event: event, failure: failure}
 }
 
 // policyDetails are the members a policy answer carries in the error
