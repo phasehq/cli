@@ -178,6 +178,76 @@ func TestGraphQLGuardRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
+// A client that streams its body sends no length, and the body may hold
+// nothing: the request is then its query string alone, and is judged by it.
+func TestGraphQLGuardReadsARequestWhoseStreamedBodyIsEmpty(t *testing.T) {
+	connection := railwayConnection()
+	streamed := func(method, query, contentType string) *http.Request {
+		t.Helper()
+		request, err := http.NewRequest(method, railwayAPI+"?query="+url.QueryEscape(query), io.NopCloser(strings.NewReader("")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.ContentLength = -1
+		if contentType != "" {
+			request.Header.Set("Content-Type", contentType)
+		}
+		return request
+	}
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		for _, contentType := range []string{"", "application/json", "application/graphql", "application/x-www-form-urlencoded", "text/plain;charset=UTF-8"} {
+			ordinary := streamed(method, "{ me { id } }", contentType)
+			if blocked, err := CredentialMintingBlocked(ordinary, connection); blocked != nil || err != nil {
+				t.Errorf("%s with Content-Type %q and an empty streamed body: blocked=%#v err=%v", method, contentType, blocked, err)
+			}
+			if rest, err := io.ReadAll(ordinary.Body); err != nil || len(rest) != 0 {
+				t.Errorf("%s with Content-Type %q: body after the check = %q, %v", method, contentType, rest, err)
+			}
+			guarded := streamed(method, "mutation { apiTokenCreate(input: {}) }", contentType)
+			if blocked, err := CredentialMintingBlocked(guarded, connection); blocked == nil || err != nil {
+				t.Errorf("%s naming a guarded field with an empty streamed body: blocked=%#v err=%v", method, blocked, err)
+			}
+		}
+	}
+}
+
+// A body is also read as a form, whatever it says it is. Only a piece that
+// could hold a JSON string is handed to a JSON reader, so a large body of many
+// short pieces costs a few allocations a piece, and a JSON value in a form is
+// still read.
+func TestGraphQLGuardReadsAFormValueAsJSONOnlyWhenItCouldHoldAString(t *testing.T) {
+	for text, want := range map[string]bool{
+		`{"a":"b"}`: true, ` [1]`: true, "\t\r\n\"text\"": true, `"`: true,
+		"": false, " ": false, "a": false, "1": false, "-1": false, "true": false, "null": false, "query": false, "\ufeff{}": false,
+	} {
+		if got := mayHoldJSONString(text); got != want {
+			t.Errorf("mayHoldJSONString(%q) = %v, want %v", text, got, want)
+		}
+	}
+	const pieces = 20000
+	body := strings.Repeat("a&", pieces)
+	allocations := testing.AllocsPerRun(5, func() {
+		if texts, complete := appendFormTexts(nil, body); !complete || len(texts) != 2*pieces {
+			t.Fatalf("texts read = %d, complete = %v, want %d", len(texts), complete, 2*pieces)
+		}
+	})
+	if perPiece := allocations / pieces; perPiece > 2 {
+		t.Fatalf("a body of short pieces costs %.1f allocations a piece", perPiece)
+	}
+	connection := railwayConnection()
+	for name, body := range map[string]string{
+		"an object":                 "extensions=" + url.QueryEscape(`{"note":"apiTokenCreate"}`),
+		"an array":                  "variables=" + url.QueryEscape(` ["apiTokenCreate"]`),
+		"a string with escapes":     "query=" + url.QueryEscape(`"mutation { \u0061piTokenCreate(input: {}) }"`),
+		"an object after a newline": "extensions=" + url.QueryEscape("\n{\"query\":\"mutation { apiTokenCreate }\"}"),
+	} {
+		request := graphQLPost(t, railwayAPI, "application/x-www-form-urlencoded", body)
+		if blocked, err := CredentialMintingBlocked(request, connection); blocked == nil || err != nil {
+			t.Errorf("a form value that is %s: blocked=%#v err=%v", name, blocked, err)
+		}
+	}
+}
+
 // GitLab's rules cover its API under a relative URL root, the ".json" spelling
 // Rails also routes, and every field that hands back a new token.
 func TestGraphQLGuardCoversGitLabsFieldsAndPaths(t *testing.T) {

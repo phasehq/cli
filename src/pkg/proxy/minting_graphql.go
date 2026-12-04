@@ -196,6 +196,11 @@ func graphQLRequestTexts(req *http.Request) ([]string, error) {
 		return nil, graphQLUninspectable("its body is too large. Send a smaller one.")
 	}
 	req.Body = io.NopCloser(bytes.NewReader(data))
+	// A body sent with no length may turn out to hold nothing: the request is
+	// its query string alone.
+	if len(data) == 0 {
+		return texts, nil
+	}
 
 	texts = append(texts, string(data))
 	decoded, jsonErr := jsonTexts(data)
@@ -235,12 +240,26 @@ func appendFormTexts(texts []string, encoded string) ([]string, bool) {
 				continue
 			}
 			texts = append(texts, text)
+			// Only an object, an array or a string holds a string of its
+			// own. A body is read this way whatever it is, and one made of
+			// many short pieces is not handed to a JSON reader piece by piece.
+			if !mayHoldJSONString(text) {
+				continue
+			}
 			if nested, err := jsonTexts([]byte(text)); err == nil {
 				texts = append(texts, nested...)
 			}
 		}
 	}
 	return texts, complete
+}
+
+// mayHoldJSONString reports whether text, read as JSON, could hold a string:
+// whether it begins, after JSON's white space, as an object, an array or a
+// string does.
+func mayHoldJSONString(text string) bool {
+	trimmed := strings.TrimLeft(text, " \t\r\n")
+	return trimmed != "" && (trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"')
 }
 
 // jsonTexts is jsonStrings, with every string that is itself a JSON object or
