@@ -126,7 +126,8 @@ func TestBlockedMethodOverrideNamesTheMethodItAsksFor(t *testing.T) {
 }
 
 // A multipart _method=DELETE within the first 256 KiB is a delete and is
-// blocked; one after it is not read, and the upload is forwarded whole.
+// blocked. One after it ends the request before its part is sent, and an
+// upload without one is forwarded whole.
 func TestMultipartMethodOverrideThroughTheProxy(t *testing.T) {
 	_, proxy, _ := policyProxy(t, customPolicyConnection(policyDocument("allow", []any{classRule("delete", "block")})))
 	var forwarded [][]byte
@@ -138,15 +139,16 @@ func TestMultipartMethodOverrideThroughTheProxy(t *testing.T) {
 		forwarded = append(forwarded, body)
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
 	})
-	form := func(fileBytes int, methodFirst bool) (*http.Request, []byte) {
+	const first, last, none = 0, 1, 2
+	form := func(fileBytes, method int) (*http.Request, []byte) {
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
-		if methodFirst {
+		if method == first {
 			_ = writer.WriteField("_method", "DELETE")
 		}
 		file, _ := writer.CreateFormFile("upload", "report.bin")
 		_, _ = file.Write(bytes.Repeat([]byte("r"), fileBytes))
-		if !methodFirst {
+		if method == last {
 			_ = writer.WriteField("_method", "DELETE")
 		}
 		_ = writer.Close()
@@ -155,14 +157,18 @@ func TestMultipartMethodOverrideThroughTheProxy(t *testing.T) {
 		return request, body.Bytes()
 	}
 
-	small, _ := form(1024, true)
+	small, _ := form(1024, first)
 	if result := processThrough(proxy, small); result.failure == nil || result.failure.code != codeAccessPolicyBlocked ||
 		result.failure.details["class"] != "delete" || len(forwarded) != 0 {
 		t.Fatalf("a small multipart _method=DELETE: %+v", result.failure)
 	}
-	large, body := form(512<<10, false)
-	if result := processThrough(proxy, large); result.failure != nil || len(forwarded) != 1 || !bytes.Equal(forwarded[0], body) {
+	late, _ := form(512<<10, last)
+	if result := processThrough(proxy, late); result.failure == nil || result.failure.code != codeAccessPolicyUninspectable || len(forwarded) != 0 {
 		t.Fatalf("a large upload with _method after the bound: failure=%+v forwarded=%d", result.failure, len(forwarded))
+	}
+	large, body := form(512<<10, none)
+	if result := processThrough(proxy, large); result.failure != nil || len(forwarded) != 1 || !bytes.Equal(forwarded[0], body) {
+		t.Fatalf("a large upload: failure=%+v forwarded=%d", result.failure, len(forwarded))
 	}
 }
 

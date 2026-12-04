@@ -360,6 +360,9 @@ func (p *httpProxy) process(req *http.Request, tunnelAuth *tunnelAuthentication)
 		return processedResponse{event: makeEvent(binding, req, "error", "error", failure.reason, failure.status, time.Since(started), injection.Action), failure: failure}
 	}
 	response, roundTripErr := p.transportFor(tunnelAuth, true).RoundTrip(upstream)
+	if errors.Is(roundTripErr, phaseproxy.ErrLateMethodOverride) {
+		return p.lateMethodOverride(req, binding, started)
+	}
 	if roundTripErr != nil {
 		failure := &requestFailure{status: http.StatusBadGateway, code: "upstream_unavailable", message: "The upstream service is unavailable.", decision: "error", reason: "upstream_error", binding: binding}
 		return processedResponse{event: makeEvent(binding, req, "error", "error", failure.reason, failure.status, time.Since(started), injection.Action), failure: failure}

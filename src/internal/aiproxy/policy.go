@@ -135,6 +135,22 @@ func (p *httpProxy) enforceAccessPolicy(req, upstream *http.Request, binding *bi
 	return &processedResponse{event: event, failure: failure}
 }
 
+// lateMethodOverride answers a call whose multipart body was ended on its way
+// to the service: a _method field turned up after the bytes the access policy
+// judged the call by, and the part that holds it was not sent.
+func (p *httpProxy) lateMethodOverride(req *http.Request, binding *binding, started time.Time) processedResponse {
+	connection := binding.connection
+	failure := &requestFailure{
+		status: http.StatusForbidden, code: codeAccessPolicyUninspectable, decision: "block", reason: reasonAccessPolicyUninspectable, binding: binding,
+		message: "Phase ended this request before it was complete: a _method field far into its multipart body asks for it to be run as another method, " +
+			"after the part of the body Phase checks against the Connection's access rules. Send the _method field before any large part, or use the method itself.",
+	}
+	failure.details = p.policyDetails(connection, req, "", "", "default")
+	event := makeEvent(binding, req, "block", "denied", failure.reason, failure.status, time.Since(started), connection.PrimaryInjectionAction())
+	event.Detail = policyEventDetail(failure.details, connection)
+	return processedResponse{event: event, failure: failure}
+}
+
 // policyDetails are the members a policy answer carries in the error
 // envelope, beside the Connection and grant IDs every bound failure has.
 func (p *httpProxy) policyDetails(connection agentapi.Connection, req *http.Request, class, operation string, rule any) map[string]any {

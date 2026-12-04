@@ -6,9 +6,13 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/phasehq/cli/internal/agentapi"
@@ -121,8 +125,21 @@ func TestFormBodyMethodOverrideAddsTheNamedMethodsClass(t *testing.T) {
 	if _, err := ClassifyCall(unknownLength, connection); !errors.Is(err, ErrCallUninspectable) {
 		t.Errorf("an oversized form body of unknown length: err=%v", err)
 	}
-	if _, err := ClassifyCall(form("POST", "application/x-www-form-urlencoded", "a=%zz&_method=DELETE"), connection); !errors.Is(err, ErrCallUninspectable) {
-		t.Errorf("an unreadable form naming _method: err=%v", err)
+	if _, err := ClassifyCall(form("POST", "application/x-www-form-urlencoded", "a=1&_method=%zz"), connection); !errors.Is(err, ErrCallUninspectable) {
+		t.Errorf("a form whose _method cannot be read: err=%v", err)
+	}
+	// The field is found however a server may split the form and name it:
+	// beside a field that cannot be read, after a ";" (Rack before 3.0), with
+	// an escape in its name, and under the names PHP reads as "_method".
+	for _, body := range []string{"a=%zz&_method=DELETE", "a=1;_method=DELETE", "a=1;%5Fmethod=DELETE", "%5fmethod=DELETE", ".method=DELETE", "+_method=DELETE", "%20%2Emethod=DELETE"} {
+		if classes := callClasses(t, form("POST", "application/x-www-form-urlencoded", body), connection); !reflect.DeepEqual(classes[len(classes)-1:], []string{"delete"}) {
+			t.Errorf("form %q: classes = %v", body, classes)
+		}
+	}
+	for _, body := range []string{"x_method=DELETE", "_methods=DELETE", "a=_method&b=DELETE", "_method%zz=DELETE"} {
+		if classes := callClasses(t, form("POST", "application/x-www-form-urlencoded", body), connection); !reflect.DeepEqual(classes, []string{"create"}) {
+			t.Errorf("form %q: classes = %v", body, classes)
+		}
 	}
 }
 
@@ -156,8 +173,10 @@ func multipartForm(t *testing.T, fileBytes int, methodFirst bool) (string, []byt
 	return writer.FormDataContentType(), body.Bytes()
 }
 
-// A _method part is read from the first 256 KiB of a multipart body only. A
-// larger upload is never refused for it, and the body goes on unchanged.
+// A _method part in the first 256 KiB of a multipart body is a further method
+// the call may run as. A larger upload is never refused or held for its size:
+// the rest is searched as it is sent on, and a _method part found there ends
+// the request before that part is handed on.
 func TestMultipartMethodOverrideIsReadWithinTheBound(t *testing.T) {
 	connection := httpPolicyConnection(t, `{"version":1,"default":"allow","rules":[{"class":"delete","effect":"block"}]}`)
 	bound := int(maximumMintingInspectionBytes)
@@ -169,12 +188,13 @@ func TestMultipartMethodOverrideIsReadWithinTheBound(t *testing.T) {
 		methodFirst   bool
 		unknownLength bool
 		classes       []string
+		late          bool
 	}{
 		"a small form":                        {fileBytes: 1024, classes: []string{"create", "delete"}},
 		"_method before a large upload":       {fileBytes: bound * 2, methodFirst: true, classes: []string{"create", "delete"}},
-		"_method after the bound":             {fileBytes: bound + 1, classes: []string{"create"}},
-		"_method after the bound, any length": {fileBytes: bound * 3, unknownLength: true, classes: []string{"create"}},
-		"_method cut off by the bound":        {fileBytes: straddling, classes: []string{"create"}},
+		"_method after the bound":             {fileBytes: bound + 1, classes: []string{"create"}, late: true},
+		"_method after the bound, any length": {fileBytes: bound * 3, unknownLength: true, classes: []string{"create"}, late: true},
+		"_method cut off by the bound":        {fileBytes: straddling, classes: []string{"create"}, late: true},
 	} {
 		contentType, body := multipartForm(t, test.fileBytes, test.methodFirst)
 		if name == "_method cut off by the bound" {
@@ -193,15 +213,146 @@ func TestMultipartMethodOverrideIsReadWithinTheBound(t *testing.T) {
 		if classes := callClasses(t, request, connection); !reflect.DeepEqual(classes, test.classes) {
 			t.Errorf("%s: classes = %v, want %v", name, classes, test.classes)
 		}
-		want := agentapi.PolicyAllow
-		if len(test.classes) > 1 {
-			want = agentapi.PolicyBlock
+		forwarded, err := io.ReadAll(request.Body)
+		if test.late {
+			if !errors.Is(err, ErrLateMethodOverride) {
+				t.Errorf("%s: the body ended with %v", name, err)
+			}
+			if !bytes.HasPrefix(body, forwarded) || bytes.Contains(forwarded, []byte(`name="_method"`)) || len(forwarded) < bound/2 {
+				t.Errorf("%s: %d of %d bytes were handed on before the body was ended", name, len(forwarded), len(body))
+			}
+			continue
 		}
-		if decision := decide(t, request, connection); decision.Effect != want {
-			t.Errorf("%s: effect = %s, want %s", name, decision.Effect, want)
-		}
-		if forwarded, err := io.ReadAll(request.Body); err != nil || !bytes.Equal(forwarded, body) {
+		if err != nil || !bytes.Equal(forwarded, body) {
 			t.Errorf("%s: the body was not forwarded unchanged (%d of %d bytes, err=%v)", name, len(forwarded), len(body), err)
+		}
+	}
+}
+
+// multipartPost is a POST of a multipart body written by hand.
+func multipartPost(t *testing.T, contentType, body string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPost, "https://api.example.test/v1/items/1", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", contentType)
+	return request
+}
+
+// Rack, Laravel and Symfony read a multipart body more loosely than a strict
+// parser, so a _method part counts however one of them would find it.
+func TestMultipartMethodOverrideIsReadAsALooseServerReadsIt(t *testing.T) {
+	connection := httpPolicyConnection(t, `{"version":1,"default":"allow","rules":[{"class":"delete","effect":"block"}]}`)
+	const field = "--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nDELETE\r\n--b--\r\n"
+	part := func(head string) string { return "--b\r\n" + head + "\r\n\r\ndelete\r\n--b--\r\n" }
+	for name, request := range map[string]*http.Request{
+		"multipart/form-data":            multipartPost(t, "multipart/form-data; boundary=b", field),
+		"multipart/mixed":                multipartPost(t, "multipart/mixed; boundary=b", field),
+		"multipart/related":              multipartPost(t, "Multipart/Related; boundary=b", field),
+		"a boundary given twice":         multipartPost(t, "multipart/form-data; boundary=b; boundary=b", field),
+		"two boundaries, the first used": multipartPost(t, "multipart/form-data; boundary=b; boundary=c", field),
+		"two boundaries, the last used":  multipartPost(t, "multipart/form-data; boundary=a; boundary=b", field),
+		"a quoted boundary":              multipartPost(t, `multipart/form-data; boundary="b"`, field),
+		"a Content-Type no parser takes": multipartPost(t, `multipart/form-data; ; boundary=b`, field),
+		"an unquoted name":               multipartPost(t, "multipart/form-data; boundary=b", part("Content-Disposition: form-data; name=_method")),
+		"a single-quoted name":           multipartPost(t, "multipart/form-data; boundary=b", part("Content-Disposition: form-data; name='_method'")),
+		"an escaped name":                multipartPost(t, "multipart/form-data; boundary=b", part(`Content-Disposition: form-data; name="_met\hod"`)),
+		"a name before a file name":      multipartPost(t, "multipart/form-data; boundary=b", part(`content-disposition: form-data; NAME = "_method"; filename="x"`)),
+		"a name PHP reads as _method":    multipartPost(t, "multipart/form-data; boundary=b", part(`Content-Disposition: form-data; name=" .method"`)),
+		"named by its Content-ID":        multipartPost(t, "multipart/related; boundary=b", part("Content-ID: _method")),
+		"lines that end in LF alone":     multipartPost(t, "multipart/form-data; boundary=b", "--b\nContent-Disposition: form-data; name=\"_method\"\n\nDELETE\n--b--\n"),
+		"a blank line of CR LF after LF": multipartPost(t, "multipart/form-data; boundary=b", "--b\nContent-Disposition: form-data; name=\"_method\"\n\r\nDELETE\r\n--b--"),
+		"no closing delimiter":           multipartPost(t, "multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nDELETE"),
+		"after another part":             multipartPost(t, "multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n"+field),
+	} {
+		if classes := callClasses(t, request, connection); !reflect.DeepEqual(classes, []string{"create", "delete"}) {
+			t.Errorf("%s: classes = %v", name, classes)
+		}
+		if decision := decide(t, request, connection); decision.Effect != agentapi.PolicyBlock || decision.Method != "DELETE" {
+			t.Errorf("%s: effect=%s method=%s", name, decision.Effect, decision.Method)
+		}
+	}
+	// A part is the field only by its name.
+	for name, request := range map[string]*http.Request{
+		"a file name that holds _method": multipartPost(t, "multipart/form-data; boundary=b", part(`Content-Disposition: form-data; name="upload"; filename="payment_methods.csv"`)),
+		"a longer name":                  multipartPost(t, "multipart/form-data; boundary=b", part(`Content-Disposition: form-data; name="_methods"`)),
+		"a name that ends in _method":    multipartPost(t, "multipart/form-data; boundary=b", part(`Content-Disposition: form-data; name="payment_method"`)),
+		"_method in a part's content":    multipartPost(t, "multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nname=\"_method\"\r\n\r\nDELETE\r\n--b--\r\n"),
+		"an empty field":                 multipartPost(t, "multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\n\r\n--b--\r\n"),
+		"the request's own method":       multipartPost(t, "multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\npost\r\n--b--\r\n"),
+		"no boundary at all":             multipartPost(t, "multipart/form-data", field),
+		"another boundary":               multipartPost(t, "multipart/form-data; boundary=c", field),
+	} {
+		if classes := callClasses(t, request, connection); !reflect.DeepEqual(classes, []string{"create"}) {
+			t.Errorf("%s: classes = %v", name, classes)
+		}
+	}
+	// A field that holds no method name, or a part head that never ends,
+	// refuses the call.
+	for name, request := range map[string]*http.Request{
+		"a field that is not a method name": multipartPost(t, "multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nDELETE /v1\r\n--b--\r\n"),
+		"a field too long for one":          multipartPost(t, "multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\n"+strings.Repeat("A", maximumOverrideValueBytes+1)+"\r\n--b--\r\n"),
+		"a head longer than a head may be":  multipartPost(t, "multipart/form-data; boundary=b", "--b\r\nX-Pad: "+strings.Repeat("a", maximumPartHeadBytes)+"\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nDELETE\r\n--b--\r\n"),
+	} {
+		if _, err := ClassifyCall(request, connection); !errors.Is(err, ErrCallUninspectable) {
+			t.Errorf("%s: err=%v", name, err)
+		}
+	}
+}
+
+// fewBytesReader hands its source on a few bytes at a time, as a slow upload
+// arrives.
+type fewBytesReader struct {
+	source io.Reader
+	size   int
+}
+
+func (r fewBytesReader) Read(p []byte) (int, error) {
+	if len(p) > r.size {
+		p = p[:r.size]
+	}
+	return r.source.Read(p)
+}
+
+// What follows the first 256 KiB of a multipart body is searched as it is sent
+// on, in whatever pieces it arrives.
+func TestMultipartBodyIsSearchedAsItIsSentOn(t *testing.T) {
+	connection := httpPolicyConnection(t, `{"version":1,"default":"allow","rules":[{"class":"delete","effect":"block"}]}`)
+	bound := int(maximumMintingInspectionBytes)
+	file := "--b\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"payment_methods.csv\"\r\n\r\n" +
+		strings.Repeat("a line that names _method and --c, though not this body's delimiter\r\n", bound/32) + "\r\n"
+	note := "--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nkept\r\n"
+	const field = "--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nDELETE\r\n"
+	send := func(body string, size int) ([]byte, error) {
+		t.Helper()
+		request := multipartPost(t, "multipart/form-data; boundary=b", "")
+		request.Body = io.NopCloser(fewBytesReader{source: strings.NewReader(body), size: size})
+		request.ContentLength = int64(len(body))
+		if classes := callClasses(t, request, connection); !reflect.DeepEqual(classes, []string{"create"}) {
+			t.Fatalf("classes = %v", classes)
+		}
+		return io.ReadAll(request.Body)
+	}
+	for _, size := range []int{1, 7, 4096, 1 << 20} {
+		plain := file + note + file + "--b--\r\n"
+		if forwarded, err := send(plain, size); err != nil || string(forwarded) != plain {
+			t.Errorf("%d bytes at a time: an upload was not forwarded unchanged (%d of %d bytes, err=%v)", size, len(forwarded), len(plain), err)
+		}
+		for name, late := range map[string]string{
+			"a field":                       field + "--b--\r\n",
+			"a field named loosely":         "--b\nContent-ID: <.method>\n\nDELETE\n--b--\n",
+			"a field with nothing after it": "--b\r\nContent-Disposition: form-data; name=\"_method",
+			"a head that never ends":        "--b\r\nX-Pad: " + strings.Repeat("a", maximumPartHeadBytes+1),
+		} {
+			forwarded, err := send(file+note+late, size)
+			if !errors.Is(err, ErrLateMethodOverride) {
+				t.Errorf("%d bytes at a time, %s: the body ended with %v", size, name, err)
+			}
+			// Everything handed on came before the part, and most of it was.
+			if !strings.HasPrefix(file+note, string(forwarded)) || len(forwarded) < len(file)/2 {
+				t.Errorf("%d bytes at a time, %s: %d bytes were handed on, of the %d before the part", size, name, len(forwarded), len(file+note))
+			}
 		}
 	}
 }
@@ -233,9 +384,22 @@ func TestMethodOverrideAddsTheNamedMethodsClass(t *testing.T) {
 	if decision := decide(t, request("POST", item+"?_method=DELETE", nil), connection); decision.Effect != agentapi.PolicyBlock {
 		t.Errorf("_method parameter: effect=%s", decision.Effect)
 	}
-	// A query the proxy cannot fully parse may still carry the parameter.
-	if classes := callClasses(t, request("POST", item+"?a=%zz&_method=DELETE;x", nil), connection); !reflect.DeepEqual(classes, []string{"create", "update"}) {
-		t.Errorf("unreadable query naming _method: classes = %v", classes)
+	// A query is read every way a server may split it: "DELETE;x" is no
+	// method, so an update, and Rack before 3.0 reads "DELETE".
+	if classes := callClasses(t, request("POST", item+"?a=%zz&_method=DELETE;x", nil), connection); !reflect.DeepEqual(classes, []string{"create", "update", "delete"}) {
+		t.Errorf("a query split at a semicolon: classes = %v", classes)
+	}
+	for _, query := range []string{"a=1;_method=DELETE", "a=1;%5Fmethod=DELETE", "%5Fmethod=DELETE", ".method=DELETE", "+_method=DELETE"} {
+		if decision := decide(t, request("POST", item+"?"+query, nil), connection); decision.Effect != agentapi.PolicyBlock {
+			t.Errorf("query %q: effect=%s", query, decision.Effect)
+		}
+	}
+	// A value the proxy cannot read may still name a method.
+	if classes := callClasses(t, request("POST", item+"?_method=%zz", nil), connection); !reflect.DeepEqual(classes, []string{"create", "update"}) {
+		t.Errorf("unreadable _method value: classes = %v", classes)
+	}
+	if classes := callClasses(t, request("POST", item+"?x_method=DELETE&_methods=DELETE&a=_method", nil), connection); !reflect.DeepEqual(classes, []string{"create"}) {
+		t.Errorf("parameters that are not _method: classes = %v", classes)
 	}
 	// A name that is no HTTP method counts as an update.
 	if classes := callClasses(t, request("POST", item, map[string]string{"X-HTTP-Method-Override": "PURGE"}), connection); !reflect.DeepEqual(classes, []string{"create", "update"}) {
@@ -751,5 +915,56 @@ func TestStoppingRulesMatchAPathWithAJSONEnding(t *testing.T) {
 		if got := looseGlobMatch(test.pattern, test.path); got != test.want {
 			t.Errorf("looseGlobMatch(%q, %q) = %t, want %t", test.pattern, test.path, got, test.want)
 		}
+	}
+}
+
+// The real transports report the error a request body ended with, so the
+// proxy can tell a body it ended itself from a service that is down; and the
+// service never receives the part that names the method.
+func TestALateMethodOverrideEndsTheRequestOnARealTransport(t *testing.T) {
+	connection := httpPolicyConnection(t, `{"version":1,"default":"allow","rules":[{"class":"delete","effect":"block"}]}`)
+	upload := "--b\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"a.bin\"\r\n\r\n" + strings.Repeat("a", 300<<10) + "\r\n"
+	body := upload + "--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nDELETE\r\n--b--\r\n"
+	for _, http2 := range []bool{false, true} {
+		var received atomic.Int64
+		var named atomic.Bool
+		finished := make(chan struct{}, 1)
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			data, _ := io.ReadAll(request.Body)
+			received.Store(int64(len(data)))
+			named.Store(bytes.Contains(data, []byte("_method")))
+			finished <- struct{}{}
+		}))
+		server.EnableHTTP2 = http2
+		server.StartTLS()
+		for _, known := range []bool{true, false} {
+			request := multipartPost(t, "multipart/form-data; boundary=b", body)
+			target, err := url.Parse(server.URL + "/v1/items/1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.URL, request.Host = target, target.Host
+			if !known {
+				request.ContentLength = -1
+			}
+			if classes := callClasses(t, request, connection); !reflect.DeepEqual(classes, []string{"create"}) {
+				t.Fatalf("classes = %v", classes)
+			}
+			response, err := server.Client().Transport.RoundTrip(request)
+			if response != nil {
+				_ = response.Body.Close()
+			}
+			if !errors.Is(err, ErrLateMethodOverride) {
+				t.Errorf("HTTP/2 %t, length known %t: the request ended with %v", http2, known, err)
+			}
+			select {
+			case <-finished:
+			case <-time.After(5 * time.Second):
+			}
+			if named.Load() || received.Load() > int64(len(upload)) {
+				t.Errorf("HTTP/2 %t, length known %t: the service received %d bytes, the _method part among them: %t", http2, known, received.Load(), named.Load())
+			}
+		}
+		server.Close()
 	}
 }

@@ -2125,8 +2125,7 @@ default) is not evaluated at all, and the Connection behaves as without one.
    On every HTTP Connection two things add a further candidate. A method
    override (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, a
    `_method` query parameter, or, except on the `aws` service, a `_method`
-   field of a `POST` form body, in a multipart body only within its first
-   256 KiB) adds the class of the method it names, and
+   field of a `POST` form body) adds the class of the method it names, and
    rules by method are matched against that method too; a name that is no HTTP
    method counts as `update`. A protocol upgrade (a WebSocket handshake) adds
    `update`, because the proxy does not see what travels afterwards.
@@ -2142,22 +2141,38 @@ default) is not evaluated at all, and the Connection behaves as without one.
 A request that could belong to several classes (a method override, an
 upgrade, a path the proxy cannot bring into canonical form) is judged by the
 most restricted one. Such a path matches every `ask` or `block` path rule and
-no `allow` path rule.
+no `allow` path rule, and a Connection whose host rule names a path does not
+cover it. A path is not canonical when it holds a dot segment or a repeated
+slash, when it would hold one with the `;params` of its segments dropped
+(`/public/..;/admin` is `/admin` to Tomcat, Jetty and Spring), or when it
+holds a backslash, which some servers read as a slash.
 
 Path globs are compared in two ways, on purpose. An `ask` or `block` rule also
-matches a path that differs only in letter case, one trailing slash, or a
-`;params` tail on any segment (`/v1/admin`, `/V1/Admin/` and `/v1;x/admin;y`
-are one path to many servers). An `allow` rule and a temporary allow match the
-path exactly as it was sent, so a respelled path never borrows an allow
-written for another one.
+matches a path that differs only in letter case, one trailing slash, a
+`;params` tail on any segment, or a `.json` ending (`/v1/admin`, `/V1/Admin/`,
+`/v1;x/admin;y` and `/v1/admin.json` are one path to many servers). An `allow`
+rule and a temporary allow match the path exactly as it was sent, so a
+respelled path never borrows an allow written for another one.
 
-A urlencoded `POST` form body is read whole for `_method`; one that is too
-large to read (256 KiB) or cannot be parsed is refused with
-`agent_access_policy_uninspectable`. In a `multipart/form-data` body a
-`_method` part is honoured only within the first 256 KiB: a larger upload is
-never refused for it, a part beyond or across that bound is not read, and the
-whole body is forwarded unchanged. A body whose first bytes do not arrive in
-time is refused like any body the proxy cannot read.
+`_method` is looked for the way the servers that honour it would find it. A
+query string or a urlencoded form is split at `&` and also at `;`, and the
+names PHP reads as `_method` (`.method`, or either after spaces) count. A
+urlencoded `POST` form body is read whole; one that is too large to read
+(256 KiB), or whose `_method` cannot be read, is refused with
+`agent_access_policy_uninspectable`.
+
+A multipart `POST` body of any kind (`multipart/form-data`, `/mixed`,
+`/related`) is searched for a part named `_method`, by its `name` or its
+`Content-ID`, under every boundary its `Content-Type` may be read to give. A
+part within the first 256 KiB adds the class of the method it names; the call
+is refused with `agent_access_policy_uninspectable` when that part holds
+anything but a method name, or when a part's headers run past 16 KiB. A larger
+upload is never refused or held for its size: the rest of the body is searched
+as it is sent on. A `_method` part that turns up there ends the request before
+that part is sent, so the service receives an incomplete body, and the call is
+answered 403 `agent_access_policy_uninspectable`. A body without such a part
+is forwarded unchanged. A body whose first bytes do not arrive in time is
+refused like any body the proxy cannot read.
 
 #### Versioning
 
