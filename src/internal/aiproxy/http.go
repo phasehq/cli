@@ -873,8 +873,12 @@ func (p *httpProxy) handleWebSocket(ctx context.Context, client *tls.Conn, clien
 	inspected := match.inspectsPath(request.URL.Path)
 	// The proxy took the extension offer out to keep frames readable, so a
 	// server that selects one anyway would carry compressed frames past it.
-	extended := inspected && len(result.response.Header.Values("Sec-WebSocket-Extensions")) > 0
-	if !validWebSocketResponse(request, result.response) || extended || !writable || check() != nil {
+	guarded := guardedWebSocketFields(request, result.snapshot.binding)
+	extended := (inspected || len(guarded) > 0) && len(result.response.Header.Values("Sec-WebSocket-Extensions")) > 0
+	// One relay reads a WebSocket's messages. No host is both a model host
+	// and a guarded GraphQL API, and one that were is refused, not half read.
+	twice := inspected && len(guarded) > 0
+	if !validWebSocketResponse(request, result.response) || extended || twice || !writable || check() != nil {
 		failure := &requestFailure{status: http.StatusBadGateway, code: "invalid_websocket_upgrade", message: "The upstream WebSocket handshake was invalid.", decision: "error", reason: "upstream_error"}
 		failure.binding = result.snapshot.binding
 		p.events.Emit(makeEvent(failure.binding, request, failure.decision, "error", failure.reason, failure.status, 0, result.event.CredentialAction))
@@ -900,6 +904,10 @@ func (p *httpProxy) handleWebSocket(ctx context.Context, client *tls.Conn, clien
 	go p.watchWebSocket(ctx, client, upstream, check, stop)
 	if inspected {
 		p.relayInspectedWebSocket(clientReader, client, upstream, request, host, port, match)
+		return
+	}
+	if len(guarded) > 0 {
+		p.relayGuardedWebSocket(clientReader, client, upstream, request, result.snapshot.binding, guarded)
 		return
 	}
 	copyBidirectional(&bufferedReadWriteCloser{Reader: clientReader, Writer: client, Closer: client}, upstream)

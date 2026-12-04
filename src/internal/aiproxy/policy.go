@@ -2,6 +2,7 @@ package aiproxy
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -45,6 +46,11 @@ const requestsURL = phaseproxy.ControlURL + "/v1/requests"
 func (p *httpProxy) enforceSecretGuard(req, upstream *http.Request, binding *binding, started time.Time) *processedResponse {
 	blocked, inspectErr := phaseproxy.CredentialMintingBlocked(upstream, binding.connection)
 	if blocked == nil && inspectErr == nil {
+		if len(guardedWebSocketFields(req, binding)) > 0 {
+			// The guard reads this WebSocket's messages (guard_websocket.go),
+			// and frames stay plain only when no compression is agreed.
+			upstream.Header.Del("Sec-WebSocket-Extensions")
+		}
 		return nil
 	}
 	operation := ""
@@ -55,6 +61,10 @@ func (p *httpProxy) enforceSecretGuard(req, upstream *http.Request, binding *bin
 	} else {
 		failure.code, failure.reason = "credential_minting_uninspectable", reasonCredentialMintingBlocked
 		failure.message = "Phase could not inspect this request to rule out credential minting (the body is too large or unreadable). Split the request or use a smaller body."
+		var unread *phaseproxy.MintingInspectionError
+		if errors.As(inspectErr, &unread) {
+			failure.message = "Phase could not inspect this request to rule out credential minting: " + unread.Reason
+		}
 	}
 	failure.details = p.policyDetails(binding.connection, req, agentapi.ClassCredentialMinting, operation, phaseproxy.SecretGuardRule)
 	event := makeEvent(binding, req, "block", "denied", failure.reason, failure.status, time.Since(started), binding.connection.PrimaryInjectionAction())
