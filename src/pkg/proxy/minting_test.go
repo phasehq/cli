@@ -338,6 +338,48 @@ func TestCredentialMintingPathRulesReadAnEncodedSlashAsPartOfItsSegment(t *testi
 	}
 }
 
+// A guard path also matches the ".json" spelling of it, and nothing more.
+func TestGuardPathsMatchTheJSONSpelling(t *testing.T) {
+	var guard agentapi.SecretGuard
+	if err := json.Unmarshal([]byte(`{"paths":[{"method":"POST","pattern":"/api/v4/projects/*/access_tokens","operation":"gitlab:CreateProjectAccessToken"}]}`), &guard); err != nil {
+		t.Fatal(err)
+	}
+	connection := agentapi.Connection{SecretGuard: &guard}
+	for target, blocked := range map[string]bool{
+		"https://gitlab.example/api/v4/projects/42/access_tokens":       true,
+		"https://gitlab.example/api/v4/projects/42/access_tokens.json":  true,
+		"https://gitlab.example/api/v4/projects/42/access_tokens.JSON":  true,
+		"https://gitlab.example/api/v4/projects/42/access_tokens.json/": true,
+		"https://gitlab.example/api/v4/projects/42/access_tokens.xml":   false,
+		"https://gitlab.example/api/v4/projects/42/access_tokensjson":   false,
+		"https://gitlab.example/api/v4/projects/42/issues.json":         false,
+	} {
+		request, err := http.NewRequest(http.MethodPost, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := CredentialMintingBlocked(request, connection)
+		if err != nil || (block != nil) != blocked {
+			t.Errorf("%s: blocked=%#v err=%v, want blocked=%t", target, block, err, blocked)
+		}
+	}
+	for _, tc := range []struct {
+		pattern, path string
+		want          bool
+	}{
+		{"/a/*", "/a/.json", true}, // "*" already matches the segment ".json"
+		{"/a", "/.json", false},
+		{"/a", "/a/.json", false},
+		{"/a.json", "/a.json", true},
+		{"/a.json", "/a.json.json", true},
+		{"/a", "/a.json.json", false},
+	} {
+		if got := loosePathMatch(tc.pattern, tc.path); got != tc.want {
+			t.Errorf("loosePathMatch(%q, %q) = %t, want %t", tc.pattern, tc.path, got, tc.want)
+		}
+	}
+}
+
 // A query-protocol service that also speaks a JSON protocol is not read as a
 // form under that protocol's content type, and a REST call of one that also
 // serves a REST API is not taken for a query-protocol call.

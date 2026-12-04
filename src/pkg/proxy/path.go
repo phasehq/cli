@@ -73,10 +73,20 @@ func trimPathParams(value string) string {
 
 // loosePathMatch compares a path.Match pattern with a request path the way
 // looseGlobMatch does, after cleaning repeated slashes and dot segments. It is
-// for the fixed path tables that name one operation of a service.
+// for the fixed path tables that name one operation of a service. A path is
+// also tried without a ".json" ending: GitLab, like any Rails or Grape API,
+// routes /tokens.json as /tokens.
 func loosePathMatch(pattern, requestPath string) bool {
+	pattern = strings.ToLower(pattern)
 	cleaned := strings.ToLower(loosePath(path.Clean("/" + requestPath)))
-	matched, err := path.Match(strings.ToLower(pattern), cleaned)
+	if matched, err := path.Match(pattern, cleaned); err != nil || matched {
+		return err == nil
+	}
+	plain, formatted := strings.CutSuffix(cleaned, ".json")
+	if !formatted || plain == "" || strings.HasSuffix(plain, "/") {
+		return false
+	}
+	matched, err := path.Match(pattern, plain)
 	return err == nil && matched
 }
 
