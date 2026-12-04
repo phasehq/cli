@@ -2361,10 +2361,13 @@ and PostgreSQL. Two calls are the same kind when these are the same:
 - `eventType`, `grantId`, `host` and `method`;
 - `proxyDecision`, `outcome` and `reason`;
 - the hundreds of `statusCode` (2xx, 4xx, 5xx);
-- `detail.class`, `detail.operation` and `detail.connectionId`, where present.
+- `detail.class`, `detail.operation`, `detail.connectionId` and `detail.rule`,
+  where present.
 
 The path, the exact status code, the timings and the sizes are not part of the
-kind: a call to another path of the same host is the same kind. A call the
+kind: a call to another path of the same host is the same kind. The rule that
+decided the call is part of it: a call stopped by one rule is recorded even
+when a call stopped by another rule was recorded a moment before. A call the
 service starts refusing or failing is a kind of its own, so the first 401 or
 500 after calls that worked is recorded and not hidden among them. The count is kept in the proxy's memory for at
 most 2048 kinds. A count not yet carried by a recorded event is lost when the
@@ -2375,6 +2378,13 @@ way: they keep the pace of their own, described under "Events" in the leak
 protection part of `POST /v1/inventory`. Serving the manifest, and refusing a
 request that carries no valid capability (407 `invalid_runtime_capability`),
 leave no event at all: they are the proxy's own plumbing.
+
+Events are sent to the Console in batches, and the Console takes or refuses a
+batch whole. When it refuses one for good and names the events it will never
+take (`details.eventIndexes`, or `details.eventIndex` for one malformed event,
+on a 4xx that is not 401, 403, 408 or 429 and is not marked retryable), the
+proxy gives those events up, on the disk too, and sends the rest of the batch
+again. Any other failure keeps the whole batch to send again.
 
 Every response to bound traffic, success or refusal, carries `X-Phase-Event-Id:
 event-…`, the ID of the event the proxy reports to the Console for that request
