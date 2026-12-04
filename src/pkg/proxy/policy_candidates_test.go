@@ -658,3 +658,98 @@ func TestAnAWSActionThatCannotBeReadOutsideAPOSTIsRefused(t *testing.T) {
 		t.Fatalf("an S3 PUT upload = %+v err=%v", calls, err)
 	}
 }
+
+// Tomcat, Jetty and Spring drop ";params" before they resolve dot segments,
+// and some servers read a backslash as a slash. A path that such a server
+// would resolve to another place is compared with no rule: every rule that
+// stops a path applies, no allow does, and a Connection bound by path is not
+// used for it.
+func TestAPathAServerWouldResolveElsewhereIsComparedWithNoRule(t *testing.T) {
+	elsewhere := []string{
+		"/v1/public/..;/admin/users", "/v1/public/%2e%2e;/admin/users", "/v1/public/..;x=1/admin/users",
+		"/v1/public/.;/..;/admin/users", "/v1/public/;x/../admin/users", "/v1/public/;/admin/users",
+		`/v1/public/..%5Cadmin/users`, `/v1/public%5C..%5Cadmin%5Cusers`,
+	}
+	blocking := httpPolicyConnection(t, `{"version":1,"default":"allow","rules":[{"match":{"path":"/v1/admin/*"},"effect":"block"}]}`)
+	allowing := httpPolicyConnection(t, `{"version":1,"default":"block","rules":[{"match":{"path":"/v1/public/*"},"effect":"allow"}]}`)
+	bound := agentapi.HostRule{Match: "exact", Value: "api.example.test", Path: "/v1/public/*"}
+	for _, spelled := range elsewhere {
+		request := policyRequest(t, "DELETE", "https://api.example.test"+spelled)
+		if decision := decide(t, request, blocking); decision.Effect != agentapi.PolicyBlock {
+			t.Errorf("block rule, %s: effect=%s", spelled, decision.Effect)
+		}
+		if decision := decide(t, request, allowing); decision.Effect != agentapi.PolicyBlock {
+			t.Errorf("allow rule, %s: effect=%s", spelled, decision.Effect)
+		}
+		if MatchHostRule(bound, "api.example.test", 443, request.URL.EscapedPath()) {
+			t.Errorf("%s matched a host rule for /v1/public/*", spelled)
+		}
+		if glob, ok := ExactPathGlob(request); ok {
+			t.Errorf("%s was written as the path glob %q", spelled, glob)
+		}
+	}
+	// Parameters that change nothing about where a path leads are still read.
+	for _, plain := range []string{"/v1/public/report;v=2", "/v1/public/a;x/report", "/v1/public/report/;x"} {
+		request := policyRequest(t, "GET", "https://api.example.test"+plain)
+		if decision := decide(t, request, allowing); decision.Effect != agentapi.PolicyAllow {
+			t.Errorf("allow rule, %s: effect=%s", plain, decision.Effect)
+		}
+		if !MatchHostRule(bound, "api.example.test", 443, request.URL.EscapedPath()) {
+			t.Errorf("%s did not match the host rule", plain)
+		}
+	}
+
+	github := withProviderRules(t, agentapi.Connection{ServiceType: "github", Protocol: "http"})
+	for _, spelled := range []string{
+		"/repos/..;/app/installations/42/access_tokens", "/repos/%2e%2e;x/app/installations/42/access_tokens",
+		"/app/installations/42/;/access_tokens", `/app%5Cinstallations%5C42%5Caccess_tokens`, `/repos%5C..%5Capp/installations/42/access_tokens`,
+	} {
+		request := policyRequest(t, "POST", "https://api.github.com"+spelled)
+		if blocked, err := CredentialMintingBlocked(request, github); err != nil || blocked == nil {
+			t.Errorf("secret guard, %s: blocked=%v err=%v", spelled, blocked, err)
+		}
+	}
+}
+
+// GitLab, like any Rails or Grape API, routes "/variables.json" as
+// "/variables". A rule that stops a path stops that spelling too, and an allow
+// is not lent to it.
+func TestStoppingRulesMatchAPathWithAJSONEnding(t *testing.T) {
+	for _, effect := range []string{"block", "ask"} {
+		connection := httpPolicyConnection(t, `{"version":1,"default":"allow","rules":[{"match":{"path":"/api/v4/projects/*/variables"},"effect":"`+effect+`"}]}`)
+		for spelled, want := range map[string]string{
+			"/api/v4/projects/7/variables":       effect,
+			"/api/v4/projects/7/variables.json":  effect,
+			"/api/v4/projects/7/variables.JSON":  effect,
+			"/api/v4/projects/7/variables.json/": effect,
+			"/api/v4/projects/7/variables.json;": effect,
+			"/api/v4/projects/7/variables.xml":   agentapi.PolicyAllow,
+			"/api/v4/projects/7/variablesjson":   agentapi.PolicyAllow,
+			"/api/v4/projects/7/issues.json":     agentapi.PolicyAllow,
+		} {
+			if decision := decide(t, policyRequest(t, "GET", "https://gitlab.example.test"+spelled), connection); decision.Effect != want {
+				t.Errorf("%s rule, %s: effect=%s, want %s", effect, spelled, decision.Effect, want)
+			}
+		}
+	}
+	allowing := httpPolicyConnection(t, `{"version":1,"default":"block","rules":[{"match":{"path":"/v1/public"},"effect":"allow"}]}`)
+	if decision := decide(t, policyRequest(t, "GET", "https://api.example.test/v1/public.json"), allowing); decision.Effect != agentapi.PolicyBlock {
+		t.Errorf("allow rule, /v1/public.json: effect=%s", decision.Effect)
+	}
+	for _, test := range []struct {
+		pattern, path string
+		want          bool
+	}{
+		{"/a", "/a.json", true},
+		{"/a.json", "/a.json", true},
+		{"/a/*", "/a/.json", true}, // "*" already covers the segment ".json"
+		{"/a", "/.json", false},
+		{"/a/", "/a/.json", false},
+		{"/a", "/a.json.json", false},
+		{"/", "/.json", false},
+	} {
+		if got := looseGlobMatch(test.pattern, test.path); got != test.want {
+			t.Errorf("looseGlobMatch(%q, %q) = %t, want %t", test.pattern, test.path, got, test.want)
+		}
+	}
+}

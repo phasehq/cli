@@ -251,6 +251,49 @@ func TestCustomConnectionPolicyAnswers(t *testing.T) {
 	}
 }
 
+// "/v1/public/..;/admin" is "/v1/admin" to Tomcat, Jetty and Spring, and some
+// servers read a backslash as a slash. Such a path is held to every rule that
+// stops a path and to no allow. Where the Connection covers only some paths
+// of its host, the call is not the Connection's at all and leaves without the
+// credential.
+func TestAPathAServerWouldResolveElsewhereNeverCarriesTheCredential(t *testing.T) {
+	policy := policyDocument("block", []any{matchRule("allow", "/v1/public/*"), matchRule("block", "/v1/admin/*")})
+	elsewhere := []string{"/v1/public/..;/admin/users", "/v1/public/%2e%2e;x/admin/users", "/v1/public%5C..%5Cadmin/users"}
+
+	wholeHost := customPolicyConnection(policy)
+	wholeHost["hosts"] = []any{map[string]any{"match": "exact", "value": "api.example.test", "port": 443}}
+	_, proxy, upstream := policyProxy(t, wholeHost)
+	for _, path := range append([]string{"/v1/admin/users"}, elsewhere...) {
+		request, err := http.NewRequest(http.MethodDelete, "https://api.example.test"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result := processThrough(proxy, request); result.failure == nil || result.failure.code != codeAccessPolicyBlocked {
+			t.Errorf("%s: failure=%+v", path, result.failure)
+		}
+	}
+	if calls := upstream.calls.Load(); calls != 0 {
+		t.Fatalf("the service was called %d times", calls)
+	}
+
+	_, proxy, upstream = policyProxy(t, customPolicyConnection(policy))
+	for _, path := range elsewhere {
+		request, err := http.NewRequest(http.MethodDelete, "https://api.example.test"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+customDecoyToken)
+		before := upstream.calls.Load()
+		result := processThrough(proxy, request)
+		if upstream.calls.Load() == before {
+			continue
+		}
+		if sent := upstream.last.Load().Header.Get("Authorization"); strings.Contains(sent, customLiveToken) {
+			t.Errorf("%s left with the credential (failure=%+v)", path, result.failure)
+		}
+	}
+}
+
 func TestPolicyDefaultAnswersNameTheDefault(t *testing.T) {
 	for effect, code := range map[string]string{"ask": "agent_access_policy_ask", "block": "agent_access_policy_blocked"} {
 		_, proxy, upstream := policyProxy(t, customPolicyConnection(policyDocument(effect, []any{classRule("read", "allow")})))

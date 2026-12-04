@@ -20,13 +20,26 @@ func canonicalHTTPPath(value string) (string, error) {
 		return "", errors.New("invalid HTTP path")
 	}
 	rooted := "/" + strings.TrimPrefix(decoded, "/")
-	cleaned := path.Clean(rooted)
 	// S3 keeps dot segments, repeated slashes and a trailing slash in object
 	// keys, so a rule matches the path as sent and never one cleaning changes.
-	if rooted != cleaned && (cleaned == "/" || rooted != cleaned+"/") {
+	if !settledPath(rooted) {
 		return "", errors.New("non-canonical HTTP path")
 	}
+	// Tomcat, Jetty and Spring drop ";params" from a segment before they
+	// resolve dot segments, so "/public/..;/admin" is "/admin" to them, and
+	// some servers read a backslash as a slash. A path one server would
+	// resolve to another place is not compared with any rule either.
+	if strings.ContainsRune(rooted, '\\') || !settledPath(trimPathParams(rooted)) {
+		return "", errors.New("ambiguous HTTP path")
+	}
 	return rooted, nil
+}
+
+// settledPath reports whether cleaning a rooted path changes nothing but one
+// trailing slash: it holds no dot segment and no repeated slash.
+func settledPath(rooted string) bool {
+	cleaned := path.Clean(rooted)
+	return rooted == cleaned || (cleaned != "/" && rooted == cleaned+"/")
 }
 
 func globMatch(pattern, value string) bool {
@@ -35,9 +48,9 @@ func globMatch(pattern, value string) bool {
 
 // looseGlobMatch is globMatch for the comparisons that must not be dodged by
 // respelling a path: it also matches when the pattern covers the path with
-// letter case, one trailing slash and ";params" on any segment left out, which
-// is how many servers route a request. Only what stops a call is compared this
-// way (see ruleMatches in policy.go).
+// letter case, one trailing slash, ";params" on any segment and a ".json"
+// ending left out, which is how many servers route a request. Only what stops
+// a call is compared this way (see ruleMatches in policy.go).
 func looseGlobMatch(pattern, value string) bool {
 	if globMatch(pattern, value) {
 		return true
@@ -45,7 +58,27 @@ func looseGlobMatch(pattern, value string) bool {
 	if len(pattern) > 1 {
 		pattern = strings.TrimSuffix(pattern, "/")
 	}
-	return globMatchWith(pattern, loosePath(value), true)
+	loose := loosePath(value)
+	if globMatchWith(pattern, loose, true) {
+		return true
+	}
+	plain, formatted := withoutJSONEnding(loose)
+	return formatted && globMatchWith(pattern, plain, true)
+}
+
+// withoutJSONEnding cuts a ".json" ending from a path that names something
+// before it. GitLab, like any Rails or Grape API, routes /tokens.json as
+// /tokens.
+func withoutJSONEnding(value string) (string, bool) {
+	const ending = ".json"
+	if len(value) <= len(ending) || !strings.EqualFold(value[len(value)-len(ending):], ending) {
+		return value, false
+	}
+	plain := value[:len(value)-len(ending)]
+	if strings.HasSuffix(plain, "/") {
+		return value, false
+	}
+	return plain, true
 }
 
 // loosePath drops ";params" from every segment, then one trailing slash.
@@ -72,22 +105,50 @@ func trimPathParams(value string) string {
 }
 
 // loosePathMatch compares a path.Match pattern with a request path the way
-// looseGlobMatch does, after cleaning repeated slashes and dot segments. It is
-// for the fixed path tables that name one operation of a service. A path is
-// also tried without a ".json" ending: GitLab, like any Rails or Grape API,
-// routes /tokens.json as /tokens.
+// looseGlobMatch does, in every spelling a server may route the path as (see
+// looseSpellings). It is for the fixed path tables that name one operation of
+// a service.
 func loosePathMatch(pattern, requestPath string) bool {
 	pattern = strings.ToLower(pattern)
-	cleaned := strings.ToLower(loosePath(path.Clean("/" + requestPath)))
-	if matched, err := path.Match(pattern, cleaned); err != nil || matched {
-		return err == nil
+	for _, spelling := range looseSpellings(requestPath) {
+		matched, err := path.Match(pattern, spelling)
+		if err != nil {
+			return false
+		}
+		if matched {
+			return true
+		}
+		if plain, formatted := withoutJSONEnding(spelling); formatted {
+			if matched, _ := path.Match(pattern, plain); matched {
+				return true
+			}
+		}
 	}
-	plain, formatted := strings.CutSuffix(cleaned, ".json")
-	if !formatted || plain == "" || strings.HasSuffix(plain, "/") {
-		return false
+	return false
+}
+
+// looseSpellings returns a request path as the servers behind a guarded
+// service may route it, in lower case and without ";params" or a trailing
+// slash. Repeated slashes and dot segments are resolved before ";params" are
+// dropped and after, because Tomcat, Jetty and Spring take "/a/..;/b" as "/b";
+// and each is repeated with a backslash read as a slash.
+func looseSpellings(requestPath string) []string {
+	rooted := strings.ToLower("/" + requestPath)
+	spellings := make([]string, 0, 4)
+	add := func(spelling string) {
+		spelling = loosePath(spelling)
+		for _, existing := range spellings {
+			if existing == spelling {
+				return
+			}
+		}
+		spellings = append(spellings, spelling)
 	}
-	matched, err := path.Match(pattern, plain)
-	return err == nil && matched
+	for _, candidate := range []string{rooted, strings.ReplaceAll(rooted, `\`, "/")} {
+		add(path.Clean(candidate))
+		add(path.Clean(trimPathParams(candidate)))
+	}
+	return spellings
 }
 
 // guardPathMatch is loosePathMatch for a request, also tried with each path
