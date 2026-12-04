@@ -553,7 +553,7 @@ func SanitizeInjectedResponse(response *http.Response, connection agentapi.Conne
 	if err != nil {
 		return unsafeResponse
 	}
-	response.Trailer = replaceAWSResponseHeader(response.Trailer, redactions)
+	redactHeaderInPlace(response.Trailer, redactions)
 	replaced := replaceAWSResponseText(string(data), redactions)
 	if replaced != string(data) {
 		response.ContentLength = int64(len(replaced))
