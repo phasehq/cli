@@ -8,7 +8,10 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/phasehq/cli/internal/agentapi"
 )
@@ -83,10 +86,14 @@ func GraphQLGuardFields(connection agentapi.Connection, requestURL *url.URL) []a
 	return graphQLGuardFields(connection.SecretGuard.GraphQL, requestURL)
 }
 
+// A rule covers its path and everything under it. A GraphQL server is often
+// mounted at a path and answers for whatever follows: Rails hands ActionCable
+// every path under "/-/cable", and an Express route takes "/graphql/v2/x" for
+// "/graphql".
 func graphQLGuardFields(rules []agentapi.SecretGuardGraphQL, requestURL *url.URL) []agentapi.SecretGuardGraphQLField {
 	var fields []agentapi.SecretGuardGraphQLField
 	for _, rule := range rules {
-		if guardPathMatch(rule.Pattern, requestURL) {
+		if guardPathPrefixMatch(rule.Pattern, requestURL) {
 			fields = append(fields, rule.Fields...)
 		}
 	}
@@ -161,7 +168,14 @@ func graphQLRequestTexts(req *http.Request) ([]string, error) {
 			return nil, graphQLUninspectable("its body is compressed. Send it uncompressed.")
 		}
 	}
-	mediaType, parameters, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	// A Content-Type that does not parse may still give a server a media type
+	// or a charset, and more than one may give it either.
+	contentTypes := req.Header.Values("Content-Type")
+	contentType := strings.TrimSpace(strings.Join(contentTypes, ","))
+	mediaType, parameters, typeErr := mime.ParseMediaType(contentType)
+	if len(contentTypes) > 1 || (typeErr != nil && contentType != "") {
+		return nil, graphQLUninspectable("its Content-Type could not be read.")
+	}
 	if strings.HasPrefix(mediaType, "multipart/") {
 		return nil, graphQLUninspectable("a multipart body is not read. Send the query as JSON.")
 	}
@@ -231,6 +245,13 @@ func appendFormTexts(texts []string, encoded string) ([]string, bool) {
 
 // jsonTexts is jsonStrings, with every string that is itself a JSON object or
 // array read the same way, a few levels down.
+//
+// A server reads such a nested text with a parser of its own, and not every
+// one is as strict as this one: Ruby's takes comments, and GitLab reads a
+// cable message's "identifier" with it. So a nested text is not trusted to
+// parse here. Every string that holds a backslash is also added with its
+// escapes read the loosest way, which spells out a name written in escapes
+// whether or not the text around it could be parsed.
 func jsonTexts(data []byte) ([]string, error) {
 	found, err := jsonStrings(data)
 	if err != nil {
@@ -240,6 +261,9 @@ func jsonTexts(data []byte) ([]string, error) {
 	for depth := 0; depth < maximumNestedJSON && len(level) > 0; depth++ {
 		var next []string
 		for _, text := range level {
+			if strings.Contains(text, `\`) {
+				next = append(next, looseJSONUnescape(text))
+			}
 			trimmed := strings.TrimLeft(text, " \t\r\n")
 			if trimmed == "" || (trimmed[0] != '{' && trimmed[0] != '[') {
 				continue
@@ -252,6 +276,61 @@ func jsonTexts(data []byte) ([]string, error) {
 		level = next
 	}
 	return found, nil
+}
+
+// looseJSONUnescape reads text as the inside of a JSON string, the way the
+// loosest parser does: every escape is decoded, and a backslash before any
+// other character is dropped, as Ruby's parser drops it.
+func looseJSONUnescape(text string) string {
+	var unescaped strings.Builder
+	for index := 0; index < len(text); index++ {
+		if text[index] != '\\' || index+1 == len(text) {
+			unescaped.WriteByte(text[index])
+			continue
+		}
+		index++
+		switch text[index] {
+		case 'b':
+			unescaped.WriteByte('\b')
+		case 'f':
+			unescaped.WriteByte('\f')
+		case 'n':
+			unescaped.WriteByte('\n')
+		case 'r':
+			unescaped.WriteByte('\r')
+		case 't':
+			unescaped.WriteByte('\t')
+		case 'u':
+			unit, ok := hexUnit(text[index+1:])
+			if !ok {
+				unescaped.WriteByte('u')
+				continue
+			}
+			index += 4
+			character := rune(unit)
+			if utf16.IsSurrogate(character) && strings.HasPrefix(text[index+1:], `\u`) {
+				if low, ok := hexUnit(text[index+3:]); ok {
+					if pair := utf16.DecodeRune(character, rune(low)); pair != unicode.ReplacementChar {
+						character = pair
+						index += 6
+					}
+				}
+			}
+			unescaped.WriteRune(character)
+		default:
+			unescaped.WriteByte(text[index])
+		}
+	}
+	return unescaped.String()
+}
+
+// hexUnit reads the four hexadecimal digits that begin text.
+func hexUnit(text string) (uint16, bool) {
+	if len(text) < 4 {
+		return 0, false
+	}
+	unit, err := strconv.ParseUint(text[:4], 16, 16)
+	return uint16(unit), err == nil
 }
 
 // jsonStrings returns every string of a JSON text, member names included, with

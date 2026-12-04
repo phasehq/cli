@@ -275,6 +275,19 @@ func TestGuardedWebSocketFieldsNeedAWebSocketOnAGuardedPath(t *testing.T) {
 	if guardedWebSocketFields(socket.request, custom) != nil {
 		t.Fatal("a Connection with no GraphQL rules has fields")
 	}
+	// A server mounted at the guarded path answers for what lies under it.
+	for _, path := range []string{"/graphql", "/graphql/", "/graphql/v2/anything", "/GraphQL/v2;x/y"} {
+		under := socket.request.Clone(socket.request.Context())
+		under.URL.Path, under.URL.RawPath = path, ""
+		if len(guardedWebSocketFields(under, socket.bound)) == 0 {
+			t.Errorf("a WebSocket opened on %s is not read", path)
+		}
+	}
+	elsewhere := socket.request.Clone(socket.request.Context())
+	elsewhere.URL.Path, elsewhere.URL.RawPath = "/graphqlx/v2", ""
+	if guardedWebSocketFields(elsewhere, socket.bound) != nil {
+		t.Fatal("a WebSocket on another path has fields")
+	}
 }
 
 // The whole path: a WebSocket opened through the proxy on a guarded GraphQL

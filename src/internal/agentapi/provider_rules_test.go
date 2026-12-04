@@ -91,7 +91,7 @@ func TestCanonicalConfigFixtureCarriesTheAWSProviderRules(t *testing.T) {
 func TestGraphQLGuardRulesDecodeFromTheConfigPayload(t *testing.T) {
 	railway := Connection{ServiceType: "railway"}
 	decodeProviderRules(t, &railway)
-	want := []SecretGuardGraphQL{{Pattern: "/graphql/*", Fields: []SecretGuardGraphQLField{
+	want := []SecretGuardGraphQL{{Pattern: "/graphql", Fields: []SecretGuardGraphQLField{
 		{Name: "apiTokenCreate", Operation: "Railway API token"},
 		{Name: "projectTokenCreate", Operation: "Railway project token"},
 	}}}

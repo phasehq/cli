@@ -139,6 +139,9 @@ func TestGraphQLGuardRefusesWhatItCannotRead(t *testing.T) {
 	}
 	brokenQuery.URL.RawQuery = "query=%zz"
 
+	twoContentTypes := graphQLPost(t, railwayAPI, "application/json", `{"query":"{ me { id } }"}`)
+	twoContentTypes.Header.Add("Content-Type", "application/graphql; charset=utf-16le")
+
 	for name, tc := range map[string]struct {
 		request *http.Request
 		reason  string
@@ -151,6 +154,9 @@ func TestGraphQLGuardRefusesWhatItCannotRead(t *testing.T) {
 		"two JSON values":                  {graphQLPost(t, railwayAPI, "application/json", `{"query":"{ me { id } }"} {"query":"{ me { id } }"}`), "not JSON"},
 		"JSON in another charset":          {graphQLPost(t, railwayAPI, "application/json; charset=utf-16le", "{\x00}\x00"), "UTF-8"},
 		"a document in another charset":    {graphQLPost(t, railwayAPI, "application/graphql; charset=utf-16le", "{\x00}\x00"), "UTF-8"},
+		"a Content-Type that cannot be":    {graphQLPost(t, railwayAPI, "application/graphql; charset=utf-16le; @", "{\x00}\x00"), "Content-Type"},
+		"a Content-Type with no type":      {graphQLPost(t, railwayAPI, "; charset=utf-16le", "{\x00}\x00"), "Content-Type"},
+		"two Content-Types":                {twoContentTypes, "Content-Type"},
 		"a form that cannot be decoded":    {graphQLPost(t, railwayAPI, "application/x-www-form-urlencoded", "query=%zz"), "form"},
 		"a query string that cannot be":    {brokenQuery, "query string"},
 		"a stored query by its hash":       {graphQLPost(t, railwayAPI, "application/json", `{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"abc"}}}`), "stored query"},
@@ -275,6 +281,118 @@ func TestGraphQLMessageBlockedReadsAWebSocketMessage(t *testing.T) {
 	// With no fields there is nothing to read a message for.
 	if blocked, err := GraphQLMessageBlocked([]byte("not json"), nil); err != nil || blocked != nil {
 		t.Fatalf("no fields: blocked=%#v err=%v", blocked, err)
+	}
+}
+
+// A text nested in a message is read by the server's own parser, and not
+// every one is as strict as this proxy's. Ruby's takes comments and drops the
+// backslash of an escape it does not know, and GitLab reads a cable message's
+// "identifier" with it, so a name spelled in escapes is found whether or not
+// the text around it parses here.
+func TestGraphQLGuardReadsANestedTextItCannotParse(t *testing.T) {
+	cable, _ := url.Parse("https://gitlab.example/-/cable")
+	fields := GraphQLGuardFields(gitlabConnection(), cable)
+	for name, message := range map[string]string{
+		"a block comment":               `{"command":"subscribe","identifier":"{\"channel\":\"GraphqlChannel\",/**/\"query\":\"mutation { personalAccessTokenCr\\u0065ate(input: {}) { token } }\"}"}`,
+		"a line comment":                `{"command":"subscribe","identifier":"{\"channel\":\"GraphqlChannel\", // x\n\"query\":\"mutation { runnerCr\\u0065ate(input: {}) { runner { id } } }\"}"}`,
+		"an escape no parser knows":     `{"command":"subscribe","identifier":"{\"query\":\"mutation { pipelineTrigg\\erCreate }\"}"}`,
+		"an upper-case escape":          `{"command":"subscribe","identifier":"{/**/\"query\":\"mutation { runnerCr\\U0065ate }\"}"}`,
+		"a comment one level further":   `{"command":"message","identifier":"{}","data":"{\"params\":\"{/**/\\\"query\\\":\\\"mutation { runnerCr\\\\u0065ate }\\\"}\"}"}`,
+		"a trailing comma":              `{"command":"subscribe","identifier":"{\"query\":\"mutation { clusterAgentTokenCr\\u0065ate }\",}"}`,
+		"a text that is not a document": `{"command":"subscribe","identifier":"query=mutation { personalAccessTokenCr\\u0065ate }"}`,
+	} {
+		blocked, err := GraphQLMessageBlocked([]byte(message), fields)
+		if name == "an upper-case escape" {
+			// "\U" is no escape: the name is spelled "runnerCrU0065ate".
+			if err != nil || blocked != nil {
+				t.Errorf("%s: blocked=%#v err=%v", name, blocked, err)
+			}
+			continue
+		}
+		if err != nil || blocked == nil {
+			t.Errorf("%s: blocked=%#v err=%v", name, blocked, err)
+		}
+	}
+	// The same over HTTP, in a variable a server may parse for itself.
+	request := graphQLPost(t, "https://gitlab.example/api/graphql", "application/json", `{"query":"{ currentUser { id } }","variables":"{/**/\"q\":\"runnersRegistrationTokenR\\u0065set\"}"}`)
+	mustBeGuarded(t, request, gitlabConnection())
+
+	for text, want := range map[string]string{
+		`plain`:                 "plain",
+		`a\u0065b`:              "aeb",
+		`a\u00e9b`:              "aéb",
+		`\ud83d\ude00`:          "😀",
+		`\ud83dx`:               "\ufffdx",
+		`a\qb`:                  "aqb",
+		`a\\b`:                  `a\b`,
+		`tab\there`:             "tab\there",
+		`\"quoted\"`:            `"quoted"`,
+		`short \u00`:            "short u00",
+		`ends in a backslash \`: `ends in a backslash \`,
+	} {
+		if got := looseJSONUnescape(text); got != want {
+			t.Errorf("looseJSONUnescape(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// A GraphQL server is often mounted at a path and answers for everything
+// under it, so a rule covers its path and whatever follows.
+func TestGraphQLGuardCoversEveryPathUnderAGuardedOne(t *testing.T) {
+	gitlab, railway := gitlabConnection(), railwayConnection()
+	for target, connection := range map[string]agentapi.Connection{
+		"https://gitlab.example/-/cable":                       gitlab,
+		"https://gitlab.example/-/cable/":                      gitlab,
+		"https://gitlab.example/-/cable/x":                     gitlab,
+		"https://gitlab.example/-/CABLE/x/y;z":                 gitlab,
+		"https://gitlab.example/gitlab/-/cable/x":              gitlab,
+		"https://gitlab.example/-/cable%2Fx":                   gitlab,
+		"https://gitlab.example/-/./cable//x":                  gitlab,
+		"https://gitlab.example/api/graphql/x":                 gitlab,
+		"https://gitlab.example/api/graphql.json":              gitlab,
+		"https://backboard.railway.example/graphql":            railway,
+		"https://backboard.railway.example/graphql/":           railway,
+		"https://backboard.railway.example/graphql/v2":         railway,
+		"https://backboard.railway.example/graphql/internal":   railway,
+		"https://backboard.railway.example/graphql/v2/x":       railway,
+		"https://backboard.railway.example/GraphQL;x/v2":       railway,
+		"https://backboard.railway.example/x/..;/graphql/v2/x": railway,
+	} {
+		parsed, err := url.Parse(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(GraphQLGuardFields(connection, parsed)) == 0 {
+			t.Errorf("%s is not guarded", target)
+		}
+	}
+	for target, connection := range map[string]agentapi.Connection{
+		"https://gitlab.example/-/cables":              gitlab,
+		"https://gitlab.example/-/cablex/x":            gitlab,
+		"https://gitlab.example/a/b/-/cable":           gitlab,
+		"https://gitlab.example/api/v4/projects":       gitlab,
+		"https://gitlab.example/api/graphqlx":          gitlab,
+		"https://backboard.railway.example/graphqlx":   railway,
+		"https://backboard.railway.example/v2/graphql": railway,
+		"https://backboard.railway.example/":           railway,
+	} {
+		parsed, err := url.Parse(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fields := GraphQLGuardFields(connection, parsed); len(fields) != 0 {
+			t.Errorf("%s is guarded: %v", target, fields)
+		}
+	}
+	under := graphQLPost(t, "https://backboard.railway.example/graphql/v2/anything", "application/json", `{"query":"mutation { apiTokenCreate(input: {}) }"}`)
+	mustBeGuarded(t, under, railway)
+	for path, want := range map[string]string{"/": "/", "/a": "/a", "/a/": "/a", "/a/b": "/a", "/a/b/c": "/a"} {
+		if got := leadingSegments(path, 1); got != want {
+			t.Errorf("leadingSegments(%q, 1) = %q, want %q", path, got, want)
+		}
+	}
+	if got := leadingSegments("/a/b/c", 2); got != "/a/b" {
+		t.Errorf("leadingSegments(/a/b/c, 2) = %q", got)
 	}
 }
 

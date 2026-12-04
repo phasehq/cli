@@ -5,7 +5,7 @@
   "secretGuard": {
     "graphql": [
       {
-        "pattern": "/graphql/*",
+        "pattern": "/graphql",
         "fields": [
           {
             "name": "apiTokenCreate",

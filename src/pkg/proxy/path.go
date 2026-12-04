@@ -109,8 +109,19 @@ func trimPathParams(value string) string {
 // looseSpellings). It is for the fixed path tables that name one operation of
 // a service.
 func loosePathMatch(pattern, requestPath string) bool {
+	return loosePathMatchWithin(pattern, requestPath, false)
+}
+
+// loosePathMatchWithin is loosePathMatch, and with under set it also matches a
+// path that lies under one the pattern matches: the pattern is compared with
+// as many leading segments as it has itself.
+func loosePathMatchWithin(pattern, requestPath string, under bool) bool {
 	pattern = strings.ToLower(pattern)
+	segments := strings.Count(pattern, "/")
 	for _, spelling := range looseSpellings(requestPath) {
+		if under {
+			spelling = leadingSegments(spelling, segments)
+		}
 		matched, err := path.Match(pattern, spelling)
 		if err != nil {
 			return false
@@ -125,6 +136,22 @@ func loosePathMatch(pattern, requestPath string) bool {
 		}
 	}
 	return false
+}
+
+// leadingSegments cuts a rooted path after its first count segments.
+func leadingSegments(rooted string, count int) string {
+	end := 0
+	for segment := 0; segment <= count; segment++ {
+		next := strings.IndexByte(rooted[end:], '/')
+		if next < 0 {
+			return rooted
+		}
+		if segment == count {
+			return rooted[:end+next]
+		}
+		end += next + 1
+	}
+	return rooted
 }
 
 // looseSpellings returns a request path as the servers behind a guarded
@@ -155,7 +182,17 @@ func looseSpellings(requestPath string) []string {
 // segment decoded on its own: GitLab and others take "group%2Fproject" as one
 // segment, and an encoded slash must not carry a call past a rule.
 func guardPathMatch(pattern string, requestURL *url.URL) bool {
-	if loosePathMatch(pattern, requestURL.Path) {
+	return guardPathMatchWithin(pattern, requestURL, false)
+}
+
+// guardPathPrefixMatch is guardPathMatch for a pattern that also covers every
+// path under the ones it matches.
+func guardPathPrefixMatch(pattern string, requestURL *url.URL) bool {
+	return guardPathMatchWithin(pattern, requestURL, true)
+}
+
+func guardPathMatchWithin(pattern string, requestURL *url.URL, under bool) bool {
+	if loosePathMatchWithin(pattern, requestURL.Path, under) {
 		return true
 	}
 	segments := strings.Split(requestURL.EscapedPath(), "/")
@@ -166,7 +203,7 @@ func guardPathMatch(pattern string, requestURL *url.URL) bool {
 		}
 		segments[index] = strings.ReplaceAll(decoded, "/", "%2F")
 	}
-	return loosePathMatch(pattern, strings.Join(segments, "/"))
+	return loosePathMatchWithin(pattern, strings.Join(segments, "/"), under)
 }
 
 func globMatchWith(pattern, value string, foldCase bool) bool {
