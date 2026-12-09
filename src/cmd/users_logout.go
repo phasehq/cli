@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/phasehq/cli/internal/devicekey"
 	"github.com/phasehq/cli/pkg/config"
 	"github.com/phasehq/cli/pkg/keyring"
 	"github.com/phasehq/cli/pkg/offline"
@@ -70,11 +71,21 @@ func runUsersLogout(cmd *cobra.Command, args []string) error {
 		} else if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Could not remove the leak protection inventory key from the system keystore: %v\n", err)
 		}
+		// The device key goes too: tokens pinned to this device stop working
+		// until the next phase auth makes a new key. Its file goes with
+		// ~/.phase below; the key itself may be in the keystore.
+		if err := deviceKeyStore().Delete(); errors.Is(err, devicekey.ErrKeystoreUnreachable) {
+			left = append(left, "a device key")
+		} else if err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Could not remove the device key: %v\n", err)
+		}
 		switch len(left) {
+		case 0:
 		case 1:
 			fmt.Fprintf(cmd.ErrOrStderr(), "The system keystore could not be reached, so %s stored in it was not removed.\n", left[0])
-		case 2:
-			fmt.Fprintf(cmd.ErrOrStderr(), "The system keystore could not be reached, so %s and %s stored in it were not removed.\n", left[0], left[1])
+		default:
+			last := len(left) - 1
+			fmt.Fprintf(cmd.ErrOrStderr(), "The system keystore could not be reached, so %s and %s stored in it were not removed.\n", strings.Join(left[:last], ", "), left[last])
 		}
 		phaseHomeDir := filepath.Dir(config.PhaseSecretsDir)
 		if _, err := os.Stat(phaseHomeDir); err == nil {

@@ -157,18 +157,20 @@ func TestAccessRevokedIsHTTP401OrTheConsolesCode(t *testing.T) {
 		err  error
 		want bool
 	}{
-		"401 with the code":      {&agentapi.Error{StatusCode: http.StatusUnauthorized, Code: AccessRevokedCode}, true},
-		"401 without a code":     {&agentapi.Error{StatusCode: http.StatusUnauthorized}, true},
-		"the code under 403":     {&agentapi.Error{StatusCode: http.StatusForbidden, Code: AccessRevokedCode}, true},
-		"wrapped":                {fmt.Errorf("refresh: %w", &agentapi.Error{StatusCode: http.StatusUnauthorized}), true},
-		"workflow forbidden":     {&agentapi.Error{StatusCode: http.StatusForbidden, Code: "agent_workflow_forbidden"}, false},
-		"config changed, retry":  {&agentapi.Error{StatusCode: http.StatusConflict, Code: "agent_config_changed", Retryable: true}, false},
-		"the Console is down":    {&agentapi.Error{StatusCode: http.StatusBadGateway}, false},
-		"rate limited":           {&agentapi.Error{StatusCode: http.StatusTooManyRequests, Retryable: true}, false},
-		"no answer at all":       {errors.New("Agent runtime request failed: connection refused"), false},
-		"the context was ended":  {context.Canceled, false},
-		"nothing went wrong":     {nil, false},
-		"another lifecycle stop": {ErrSessionReprovisionRequired, false},
+		"401 with the code":        {&agentapi.Error{StatusCode: http.StatusUnauthorized, Code: AccessRevokedCode}, true},
+		"401 without a code":       {&agentapi.Error{StatusCode: http.StatusUnauthorized}, true},
+		"the code under 403":       {&agentapi.Error{StatusCode: http.StatusForbidden, Code: AccessRevokedCode}, true},
+		"wrapped":                  {fmt.Errorf("refresh: %w", &agentapi.Error{StatusCode: http.StatusUnauthorized}), true},
+		"a refused device proof":   {&agentapi.Error{StatusCode: http.StatusUnauthorized, DeviceProofRejected: true}, false},
+		"a refused proof, wrapped": {fmt.Errorf("refresh: %w", &agentapi.Error{StatusCode: http.StatusUnauthorized, DeviceProofRejected: true}), false},
+		"workflow forbidden":       {&agentapi.Error{StatusCode: http.StatusForbidden, Code: "agent_workflow_forbidden"}, false},
+		"config changed, retry":    {&agentapi.Error{StatusCode: http.StatusConflict, Code: "agent_config_changed", Retryable: true}, false},
+		"the Console is down":      {&agentapi.Error{StatusCode: http.StatusBadGateway}, false},
+		"rate limited":             {&agentapi.Error{StatusCode: http.StatusTooManyRequests, Retryable: true}, false},
+		"no answer at all":         {errors.New("Agent runtime request failed: connection refused"), false},
+		"the context was ended":    {context.Canceled, false},
+		"nothing went wrong":       {nil, false},
+		"another lifecycle stop":   {ErrSessionReprovisionRequired, false},
 	} {
 		if got := AccessRevoked(test.err); got != test.want {
 			t.Errorf("%s: AccessRevoked = %t, want %t", name, got, test.want)

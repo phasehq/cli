@@ -36,6 +36,10 @@ var rootCmd = &cobra.Command{
 }
 
 func Execute() {
+	// Only the real program signs its requests with the device key: a test
+	// that runs a command in process never reads a keystore or a key file
+	// it did not set up.
+	enableRequestSigning()
 	if err := rootCmd.Execute(); err != nil {
 		if code, ok := phaseCLIExitCode(err); ok {
 			os.Exit(code)

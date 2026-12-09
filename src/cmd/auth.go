@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"syscall"
@@ -33,47 +34,21 @@ func init() {
 	authCmd.Flags().Bool("no-store", false, "Print token to stdout instead of storing (for external identity modes)")
 	authCmd.Flags().Bool("insecure-storage", false, "Store the token in plain text in the Phase config file when no system keystore is available")
 	authCmd.Flags().String("azure-resource", "", "Azure AD resource/audience for token request (for azure mode, default: https://management.azure.com/)")
+	authCmd.Flags().String("token-type", "", "Kind of token to ask for: personal, service-account or agent (webauth mode; you choose on the approval page by default)")
+	authCmd.Flags().String("token-name", "", "Name for the new token, at most 64 characters (webauth mode, default: username@hostname)")
+	authCmd.Flags().String("token-lifetime", "", "Lifetime to ask for, e.g. 12h, 30d, 2w; units s, m, h, d, w (webauth mode; you choose on the approval page by default)")
 	rootCmd.AddCommand(authCmd)
 }
 
 func runAuth(cmd *cobra.Command, args []string) error {
-	// Determine host
-	host := os.Getenv("PHASE_HOST")
-	if host == "" {
-		prompt := promptui.Select{
-			Label: "Choose your Phase instance type",
-			Items: []string{"☁️  Phase Cloud", "🛠️  Self Hosted"},
-		}
-		idx, _, err := prompt.Run()
-		if err != nil {
-			return fmt.Errorf("prompt cancelled")
-		}
-
-		if idx == 1 {
-			hostPrompt := promptui.Prompt{
-				Label: "Please enter your host (URL eg. https://example.com)",
-			}
-			host, err = hostPrompt.Run()
-			if err != nil {
-				return fmt.Errorf("prompt cancelled")
-			}
-			host = strings.TrimSpace(host)
-			if host == "" {
-				return fmt.Errorf("host URL is required for self-hosted instances")
-			}
-			if !util.ValidateURL(host) {
-				return fmt.Errorf("invalid URL. Please ensure you include the scheme (e.g., https) and domain. Keep in mind, path and port are optional")
-			}
-		} else {
-			host = config.PhaseCloudAPIHost
-		}
-	} else {
-		fmt.Fprintf(os.Stderr, "Using PHASE_HOST environment variable: %s\n", host)
+	host, err := authHost(authMode, os.Stderr)
+	if err != nil {
+		return err
 	}
 
 	switch authMode {
 	case "webauth":
-		return runWebAuth(cmd, host)
+		return runRelayedWebAuth(cmd, host)
 	case "aws-iam":
 		return runAWSIAMAuth(cmd, host)
 	case "azure":
@@ -83,6 +58,48 @@ func runAuth(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("unsupported auth mode: %s. Supported modes: token, webauth, aws-iam, azure", authMode)
 	}
+}
+
+// authHost works out which Console a login is for: PHASE_HOST when it is
+// set, otherwise the person's choice. A browser login with no terminal to
+// ask in is for Phase Cloud, and says so.
+func authHost(mode string, said io.Writer) (string, error) {
+	host := os.Getenv("PHASE_HOST")
+	if host != "" {
+		fmt.Fprintf(said, "Using PHASE_HOST environment variable: %s\n", host)
+		return host, nil
+	}
+	if mode == "webauth" && !stdinIsTerminal() {
+		// Nobody is there to ask: an AI tool or a CI job started the login.
+		fmt.Fprintf(said, "No terminal to ask in, so this login is for Phase Cloud (%s). Set PHASE_HOST to log in to a self-hosted Console.\n", config.PhaseCloudAPIHost)
+		return config.PhaseCloudAPIHost, nil
+	}
+	prompt := promptui.Select{
+		Label: "Choose your Phase instance type",
+		Items: []string{"☁️  Phase Cloud", "🛠️  Self Hosted"},
+	}
+	idx, _, err := prompt.Run()
+	if err != nil {
+		return "", fmt.Errorf("prompt cancelled")
+	}
+	if idx != 1 {
+		return config.PhaseCloudAPIHost, nil
+	}
+	hostPrompt := promptui.Prompt{
+		Label: "Please enter your host (URL eg. https://example.com)",
+	}
+	host, err = hostPrompt.Run()
+	if err != nil {
+		return "", fmt.Errorf("prompt cancelled")
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", fmt.Errorf("host URL is required for self-hosted instances")
+	}
+	if !util.ValidateURL(host) {
+		return "", fmt.Errorf("invalid URL. Please ensure you include the scheme (e.g., https) and domain. Keep in mind, path and port are optional")
+	}
+	return host, nil
 }
 
 func runTokenAuth(cmd *cobra.Command, host string) error {

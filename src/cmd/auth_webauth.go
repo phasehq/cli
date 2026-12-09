@@ -20,7 +20,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func runWebAuth(cmd *cobra.Command, host string) error {
+// runWebAuth is the earlier browser login, kept for a Console that is older
+// than the relayed one: the Console's page sends the token to a listener on
+// this machine, so the browser has to run here. tokenName is the name asked
+// for with --token-name, or empty for the default.
+func runWebAuth(cmd *cobra.Command, host, tokenName string) error {
 	// Pick random port
 	port := 8002 + rand.Intn(12001)
 
@@ -40,6 +44,9 @@ func runWebAuth(cmd *cobra.Command, host string) error {
 	}
 	hostname, _ := os.Hostname()
 	patName := fmt.Sprintf("%s@%s", username, hostname)
+	if tokenName != "" {
+		patName = tokenName
+	}
 
 	// Encode payload
 	rawData := fmt.Sprintf("%d-%s-%s", port, pubKeyHex, patName)
@@ -62,16 +69,21 @@ func runWebAuth(cmd *cobra.Command, host string) error {
 	// Print webauth URL
 	authURL := fmt.Sprintf("%s/webauth/%s", host, encoded)
 	fmt.Fprintf(os.Stderr, "\n  %s\n\n", util.BoldCyanErr(authURL))
-	fmt.Fprintf(os.Stderr, "Press %s to open in your browser.\n\n", util.BoldErr("Enter"))
+	if stdinIsTerminal() {
+		fmt.Fprintf(os.Stderr, "Press %s to open in your browser.\n\n", util.BoldErr("Enter"))
 
-	// Wait for Enter in a goroutine so we can also accept the callback
-	go func() {
-		buf := make([]byte, 1)
-		os.Stdin.Read(buf)
-		if err := util.OpenBrowser(authURL); err != nil {
-			fmt.Fprintf(os.Stderr, "Could not open browser: %v\n", err)
-		}
-	}()
+		// Wait for Enter in a goroutine so we can also accept the callback
+		go func() {
+			buf := make([]byte, 1)
+			os.Stdin.Read(buf)
+			if err := webAuthOpenBrowser(authURL); err != nil {
+				fmt.Fprintf(os.Stderr, "Could not open browser: %v\n", err)
+			}
+		}()
+	} else {
+		// Nobody is there to press Enter, and no browser is opened for them.
+		fmt.Fprintf(os.Stderr, "Open the link in a browser on this machine. Waiting for authentication.\n\n")
+	}
 
 	// Wait for webauth reponse
 	spinner := util.NewSpinner("Waiting for authentication")
@@ -92,6 +104,17 @@ func runWebAuth(cmd *cobra.Command, host string) error {
 	authToken := strings.TrimSpace(received.pss)
 	userEmail := strings.TrimSpace(received.email)
 
+	if err := finishWebAuthLogin(cmd, host, authToken, userEmail); err != nil {
+		return err
+	}
+
+	fmt.Println(util.BoldGreen("✅ Authentication successful."))
+	return nil
+}
+
+// finishWebAuthLogin checks a personal access token or service account token
+// a browser login returned and saves the login, for both browser logins.
+func finishWebAuthLogin(cmd *cobra.Command, host, authToken, userEmail string) error {
 	// Validate token
 	p, err := phase.NewPhase(false, authToken, host)
 	if err != nil {
@@ -132,12 +155,7 @@ func runWebAuth(cmd *cobra.Command, host string) error {
 		OrganizationName: orgName,
 		WrappedKeyShare:  wrappedKeyShare,
 	}
-	if err := saveUserLogin(cmd, userConfig, authToken); err != nil {
-		return err
-	}
-
-	fmt.Println(util.BoldGreen("✅ Authentication successful."))
-	return nil
+	return saveUserLogin(cmd, userConfig, authToken)
 }
 
 // listenWebAuth listens for the callback on loopback only: the Console's page

@@ -1,0 +1,33 @@
+{
+  "SPHardwareDataType" : [
+    {
+      "_name" : "hardware_overview",
+      "activation_lock_status" : "activation_lock_enabled",
+      "boot_rom_version" : "13822.1.2",
+      "chip_type" : "Apple M3 Max",
+      "machine_model" : "Mac15,9",
+      "machine_name" : "MacBook Pro",
+      "model_number" : "FIXTURE-MODEL-NUMBER",
+      "number_processors" : "proc 16:12:4",
+      "os_loader_version" : "13822.1.2",
+      "physical_memory" : "64 GB",
+      "platform_UUID" : "FIXTURE-UUID-MUST-NOT-BE-READ",
+      "provisioning_UDID" : "FIXTURE-UDID-MUST-NOT-BE-READ",
+      "serial_number" : "FIXTURE-SERIAL-MUST-NOT-BE-READ"
+    }
+  ],
+  "SPSoftwareDataType" : [
+    {
+      "_name" : "os_overview",
+      "boot_mode" : "normal_boot",
+      "boot_volume" : "Macintosh HD",
+      "kernel_version" : "Darwin 27.2.0",
+      "local_host_name" : "Ada’s MacBook Pro",
+      "os_version" : "macOS 27.2.1 (26B131)",
+      "secure_vm" : "secure_vm_enabled",
+      "system_integrity" : "integrity_enabled",
+      "uptime" : "up 3:04:05:06",
+      "user_name" : "Fixture User (fixture)"
+    }
+  ]
+}
