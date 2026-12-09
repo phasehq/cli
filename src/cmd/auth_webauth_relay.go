@@ -168,14 +168,13 @@ type webAuthOpened struct {
 	interval time.Duration
 }
 
-// webAuthPayload is what the browser wrote for the CLI. PSS and Email are
-// sealed to this login's session key; Pinned and Lifetime are only for what
-// the CLI prints.
+// webAuthPayload is what the CLI reads of what the browser wrote for it. PSS
+// and Email are sealed to this login's session key. The browser also says
+// whether the token is pinned and how long it lives, which the CLI does not
+// use.
 type webAuthPayload struct {
-	PSS      string `json:"pss"`
-	Email    string `json:"email"`
-	Pinned   bool   `json:"pinned"`
-	Lifetime *int64 `json:"lifetime"`
+	PSS   string `json:"pss"`
+	Email string `json:"email"`
 }
 
 // webAuthTokenTypes maps --token-type to the Console's requestedType.
@@ -282,7 +281,8 @@ func webAuthDeviceOffer(key *devicekey.Key, name, sessionKeyHex string) (*webAut
 	}, nil
 }
 
-// webAuthDeviceLine describes this machine and its key in one line.
+// webAuthDeviceLine describes this machine in one line, and says whether it
+// has a key to pin the new token with (DPoP).
 func webAuthDeviceLine(details deviceinfo.Details, key *devicekey.Key) string {
 	name := details.Name
 	if name == "" {
@@ -298,14 +298,10 @@ func webAuthDeviceLine(details deviceinfo.Details, key *devicekey.Key) string {
 	if len(about) > 0 {
 		line += " (" + strings.Join(about, ", ") + ")"
 	}
-	switch {
-	case key == nil:
-		return line + ", no device key"
-	case key.Kind() == devicekey.KindSecureEnclave:
-		return line + ", Secure Enclave key"
-	default:
-		return line + ", software key"
+	if key == nil {
+		return line + ", DPoP not available"
 	}
+	return line + ", DPoP available ✅"
 }
 
 // webAuthRelay speaks the three login endpoints of one Console.
@@ -573,14 +569,14 @@ func (r *webAuthRelay) complete(ctx context.Context, opened webAuthOpened) {
 
 // openWebAuthPayload opens what the browser sealed to this login's session
 // key: the token, and the email for a personal access token.
-func openWebAuthPayload(wrapped, privateKeyHex, publicKeyHex string) (token, email string, payload webAuthPayload, err error) {
-	unreadable := errors.New("The login that came back could not be read. Run phase auth again.")
+func openWebAuthPayload(wrapped, privateKeyHex, publicKeyHex string) (token, email string, err error) {
+	var payload webAuthPayload
 	if len(wrapped) > webAuthMaxPayloadBytes || json.Unmarshal([]byte(wrapped), &payload) != nil || payload.PSS == "" {
-		return "", "", webAuthPayload{}, unreadable
+		return "", "", errors.New("The login that came back could not be read. Run phase auth again.")
 	}
 	token, err = crypto.DecryptAsymmetric(payload.PSS, privateKeyHex, publicKeyHex)
 	if err != nil {
-		return "", "", webAuthPayload{}, errors.New("The login that came back was not sealed for this login. Run phase auth again.")
+		return "", "", errors.New("The login that came back was not sealed for this login. Run phase auth again.")
 	}
 	token = strings.TrimSpace(token)
 	if payload.Email != "" {
@@ -588,55 +584,7 @@ func openWebAuthPayload(wrapped, privateKeyHex, publicKeyHex string) (token, ema
 			email = deviceinfo.Clean(opened, 254)
 		}
 	}
-	return token, email, payload, nil
-}
-
-// webAuthLifetimeWords writes a lifetime in seconds the way the approval
-// page offers it: "24 hours", "30 days".
-func webAuthLifetimeWords(seconds int64) string {
-	plural := func(count int64, unit string) string {
-		if count == 1 {
-			return "1 " + unit
-		}
-		return strconv.FormatInt(count, 10) + " " + unit + "s"
-	}
-	switch {
-	case seconds%86400 == 0 && seconds >= 2*86400:
-		return plural(seconds/86400, "day")
-	case seconds%3600 == 0:
-		return plural(seconds/3600, "hour")
-	case seconds%60 == 0:
-		return plural(seconds/60, "minute")
-	}
-	return plural(seconds, "second")
-}
-
-// webAuthSummary says what kind of token the login got, when it expires and
-// whether it is pinned, from what the approval page reported.
-func webAuthSummary(token, email string, payload webAuthPayload) string {
-	var sentences []string
-	switch {
-	case strings.HasPrefix(token, "pss_user:"):
-		if email != "" {
-			sentences = append(sentences, "Personal access token for "+email+".")
-		} else {
-			sentences = append(sentences, "Personal access token.")
-		}
-	case strings.HasPrefix(token, "pss_service:"):
-		sentences = append(sentences, "Service account token.")
-	}
-	if payload.Lifetime != nil {
-		switch {
-		case *payload.Lifetime == 0:
-			sentences = append(sentences, "It never expires.")
-		case *payload.Lifetime > 0:
-			sentences = append(sentences, "It expires in "+webAuthLifetimeWords(*payload.Lifetime)+".")
-		}
-	}
-	if payload.Pinned {
-		sentences = append(sentences, "It is pinned to this device and only works with the Phase CLI here.")
-	}
-	return strings.Join(sentences, " ")
+	return token, email, nil
 }
 
 // webAuthDeviceKey loads this machine's device key, or makes it at the
@@ -697,7 +645,7 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	relay := newWebAuthRelay(host, out)
 	opened, err := relay.open(ctx, request)
 	if errors.Is(err, errWebAuthOlderConsole) {
-		fmt.Fprintln(out, "This Console is older than the new login, so the CLI is using the earlier one. The browser has to reach this machine, so open the link on it.")
+		fmt.Fprintln(out, "Older version of Phase detected. Falling back to legacy webauth (v1). Please ask your administrator to upgrade to a newer version of Phase.")
 		if request.RequestedType != "" || request.RequestedLifetime != 0 {
 			fmt.Fprintln(out, "The earlier login makes a personal access token that never expires: --token-type and --token-lifetime are not used.")
 		}
@@ -713,7 +661,6 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	fmt.Fprintf(out, "Verification code: %s\n", util.BoldErr(webAuthVerificationCode(keyPair.PublicKey[:])))
 	fmt.Fprintln(out, webAuthDeviceLine(details, key))
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Check the code matches the one on the page before approving.")
 	if interactive {
 		fmt.Fprintf(out, "Press %s to open the link here, or open it on any device.\n", util.BoldErr("Enter"))
 		go func() {
@@ -740,7 +687,7 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	// the Console is told to delete it whether or not the login is stored.
 	defer relay.complete(ctx, opened)
 
-	token, email, payload, err := openWebAuthPayload(wrapped, privateKeyHex, publicKeyHex)
+	token, email, err := openWebAuthPayload(wrapped, privateKeyHex, publicKeyHex)
 	if err != nil {
 		return err
 	}
@@ -757,9 +704,6 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), util.BoldGreen("✅ Authentication successful."))
 	default:
 		return errors.New("The login that came back is not a Phase token. Run phase auth again.")
-	}
-	if summary := webAuthSummary(token, email, payload); summary != "" {
-		fmt.Fprintln(cmd.OutOrStdout(), summary)
 	}
 	return nil
 }

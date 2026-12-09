@@ -539,15 +539,14 @@ func TestRelayedLoginStoresAPersonalAccessToken(t *testing.T) {
 		"  " + console.server.URL + "/webauth/v2/" + relaySessionID + "/" + sessionKeyHex + "\n" +
 		"\n" +
 		"Verification code: " + webAuthVerificationCode(sessionKey) + "\n" +
-		"Device: Test Machine (Test Book, Test Chip, TestOS 1.2.3), software key\n" +
+		"Device: Test Machine (Test Book, Test Chip, TestOS 1.2.3), DPoP available ✅\n" +
 		"\n" +
-		"Check the code matches the one on the page before approving.\n" +
 		"Open the link on any device. Waiting for approval.\n"
 	if stderr != wantErr {
 		t.Fatalf("stderr:\n%s\nwant:\n%s", stderr, wantErr)
 	}
-	wantOut := "✅ Authentication successful.\n" +
-		"Personal access token for ada@example.invalid. It expires in 30 days. It is pinned to this device and only works with the Phase CLI here.\n"
+	// Nothing about the token follows: the approval page already said it.
+	wantOut := "✅ Authentication successful.\n"
 	if stdout != wantOut {
 		t.Fatalf("stdout:\n%s\nwant:\n%s", stdout, wantOut)
 	}
@@ -598,7 +597,7 @@ func TestRelayedLoginSendsWhatTheFlagsAskFor(t *testing.T) {
 	if open["requestedType"] != "service_account" || open["tokenName"] != "ci-prod-api" || open["requestedLifetime"] != float64(2592000) {
 		t.Fatalf("open request = type %v, name %v, lifetime %v", open["requestedType"], open["tokenName"], open["requestedLifetime"])
 	}
-	if stdout != "✅ Authentication successful.\nService account token. It never expires.\n" {
+	if stdout != "✅ Authentication successful.\n" {
 		t.Fatalf("stdout = %q", stdout)
 	}
 	login := savedLogin(t, relayServiceID)
@@ -702,7 +701,7 @@ func TestRelayedLoginStoresAnAgentTokenTheWayTokenModeDoes(t *testing.T) {
 		t.Fatalf("opens = %d, completes = %d", len(opens), completes)
 	}
 	if !strings.Contains(stdout, "✅ AI Agent authentication successful: orders Agent / orders (an organisation).") ||
-		!strings.HasSuffix(stdout, "\nIt expires in 24 hours.\n") {
+		strings.Contains(stdout, "expires") {
 		t.Fatalf("stdout = %q", stdout)
 	}
 	accountID := agentLocalAccountID(agentTestLookup)
@@ -1071,7 +1070,7 @@ func TestRelayedLoginGoesOnWithoutADeviceKey(t *testing.T) {
 	if !strings.Contains(stderr, "Could not set up a device key (") || !strings.Contains(stderr, "so the new token cannot be pinned to this device.\n") {
 		t.Fatalf("stderr:\n%s", stderr)
 	}
-	if !strings.Contains(stderr, "Device: Test Machine (Test Book, Test Chip, TestOS 1.2.3), no device key\n") {
+	if !strings.Contains(stderr, "Device: Test Machine (Test Book, Test Chip, TestOS 1.2.3), DPoP not available\n") {
 		t.Fatalf("stderr:\n%s", stderr)
 	}
 	if !strings.HasPrefix(stdout, "✅ Authentication successful.\n") {
@@ -1244,7 +1243,7 @@ func TestOlderConsoleFallsBackToTheListenerLogin(t *testing.T) {
 		}
 		output := strings.Join(lines, "\n") + "\n"
 		for _, want := range []string{
-			"This Console is older than the new login, so the CLI is using the earlier one. The browser has to reach this machine, so open the link on it.\n",
+			"Older version of Phase detected. Falling back to legacy webauth (v1). Please ask your administrator to upgrade to a newer version of Phase.\n",
 			"The earlier login makes a personal access token that never expires: --token-type and --token-lifetime are not used.\n",
 			"  " + console.server.URL + "/webauth/",
 			"Open the link in a browser on this machine. Waiting for authentication.\n",
@@ -1596,35 +1595,6 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
-func TestWebAuthSummary(t *testing.T) {
-	seconds := func(value int64) *int64 { return &value }
-	for name, test := range map[string]struct {
-		token, email string
-		payload      webAuthPayload
-		want         string
-	}{
-		"a pinned personal access token":   {relayUserToken, "ada@example.invalid", webAuthPayload{Pinned: true, Lifetime: seconds(86400)}, "Personal access token for ada@example.invalid. It expires in 24 hours. It is pinned to this device and only works with the Phase CLI here."},
-		"one that never expires":           {relayUserToken, "ada@example.invalid", webAuthPayload{Lifetime: seconds(0)}, "Personal access token for ada@example.invalid. It never expires."},
-		"no email and no lifetime":         {relayUserToken, "", webAuthPayload{}, "Personal access token."},
-		"a service account token":          {relayServiceToken, "", webAuthPayload{Pinned: true, Lifetime: seconds(604800)}, "Service account token. It expires in 7 days. It is pinned to this device and only works with the Phase CLI here."},
-		"an Agent token":                   {agentTestToken(), "", webAuthPayload{Lifetime: seconds(86400)}, "It expires in 24 hours."},
-		"an Agent token with nothing said": {agentTestToken(), "", webAuthPayload{}, ""},
-		"a lifetime that makes no sense":   {relayUserToken, "", webAuthPayload{Lifetime: seconds(-1)}, "Personal access token."},
-	} {
-		if got := webAuthSummary(test.token, test.email, test.payload); got != test.want {
-			t.Errorf("%s:\n got  %q\n want %q", name, got, test.want)
-		}
-	}
-	for value, want := range map[int64]string{
-		60: "1 minute", 90: "90 seconds", 1800: "30 minutes", 3600: "1 hour", 43200: "12 hours", 86400: "24 hours",
-		172800: "2 days", 604800: "7 days", 2592000: "30 days", 5184000: "60 days", 7776000: "90 days", 129600: "36 hours",
-	} {
-		if got := webAuthLifetimeWords(value); got != want {
-			t.Errorf("webAuthLifetimeWords(%d) = %q, want %q", value, got, want)
-		}
-	}
-}
-
 func TestWebAuthDeviceLine(t *testing.T) {
 	software, _, err := (devicekey.Store{Directory: t.TempDir()}).LoadOrCreate(false)
 	if err != nil {
@@ -1636,10 +1606,10 @@ func TestWebAuthDeviceLine(t *testing.T) {
 		key     *devicekey.Key
 		want    string
 	}{
-		"everything known": {full, software, "Device: Ada’s MacBook Pro (MacBook Pro, Apple M3 Max, macOS 27.2.1), software key"},
-		"no key":           {full, nil, "Device: Ada’s MacBook Pro (MacBook Pro, Apple M3 Max, macOS 27.2.1), no device key"},
-		"only a system":    {deviceinfo.Details{Name: "build-7", OS: "Alpine Linux", OSVersion: "3.20.3"}, software, "Device: build-7 (Alpine Linux 3.20.3), software key"},
-		"nothing known":    {deviceinfo.Details{}, software, "Device: This device, software key"},
+		"everything known": {full, software, "Device: Ada’s MacBook Pro (MacBook Pro, Apple M3 Max, macOS 27.2.1), DPoP available ✅"},
+		"no key":           {full, nil, "Device: Ada’s MacBook Pro (MacBook Pro, Apple M3 Max, macOS 27.2.1), DPoP not available"},
+		"only a system":    {deviceinfo.Details{Name: "build-7", OS: "Alpine Linux", OSVersion: "3.20.3"}, software, "Device: build-7 (Alpine Linux 3.20.3), DPoP available ✅"},
+		"nothing known":    {deviceinfo.Details{}, software, "Device: This device, DPoP available ✅"},
 	} {
 		if got := webAuthDeviceLine(test.details, test.key); got != test.want {
 			t.Errorf("%s:\n got  %q\n want %q", name, got, test.want)
