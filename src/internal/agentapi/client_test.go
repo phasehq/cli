@@ -1088,6 +1088,23 @@ func TestAPIErrorMarksARefusedDeviceProof(t *testing.T) {
 		}
 	}
 
+	// The Agent endpoints and the secrets endpoints word the same refusal in
+	// their own shapes, and the sentence is read from each.
+	challenged := http.Header{}
+	challenged.Set("WWW-Authenticate", `DPoP error="invalid_dpop_proof"`)
+	for name, shaped := range map[string]string{
+		"the Agent error envelope": `{"error":{"code":"device_proof_rejected","message":` + strconv.Quote(sentence) + `,"retryable":false,"details":{}}}`,
+		"the secrets endpoints":    `{"error":` + strconv.Quote(sentence) + `,"code":"device_proof_rejected"}`,
+	} {
+		var apiErr *Error
+		if err := decodeAPIError(http.StatusUnauthorized, []byte(shaped), challenged); !errors.As(err, &apiErr) {
+			t.Fatalf("%s: not an API error: %v", name, err)
+		}
+		if !apiErr.DeviceProofRejected || apiErr.Message != sentence {
+			t.Errorf("%s: got %+v", name, apiErr)
+		}
+	}
+
 	// A refusal with no readable sentence still says what to do.
 	headers := http.Header{}
 	headers.Set("WWW-Authenticate", `DPoP error="invalid_dpop_proof"`)

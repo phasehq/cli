@@ -375,13 +375,31 @@ func namesDeviceProofScheme(headers http.Header) bool {
 // device proof. It is the one plain-text answer this client keeps, bounded
 // and redacted like every other message, because it tells the person what to
 // do (log in again on this device, or check the clock).
+//
+// The sentence is "detail" from the Console's general endpoints, the message
+// of the error envelope from the Agent endpoints, and "error" itself from the
+// secrets endpoints.
 func refusedDeviceProofMessage(payload []byte) string {
 	var body struct {
-		Detail string `json:"detail"`
+		Detail string          `json:"detail"`
+		Error  json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(payload, &body) == nil {
-		if message := safeErrorText(body.Detail, 512); message != "" {
-			return message
+		sentences := []string{body.Detail}
+		var envelope struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(body.Error, &envelope) == nil {
+			sentences = append(sentences, envelope.Message)
+		}
+		var plain string
+		if json.Unmarshal(body.Error, &plain) == nil {
+			sentences = append(sentences, plain)
+		}
+		for _, sentence := range sentences {
+			if message := safeErrorText(sentence, 512); message != "" {
+				return message
+			}
 		}
 	}
 	return "The Console refused this request's device proof. Run phase auth on this machine to log in again."
