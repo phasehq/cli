@@ -21,7 +21,7 @@ var ErrProxyEngineNotReady = errors.New("the Phase AI proxy engine is not availa
 
 var (
 	ErrSessionReprovisionRequired = errors.New("the Phase AI session must be re-provisioned")
-	ErrAuthenticationRequired     = errors.New("Phase login is invalid or no longer active; authenticate with a current token using phase auth --mode token")
+	ErrAuthenticationRequired     = errors.New("Phase login is invalid or no longer active; log in again with phase auth")
 	// ErrAccessRevoked ends a running proxy for good: the Console answered a
 	// config fetch with HTTP 401 or the code agent_access_revoked. Nothing
 	// retries it; a person has to restore the access or sign in again.

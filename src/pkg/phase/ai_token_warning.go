@@ -56,7 +56,7 @@ func warnAIToolBroadToken(token string) {
 			name = "An AI tool"
 		}
 		_, _ = fmt.Fprintf(aiTokenWarningOutput(),
-			"Phase: tip: %s is using %s. An Agent token gives AI tools narrower access: phase auth --mode token.\n",
+			"Phase: tip: %s is using %s. An Agent token gives AI tools narrower access: phase auth --token-type agent.\n",
 			name, holder)
 	})
 }

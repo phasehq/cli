@@ -149,7 +149,7 @@ func TestCodexGuardExplainsAuthenticationRecoveryWithoutBlockingAmbientTools(t *
 	}
 	reason := result.HookSpecificOutput.PermissionDecisionReason
 	if result.HookSpecificOutput.PermissionDecision != "deny" ||
-		!strings.Contains(reason, "phase auth --mode token") ||
+		!strings.Contains(reason, "Log in again with phase auth") ||
 		!strings.Contains(reason, "ordinary ambient tools remain available") ||
 		strings.Contains(reason, "phase ai enable") || strings.Contains(strings.ToLower(reason), "restart") {
 		t.Fatalf("unexpected authentication denial: %#v", result)

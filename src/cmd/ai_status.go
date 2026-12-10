@@ -148,7 +148,7 @@ func renderAIStatus(ctx context.Context) string {
 		case health.starting:
 			out.WriteString("Proxy:       starting\n")
 		case health.reason == "authentication":
-			out.WriteString("Proxy:       stopped; the saved login was rejected (run phase auth --mode token)\n")
+			out.WriteString("Proxy:       stopped; the saved login was rejected (run phase auth)\n")
 		default:
 			out.WriteString("Proxy:       not running (starts on the next harness prompt or phase ai exec)\n")
 		}
