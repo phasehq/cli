@@ -2,7 +2,10 @@ package cmd
 
 import (
 	"context"
+	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -148,5 +151,78 @@ func TestAIToolStartedThisReadsTheEnvironmentMarkerFirst(t *testing.T) {
 	t.Setenv("CODEX", "1")
 	if got := aiToolAboveThisProcess(); got != "codex" {
 		t.Fatalf("aiToolAboveThisProcess() = %q, want codex", got)
+	}
+}
+
+// printedBy returns what run wrote to standard output.
+func printedBy(t *testing.T, run func()) string {
+	t.Helper()
+	original := os.Stdout
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = writer
+	done := make(chan string)
+	go func() {
+		payload, _ := io.ReadAll(reader)
+		done <- string(payload)
+	}()
+	run()
+	os.Stdout = original
+	_ = writer.Close()
+	return <-done
+}
+
+// The whole of enable as an AI tool runs it: no flag names the tool and no one
+// is asked anything, the tool that started it is the one set up, and the last
+// thing printed speaks to that tool.
+func TestAIEnableStartedByAnAIToolSetsThatToolUpWithoutAsking(t *testing.T) {
+	home, _ := isolateAISetup(t)
+	originalConfig := config.ConfigFilePath
+	config.ConfigFilePath = filepath.Join(t.TempDir(), "config.json")
+	t.Cleanup(func() { config.ConfigFilePath = originalConfig })
+	// The name a tool's process gives, as when its environment marker was cleared.
+	startedByForTest(t, "claude")
+
+	command := &cobra.Command{}
+	command.Flags().String("path", "", "")
+	command.Flags().String("harness", "", "")
+	command.Flags().String("workflow", "", "")
+	command.Flags().Bool("trust-ca", false, "")
+	command.Flags().Bool("tunnel", false, "")
+	command.SetContext(context.Background())
+
+	var err error
+	printed := printedBy(t, func() { err = runAIEnable(command, nil) })
+	if err != nil {
+		t.Fatalf("enable started by an AI tool: %v\n%s", err, printed)
+	}
+	for _, required := range []string{
+		"🤖 Started by Claude Code: setting Phase up for it.\n",
+		"✅ Phase AI enabled for Claude Code",
+		"👉 Next, for the AI tool that ran this:",
+		"   3. `phase ai guide` lists what you can ask Phase for.\n",
+	} {
+		if !strings.Contains(printed, required) {
+			t.Fatalf("enable started by an AI tool did not print %q:\n%s", required, printed)
+		}
+	}
+	for _, never := range []string{censor.Canary(), "Final step", "and say:"} {
+		if strings.Contains(printed, never) {
+			t.Fatalf("enable started by an AI tool printed %q:\n%s", never, printed)
+		}
+	}
+	if !strings.HasSuffix(printed, "`phase ai guide` lists what you can ask Phase for.\n") {
+		t.Fatalf("what the tool does next must be last:\n%s", printed)
+	}
+
+	cfg := config.LoadAIConfig()
+	if cfg == nil || !cfg.Enabled || !slices.Contains(cfg.ConfiguredHarnessIDs(), ai.HarnessClaudeCode) || cfg.Tunnel {
+		t.Fatalf("saved setup = %#v", cfg)
+	}
+	skill := filepath.Join(home, ".claude", "skills", ai.SkillName, "SKILL.md")
+	if _, statErr := os.Stat(skill); statErr != nil {
+		t.Fatalf("the skill was not installed for Claude Code: %v", statErr)
 	}
 }
