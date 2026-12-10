@@ -28,8 +28,8 @@ func init() {
 }
 
 func runAIDisable(cmd *cobra.Command, args []string) error {
-	if ai.IsAIAgent() {
-		return fmt.Errorf("phase ai disable must be run by the user directly, not by an AI agent")
+	if tool := aiToolStartedThis(); tool != "" {
+		return errPersonOnly("phase ai disable", "turns Phase off for every AI tool session on this machine", tool)
 	}
 
 	stopContext, cancel := context.WithTimeout(cmd.Context(), 3*time.Second)

@@ -325,7 +325,7 @@ func TestFormatAIEnableSummaryEndsWithTheFinalStep(t *testing.T) {
 	} {
 		t.Run(test.harness, func(t *testing.T) {
 			target, _ := ai.SkillTargetByID(test.harness)
-			summary := formatAIEnableSummary(target, cfg, agent, nil, nil)
+			summary := formatAIEnableSummary(target, cfg, agent, nil, nil, "")
 			want := "\n" + util.BoldGreen("✅ Phase AI enabled for "+target.Name) + "\n"
 			if test.harness == ai.HarnessCodex {
 				want += "\n" + util.Bold("Before Codex can use Phase:") + "\n" +
@@ -362,7 +362,7 @@ func TestFormatAIEnableSummaryEndsWithTheFinalStep(t *testing.T) {
 	}
 	claude, _ := ai.SkillTargetByID(ai.HarnessClaudeCode)
 	user := &config.UserConfig{PrincipalType: "user"}
-	summary := formatAIEnableSummary(claude, cfg, user, map[string]string{ai.HarnessCodex: "refreshed"}, nil)
+	summary := formatAIEnableSummary(claude, cfg, user, map[string]string{ai.HarnessCodex: "refreshed"}, nil, "")
 	for _, required := range []string{"Before Claude Code can use Phase:", "   1. Set a default Workflow with `phase ai enable --workflow <id>`.", "⚠️  Codex: its Phase hook was refreshed too."} {
 		if !strings.Contains(summary, required) {
 			t.Fatalf("Claude summary missing %q:\n%s", required, summary)
@@ -371,10 +371,10 @@ func TestFormatAIEnableSummaryEndsWithTheFinalStep(t *testing.T) {
 	if !strings.HasSuffix(summary, "Restart Claude Code only if it does not pick up Phase.\n") {
 		t.Fatalf("the final step must be last:\n%s", summary)
 	}
-	if summary := formatAIEnableSummary(claude, &config.AIConfig{Enabled: true, DefaultWorkflowID: "wf-123"}, user, nil, nil); strings.Contains(summary, "Workflow") {
+	if summary := formatAIEnableSummary(claude, &config.AIConfig{Enabled: true, DefaultWorkflowID: "wf-123"}, user, nil, nil, ""); strings.Contains(summary, "Workflow") {
 		t.Fatalf("a configured Workflow needs no step:\n%s", summary)
 	}
-	custom := formatAIEnableSummary(ai.SkillTarget{}, cfg, agent, nil, nil)
+	custom := formatAIEnableSummary(ai.SkillTarget{}, cfg, agent, nil, nil, "")
 	if !strings.Contains(custom, "✅ Phase AI enabled\n") || !strings.Contains(custom, "phase ai run -- <agent>") {
 		t.Fatalf("custom-path summary:\n%s", custom)
 	}
@@ -384,7 +384,7 @@ func TestFormatAIEnableSummaryReportsASkippedCodexRefresh(t *testing.T) {
 	cursor, _ := ai.SkillTargetByID(ai.HarnessCursor)
 	summary := formatAIEnableSummary(cursor, &config.AIConfig{Enabled: true}, nil,
 		map[string]string{ai.HarnessCursor: "Cursor Phase discovery adapter installed"},
-		map[string]string{ai.HarnessCodex: "the Codex CLI is not on PATH"})
+		map[string]string{ai.HarnessCodex: "the Codex CLI is not on PATH"}, "")
 	if !strings.Contains(summary, "⚠️  Codex: its Phase plugin is out of date and was not refreshed, because the Codex CLI is not on PATH.") ||
 		!strings.Contains(summary, "`phase ai enable --harness codex`") || strings.Contains(summary, "refreshed too") {
 		t.Fatalf("a skipped Codex refresh must be reported, without asking to re-trust hooks that did not change:\n%s", summary)

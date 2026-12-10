@@ -46,6 +46,10 @@ func TestMain(m *testing.M) {
 		}
 	}
 	webAuthOpenBrowser = func(string) error { return nil }
+	// The suite may itself be run from an AI tool, whose process is above every
+	// test. Only the environment marker, which tests set and clear, says who
+	// started a command.
+	aiToolStartedThis = ai.DetectAIAgent
 	stdinIsTerminal = func() bool { return false }
 	// Leak protection registers with the proxy named in the environment; a
 	// test that wants a session sets one of its own.

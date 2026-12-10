@@ -447,6 +447,8 @@ func TestDownSaysWhatItStoppedAndWhatIsStillAttached(t *testing.T) {
 	if !helper.Supported() {
 		t.Skip("the helper isn't available here")
 	}
+	// phase down is a person's to run; these tests may be run from an AI tool.
+	startedByForTest(t, "")
 	directory := withTunnelStateDirectory(t)
 	pid, exited := standInEngine(t, "phase")
 	recordEngine(t, directory, pid)
