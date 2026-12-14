@@ -34,8 +34,10 @@ import (
 	"github.com/phasehq/golang-sdk/v2/phase/crypto"
 	"github.com/phasehq/golang-sdk/v2/phase/dpop"
 	"github.com/phasehq/golang-sdk/v2/phase/network"
+	"github.com/phasehq/golang-sdk/v2/phase/xwing"
 	"github.com/spf13/cobra"
 	gokeyring "github.com/zalando/go-keyring"
+	"golang.org/x/crypto/blake2b"
 )
 
 // Tokens the fake Console's page hands out. They have the shape of Phase
@@ -82,6 +84,9 @@ type relayConsole struct {
 	wrapped string
 	// sealTo overrides the key the page seals to.
 	sealTo string
+	// wrappedFor, when set, makes the whole answer from the session key the
+	// CLI sent.
+	wrappedFor func(sessionKeyHex string) string
 	// payloadExtras is added to the payload beside pss and email.
 	payloadExtras map[string]any
 	// offlineAccess is the token's offline_access as the Console reports it,
@@ -232,18 +237,18 @@ func (c *relayConsole) payload() string {
 	if c.wrapped != "" {
 		return c.wrapped
 	}
+	if c.wrappedFor != nil {
+		sent, _ := c.opens[len(c.opens)-1]["publicKey"].(string)
+		return c.wrappedFor(sent)
+	}
 	key := c.sealTo
 	if key == "" {
 		key, _ = c.opens[len(c.opens)-1]["publicKey"].(string)
 	}
 	payload := map[string]any{}
-	sealed, err := crypto.EncryptAsymmetric(c.token, key)
-	if err != nil {
-		c.t.Errorf("seal the token: %v", err)
-	}
-	payload["pss"] = sealed
+	payload["pss"] = relaySeal(c.t, c.token, key, relaySessionID, "pss")
 	if c.email != "" {
-		payload["email"], _ = crypto.EncryptAsymmetric(c.email, key)
+		payload["email"] = relaySeal(c.t, c.email, key, relaySessionID, "email")
 	}
 	for name, value := range c.payloadExtras {
 		payload[name] = value
@@ -260,11 +265,38 @@ func (c *relayConsole) snapshot() (opens []map[string]any, polls, completes int,
 
 var relayLowerHex = regexp.MustCompile(`^[0-9a-f]+$`)
 
+// relaySeal seals one field of a login's answer the way the approval page
+// does: to the session key, for that login request and that field.
+func relaySeal(t *testing.T, value, sessionKeyHex, sessionID, field string) string {
+	t.Helper()
+	sessionKey, err := hex.DecodeString(sessionKeyHex)
+	if err != nil {
+		t.Fatalf("the session key is not hex: %v", err)
+	}
+	sealed, err := xwing.Seal([]byte(value), sessionKey, "phase-webauth-seal-v1\n"+sessionID+"\n"+field)
+	if err != nil {
+		t.Fatalf("seal %s: %v", field, err)
+	}
+	return sealed
+}
+
+// relayLinkKey is the link's last part for a session key: the key's
+// BLAKE2b-256 hash, worked out here apart from the code under test.
+func relayLinkKey(t *testing.T, sessionKeyHex string) string {
+	t.Helper()
+	sessionKey, err := hex.DecodeString(sessionKeyHex)
+	if err != nil {
+		t.Fatalf("the session key is not hex: %v", err)
+	}
+	digest := blake2b.Sum256(sessionKey)
+	return hex.EncodeToString(digest[:])
+}
+
 // checkRelayOpenRequest applies the contract's rules for an open request
 // (section 4.1) and returns what is wrong, or "".
 func checkRelayOpenRequest(body []byte, request map[string]any) string {
-	if len(body) > 4096 {
-		return fmt.Sprintf("body of %d bytes, over 4096", len(body))
+	if len(body) > 8192 {
+		return fmt.Sprintf("body of %d bytes, over 8192", len(body))
 	}
 	text := func(container map[string]any, name string, limit int, required bool) string {
 		value, present := container[name]
@@ -287,8 +319,8 @@ func checkRelayOpenRequest(body []byte, request map[string]any) string {
 		return ""
 	}
 	publicKey, _ := request["publicKey"].(string)
-	if len(publicKey) != 64 || !relayLowerHex.MatchString(publicKey) {
-		return "publicKey is not 64 lowercase hex characters"
+	if len(publicKey) != 2*xwing.PublicKeySize || !relayLowerHex.MatchString(publicKey) {
+		return "publicKey is not 2432 lowercase hex characters"
 	}
 	if value, present := request["requestedType"]; present && value != "personal" && value != "service_account" && value != "agent" {
 		return fmt.Sprintf("requestedType = %v", value)
@@ -458,17 +490,31 @@ func neverPrinted(t *testing.T, output string, secrets ...string) {
 	}
 }
 
-func TestWebAuthVerificationCodeVector(t *testing.T) {
-	const sessionKeyHex = "9b2e4c61f0a87d35e2c94b1076af3d58c41e7b920d6fa3158e04c7b2916d5fa0"
-	sessionKey, err := hex.DecodeString(sessionKeyHex)
-	if err != nil || len(sessionKey) != 32 {
+// The link key and the code for one session key, as libsodium works them out
+// in the browser: the key pair is the one in libsodium's own X-Wing test
+// (seed 00 01 02 ... 1f). The Console's tests hold the page to the same values.
+func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
+	seed := make([]byte, xwing.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	sessionKey, err := xwing.NewPrivateKey(seed)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if code := webAuthVerificationCode(sessionKey); code != "BFF9-BFFF" {
-		t.Fatalf("verification code = %q, want BFF9-BFFF", code)
+	linkKey := webAuthLinkKey(sessionKey.PublicKey())
+	if got := hex.EncodeToString(linkKey); got != "3153bedde9d5e8406a7874c46d5f58f1706fcf133b8975b20c35319dfd540157" {
+		t.Fatalf("link key = %s", got)
 	}
+	if code := webAuthVerificationCode(linkKey); code != "20F9-A7C3" {
+		t.Fatalf("verification code = %q, want 20F9-A7C3", code)
+	}
+	sessionKeyHex := hex.EncodeToString(sessionKey.PublicKey())
 	if binding := string(webAuthDeviceBinding(sessionKeyHex)); binding != "phase-webauth-device-v1\n"+sessionKeyHex {
 		t.Fatalf("device binding message = %q", binding)
+	}
+	if context := webAuthSealContext("Zk3vN0qXh2s8Jc4LwP1tQg", "pss"); context != "phase-webauth-seal-v1\nZk3vN0qXh2s8Jc4LwP1tQg\npss" {
+		t.Fatalf("seal context = %q", context)
 	}
 	// Any key gives a code of the same shape.
 	if code := webAuthVerificationCode(make([]byte, 32)); !regexp.MustCompile(`^[0-9A-F]{4}-[0-9A-F]{4}$`).MatchString(code) {
@@ -538,14 +584,19 @@ func TestRelayedLoginStoresAPersonalAccessToken(t *testing.T) {
 		t.Fatalf("the device key sent is not the one stored: %v", err)
 	}
 
-	// What the person reads.
-	sessionKey, _ := hex.DecodeString(sessionKeyHex)
+	// What the person reads. The link carries the session key's hash, never
+	// the 1216-byte key itself.
+	linkKeyHex := relayLinkKey(t, sessionKeyHex)
+	linkKey, _ := hex.DecodeString(linkKeyHex)
+	if len(linkKeyHex) != 64 || strings.Contains(stderr, sessionKeyHex) {
+		t.Fatalf("the link key is %d characters, or the session key was printed", len(linkKeyHex))
+	}
 	wantErr := "Using PHASE_HOST environment variable: " + console.server.URL + "\n" +
 		"Approve this login in your browser:\n" +
 		"\n" +
-		"  " + console.server.URL + "/webauth/v2/" + relaySessionID + "/" + sessionKeyHex + "\n" +
+		"  " + console.server.URL + "/webauth/v2/" + relaySessionID + "/" + linkKeyHex + "\n" +
 		"\n" +
-		"Verification code: " + webAuthVerificationCode(sessionKey) + "\n" +
+		"Verification code: " + webAuthVerificationCode(linkKey) + "\n" +
 		"Device: Test Machine (Test Book, Test Chip, TestOS 1.2.3), DPoP available ✅\n" +
 		"\n" +
 		"Open the link on any device. Waiting for approval.\n"
@@ -898,23 +949,41 @@ func TestRelayedLoginPollsThroughTrouble(t *testing.T) {
 }
 
 func TestRelayedLoginRefusesAPayloadItCannotUse(t *testing.T) {
-	other, err := crypto.RandomKeyPair()
+	other, err := xwing.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherKey := hex.EncodeToString(other.PublicKey[:])
-	sealedElsewhere, _ := crypto.EncryptAsymmetric(relayUserToken, otherKey)
+	otherKey := hex.EncodeToString(other.PublicKey())
+	sealedElsewhere := relaySeal(t, relayUserToken, otherKey, relaySessionID, "pss")
+	// How the login before this one was sealed: to an X25519 key.
+	earlier, err := crypto.RandomKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedTheEarlierWay, _ := crypto.EncryptAsymmetric(relayUserToken, hex.EncodeToString(earlier.PublicKey[:]))
+	// The right key, the wrong purpose. Each is made once the CLI has opened
+	// its request, from the key it sent.
+	sealedAs := func(sessionID, field string) func(*relayConsole) {
+		return func(c *relayConsole) {
+			c.wrappedFor = func(sessionKeyHex string) string {
+				return `{"pss":"` + relaySeal(c.t, relayUserToken, sessionKeyHex, sessionID, field) + `"}`
+			}
+		}
+	}
 	for name, test := range map[string]struct {
 		prepare func(*relayConsole)
 		want    string
 	}{
-		"sealed to another key": {func(c *relayConsole) { c.sealTo = otherKey }, "was not sealed for this login"},
-		"a token never sealed":  {func(c *relayConsole) { c.wrapped = `{"pss":"` + relayUserToken + `"}` }, "was not sealed for this login"},
-		"another login's blob":  {func(c *relayConsole) { c.wrapped = `{"pss":"` + sealedElsewhere + `"}` }, "was not sealed for this login"},
-		"no token in it":        {func(c *relayConsole) { c.wrapped = `{"email":"ph:v1:aa:bb"}` }, "could not be read"},
-		"not JSON":              {func(c *relayConsole) { c.wrapped = `pss=ph:v1:aa:bb` }, "could not be read"},
-		"far too large":         {func(c *relayConsole) { c.wrapped = `{"pss":"` + strings.Repeat("a", 20<<10) + `"}` }, "could not be read"},
-		"not a Phase token":     {func(c *relayConsole) { c.token = "ghp_notaphasetokenatall0000000000000000" }, "is not a Phase token"},
+		"sealed to another key":            {func(c *relayConsole) { c.sealTo = otherKey }, "was not sealed for this login"},
+		"a token never sealed":             {func(c *relayConsole) { c.wrapped = `{"pss":"` + relayUserToken + `"}` }, "was not sealed for this login"},
+		"another login's blob":             {func(c *relayConsole) { c.wrapped = `{"pss":"` + sealedElsewhere + `"}` }, "was not sealed for this login"},
+		"sealed the earlier way":           {func(c *relayConsole) { c.wrapped = `{"pss":"` + sealedTheEarlierWay + `"}` }, "was not sealed for this login"},
+		"sealed for another login request": {sealedAs("Aa1bB2cC3dD4eE5fF6gG7h", "pss"), "was not sealed for this login"},
+		"sealed as the email":              {sealedAs(relaySessionID, "email"), "was not sealed for this login"},
+		"no token in it":                   {func(c *relayConsole) { c.wrapped = `{"email":"ph:v1:aa:bb"}` }, "could not be read"},
+		"not JSON":                         {func(c *relayConsole) { c.wrapped = `pss=ph:v1:aa:bb` }, "could not be read"},
+		"far too large":                    {func(c *relayConsole) { c.wrapped = `{"pss":"` + strings.Repeat("a", 20<<10) + `"}` }, "could not be read"},
+		"not a Phase token":                {func(c *relayConsole) { c.token = "ghp_notaphasetokenatall0000000000000000" }, "is not a Phase token"},
 		"a token the Console does not know": {func(c *relayConsole) {
 			c.token = "pss_user:v1:" + strings.Repeat("9f", 32) + ":" + strings.Repeat("2b", 32) + ":" + strings.Repeat("3c", 32) + ":" + strings.Repeat("4d", 32)
 		}, "invalid Phase credentials"},
@@ -1138,7 +1207,7 @@ func TestRelayedLoginOpensABrowserOnlyForAPersonAtATerminal(t *testing.T) {
 		t.Fatalf("stderr:\n%s", stderr)
 	}
 	opens, _, _, _, _ := interactive.snapshot()
-	if want := interactive.server.URL + "/webauth/v2/" + relaySessionID + "/" + opens[0]["publicKey"].(string); link != want {
+	if want := interactive.server.URL + "/webauth/v2/" + relaySessionID + "/" + relayLinkKey(t, opens[0]["publicKey"].(string)); link != want {
 		t.Fatalf("the browser was opened at %q, want %q", link, want)
 	}
 }
@@ -1504,7 +1573,7 @@ func TestOpenRequestFitsTheConsolesLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessionKey := strings.Repeat("ab", 32)
+	sessionKey := strings.Repeat("ab", xwing.PublicKeySize)
 	for name, character := range map[string]string{
 		"four-byte characters":  "😀",
 		"three-byte characters": "名",

@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
@@ -25,11 +24,12 @@ import (
 	"github.com/phasehq/cli/pkg/config"
 	"github.com/phasehq/cli/pkg/util"
 	"github.com/phasehq/cli/pkg/version"
-	"github.com/phasehq/golang-sdk/v2/phase/crypto"
 	"github.com/phasehq/golang-sdk/v2/phase/dpop"
 	"github.com/phasehq/golang-sdk/v2/phase/misc"
 	"github.com/phasehq/golang-sdk/v2/phase/network"
+	"github.com/phasehq/golang-sdk/v2/phase/xwing"
 	"github.com/spf13/cobra"
+	"golang.org/x/crypto/blake2b"
 	"golang.org/x/term"
 )
 
@@ -39,6 +39,12 @@ import (
 // login's one-time key and hands the sealed blob to the Console, which only
 // relays it. The browser never has to reach this machine, so the CLI can be
 // anywhere: a container, an SSH session, a CI job.
+//
+// The one-time key is an X-Wing key (ML-KEM-768 with X25519), so what the
+// browser seals stays sealed if either of the two is ever broken. That key
+// is 1216 bytes, too long for a link, so the link carries its BLAKE2b-256
+// hash and the Console hands the page the key itself; the page seals to it
+// only after checking it against the hash in the link.
 
 const (
 	webAuthSecretHeader = "X-Phase-Webauth-Secret"
@@ -48,8 +54,13 @@ const (
 	// file is part of the ordinary text its tests must leave alone.)
 	deviceBindingPrefix = "phase-webauth-device-v1\n"
 
-	// The Console refuses an open request over 4096 bytes.
-	webAuthMaxRequestBytes  = 4096
+	// sealPurpose starts the line that says what a sealed value is for: the
+	// purpose, the login request's id and the field's name. (Named like
+	// deviceBindingPrefix, for the same reason.)
+	sealPurpose = "phase-webauth-seal-v1"
+
+	// The Console refuses an open request over 8192 bytes.
+	webAuthMaxRequestBytes  = 8192
 	webAuthMaxResponseBytes = 64 << 10
 	webAuthMaxPayloadBytes  = 16 << 10
 
@@ -220,13 +231,28 @@ func webAuthRequestFromFlags(cmd *cobra.Command) (webAuthOpenRequest, error) {
 	return request, nil
 }
 
+// webAuthLinkKey is what the link carries for the session key: its
+// BLAKE2b-256 hash. Whoever holds the link can check a key against it, and
+// the Console acts on a login request only for someone who sends it.
+func webAuthLinkKey(sessionKey []byte) []byte {
+	digest := blake2b.Sum256(sessionKey)
+	return digest[:]
+}
+
 // webAuthVerificationCode is the short code a person compares between the
-// terminal and the approval page: SHA-256 of the session key, its first four
-// bytes in upper-case hex, written XXXX-XXXX.
-func webAuthVerificationCode(sessionKey []byte) string {
-	digest := sha256.Sum256(sessionKey)
+// terminal and the approval page: BLAKE2b-256 of the link key, its first
+// four bytes in upper-case hex, written XXXX-XXXX.
+func webAuthVerificationCode(linkKey []byte) string {
+	digest := blake2b.Sum256(linkKey)
 	code := strings.ToUpper(hex.EncodeToString(digest[:4]))
 	return code[:4] + "-" + code[4:]
+}
+
+// webAuthSealContext says what one sealed value is for: a field of the
+// answer to one login request. A value sealed for anything else does not
+// open with it.
+func webAuthSealContext(sessionID, field string) string {
+	return sealPurpose + "\n" + sessionID + "\n" + field
 }
 
 // webAuthDeviceBinding is the message the device key signs when a login is
@@ -569,19 +595,19 @@ func (r *webAuthRelay) complete(ctx context.Context, opened webAuthOpened) {
 
 // openWebAuthPayload opens what the browser sealed to this login's session
 // key: the token, and the email for a personal access token.
-func openWebAuthPayload(wrapped, privateKeyHex, publicKeyHex string) (token, email string, err error) {
+func openWebAuthPayload(wrapped string, sessionKey *xwing.PrivateKey, sessionID string) (token, email string, err error) {
 	var payload webAuthPayload
 	if len(wrapped) > webAuthMaxPayloadBytes || json.Unmarshal([]byte(wrapped), &payload) != nil || payload.PSS == "" {
 		return "", "", errors.New("The login that came back could not be read. Run phase auth again.")
 	}
-	token, err = crypto.DecryptAsymmetric(payload.PSS, privateKeyHex, publicKeyHex)
+	opened, err := sessionKey.Open(payload.PSS, webAuthSealContext(sessionID, "pss"))
 	if err != nil {
 		return "", "", errors.New("The login that came back was not sealed for this login. Run phase auth again.")
 	}
-	token = strings.TrimSpace(token)
+	token = strings.TrimSpace(string(opened))
 	if payload.Email != "" {
-		if opened, err := crypto.DecryptAsymmetric(payload.Email, privateKeyHex, publicKeyHex); err == nil {
-			email = deviceinfo.Clean(opened, 254)
+		if opened, err := sessionKey.Open(payload.Email, webAuthSealContext(sessionID, "email")); err == nil {
+			email = deviceinfo.Clean(string(opened), 254)
 		}
 	}
 	return token, email, nil
@@ -614,14 +640,14 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	// An AI tool may run this in a terminal of its own; it cannot press Enter.
 	interactive := stdinIsTerminal() && aiToolStartedThis() == ""
 
-	// One key pair for this login. The public half goes in the link, where
-	// the browser takes it from; the private half never leaves this process.
-	keyPair, err := crypto.RandomKeyPair()
+	// One key pair for this login. The public half goes to the Console and
+	// its hash goes in the link; the private half never leaves this process.
+	sessionKey, err := xwing.GenerateKey()
 	if err != nil {
 		return fmt.Errorf("failed to generate keypair: %w", err)
 	}
-	publicKeyHex := hex.EncodeToString(keyPair.PublicKey[:])
-	privateKeyHex := hex.EncodeToString(keyPair.SecretKey[:])
+	publicKeyHex := hex.EncodeToString(sessionKey.PublicKey())
+	linkKey := webAuthLinkKey(sessionKey.PublicKey())
 
 	details := deviceDetails()
 	request.PublicKey = publicKeyHex
@@ -656,10 +682,10 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 		return err
 	}
 
-	link := host + "/webauth/v2/" + opened.sessionID + "/" + publicKeyHex
+	link := host + "/webauth/v2/" + opened.sessionID + "/" + hex.EncodeToString(linkKey)
 	fmt.Fprintln(out, "Approve this login in your browser:")
 	fmt.Fprintf(out, "\n  %s\n\n", util.BoldCyanErr(link))
-	fmt.Fprintf(out, "Verification code: %s\n", util.BoldErr(webAuthVerificationCode(keyPair.PublicKey[:])))
+	fmt.Fprintf(out, "Verification code: %s\n", util.BoldErr(webAuthVerificationCode(linkKey)))
 	fmt.Fprintln(out, webAuthDeviceLine(details, key))
 	fmt.Fprintln(out)
 	if interactive {
@@ -688,7 +714,7 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	// the Console is told to delete it whether or not the login is stored.
 	defer relay.complete(ctx, opened)
 
-	token, email, err := openWebAuthPayload(wrapped, privateKeyHex, publicKeyHex)
+	token, email, err := openWebAuthPayload(wrapped, sessionKey, opened.sessionID)
 	if err != nil {
 		return err
 	}
