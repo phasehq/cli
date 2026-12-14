@@ -69,10 +69,17 @@ func authHost(mode string, said io.Writer) (string, error) {
 		fmt.Fprintf(said, "Using PHASE_HOST environment variable: %s\n", host)
 		return host, nil
 	}
-	if mode == "webauth" && !stdinIsTerminal() {
-		// Nobody is there to ask: an AI tool or a CI job started the login.
-		fmt.Fprintf(said, "No terminal to ask in, so this login is for Phase Cloud (%s). Set PHASE_HOST to log in to a self-hosted Console.\n", config.PhaseCloudAPIHost)
-		return config.PhaseCloudAPIHost, nil
+	if mode == "webauth" {
+		// Nobody is there to ask: a CI job, or an AI tool, which cannot work a
+		// menu even when it runs the login in a terminal of its own.
+		if tool := aiToolStartedThis(); tool != "" {
+			fmt.Fprintf(said, "Started by %s, so this login is for Phase Cloud (%s). Set PHASE_HOST to log in to a self-hosted Console.\n", aiToolLabel(tool), config.PhaseCloudAPIHost)
+			return config.PhaseCloudAPIHost, nil
+		}
+		if !stdinIsTerminal() {
+			fmt.Fprintf(said, "No terminal to ask in, so this login is for Phase Cloud (%s). Set PHASE_HOST to log in to a self-hosted Console.\n", config.PhaseCloudAPIHost)
+			return config.PhaseCloudAPIHost, nil
+		}
 	}
 	prompt := promptui.Select{
 		Label: "Choose your Phase instance type",

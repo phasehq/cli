@@ -795,10 +795,10 @@ func TestRelayedLoginWaitsForABusyConsoleWhenOpening(t *testing.T) {
 	}
 	// One line for each wait, with the seconds the CLI really waits: what
 	// the Console asked for, 30 at most, 5 when it did not say.
-	want := "The Console is busy, trying again in 12 seconds\n" +
-		"The Console is busy, trying again in 30 seconds\n" +
-		"The Console is busy, trying again in 5 seconds\n" +
-		"The Console is busy, trying again in 1 second\n" +
+	want := "The Phase API is busy, trying again in 12 seconds\n" +
+		"The Phase API is busy, trying again in 30 seconds\n" +
+		"The Phase API is busy, trying again in 5 seconds\n" +
+		"The Phase API is busy, trying again in 1 second\n" +
 		"Approve this login in your browser:\n"
 	if !strings.Contains(stderr, want) {
 		t.Fatalf("stderr:\n%s", stderr)
@@ -829,7 +829,7 @@ func TestRelayedLoginGivesUpOnAConsoleBusyForTwoMinutes(t *testing.T) {
 	}
 	clock := isolateLogin(t, console.server.URL)
 	_, stderr, err := runPhaseCommand(t, "", "auth")
-	if err == nil || err.Error() != "The Console is still busy. Run phase auth again in a few minutes." {
+	if err == nil || err.Error() != "The Phase API is still busy. Run phase auth again in a few minutes." {
 		t.Fatalf("err = %v", err)
 	}
 	// Four waits of 25 seconds fit in two minutes; a fifth would not.
@@ -837,7 +837,7 @@ func TestRelayedLoginGivesUpOnAConsoleBusyForTwoMinutes(t *testing.T) {
 	if len(waits) != 4 || total != 100*time.Second {
 		t.Fatalf("waits = %v", waits)
 	}
-	if strings.Count(stderr, "The Console is busy, trying again in 25 seconds\n") != 4 {
+	if strings.Count(stderr, "The Phase API is busy, trying again in 25 seconds\n") != 4 {
 		t.Fatalf("stderr:\n%s", stderr)
 	}
 	if opens, _, _, _, _ := console.snapshot(); len(opens) != 5 {
@@ -1149,6 +1149,7 @@ func TestAuthHostWithNoTerminalIsPhaseCloudAndSaysSo(t *testing.T) {
 	originalTerminal := stdinIsTerminal
 	stdinIsTerminal = func() bool { return false }
 	t.Cleanup(func() { stdinIsTerminal = originalTerminal })
+	startedByForTest(t, "")
 	t.Setenv("PHASE_HOST", "")
 	var said bytes.Buffer
 	host, err := authHost("webauth", &said)
@@ -1163,6 +1164,25 @@ func TestAuthHostWithNoTerminalIsPhaseCloudAndSaysSo(t *testing.T) {
 	host, err = authHost("webauth", &said)
 	if err != nil || host != "https://phase.example.invalid" || said.String() != "Using PHASE_HOST environment variable: https://phase.example.invalid\n" {
 		t.Fatalf("host = %q, said %q, err = %v", host, said.String(), err)
+	}
+}
+
+// An AI tool cannot work the instance menu, even when it runs the login in a
+// terminal of its own: the login is for Phase Cloud, unless PHASE_HOST says
+// otherwise.
+func TestAuthHostStartedByAnAIToolAsksNothing(t *testing.T) {
+	originalTerminal := stdinIsTerminal
+	stdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { stdinIsTerminal = originalTerminal })
+	startedByForTest(t, "claude")
+	t.Setenv("PHASE_HOST", "")
+	var said bytes.Buffer
+	host, err := authHost("webauth", &said)
+	if err != nil || host != "https://console.phase.dev" {
+		t.Fatalf("host = %q, err = %v", host, err)
+	}
+	if said.String() != "Started by Claude Code, so this login is for Phase Cloud (https://console.phase.dev). Set PHASE_HOST to log in to a self-hosted Console.\n" {
+		t.Fatalf("said %q", said.String())
 	}
 }
 

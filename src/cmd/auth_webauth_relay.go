@@ -449,9 +449,9 @@ func (r *webAuthRelay) open(ctx context.Context, request webAuthOpenRequest) (we
 			}
 			wait = min(max(wait, time.Second), webAuthMaxBusyWait)
 			if webAuthNow().Add(wait).Sub(started) > webAuthBusyWindow {
-				return webAuthOpened{}, errors.New("The Console is still busy. Run phase auth again in a few minutes.")
+				return webAuthOpened{}, errors.New("The Phase API is still busy. Run phase auth again in a few minutes.")
 			}
-			fmt.Fprintf(r.out, "The Console is busy, trying again in %s\n", wholeSeconds(wait))
+			fmt.Fprintf(r.out, "The Phase API is busy, trying again in %s\n", wholeSeconds(wait))
 			if err := webAuthSleep(ctx, wait); err != nil {
 				return webAuthOpened{}, err
 			}
@@ -611,7 +611,8 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	}
 	out := cmd.ErrOrStderr()
 	host = strings.TrimRight(strings.TrimSpace(host), "/")
-	interactive := stdinIsTerminal()
+	// An AI tool may run this in a terminal of its own; it cannot press Enter.
+	interactive := stdinIsTerminal() && aiToolStartedThis() == ""
 
 	// One key pair for this login. The public half goes in the link, where
 	// the browser takes it from; the private half never leaves this process.
