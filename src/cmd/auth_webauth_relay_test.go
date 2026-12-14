@@ -84,6 +84,9 @@ type relayConsole struct {
 	sealTo string
 	// payloadExtras is added to the payload beside pss and email.
 	payloadExtras map[string]any
+	// offlineAccess is the token's offline_access as the Console reports it,
+	// or empty for a Console older than the setting.
+	offlineAccess string
 	// life and pollInterval are what an accepted open states.
 	life         time.Duration
 	pollInterval int
@@ -130,7 +133,11 @@ func (c *relayConsole) serve(w http.ResponseWriter, r *http.Request) {
 		c.checks = append(c.checks, r.Header.Clone())
 		switch r.Header.Get("Authorization") {
 		case "Bearer User " + strings.Repeat("1a", 32):
-			_, _ = w.Write([]byte(`{"user_id":"` + relayUserID + `","offline_enabled":false,"organisation":{"id":"org-1","name":"Example Org"},"wrapped_key_share":"share","apps":[]}`))
+			offline := ""
+			if c.offlineAccess != "" {
+				offline = `"offline_access":` + c.offlineAccess + `,`
+			}
+			_, _ = w.Write([]byte(`{"user_id":"` + relayUserID + `","offline_enabled":false,` + offline + `"organisation":{"id":"org-1","name":"Example Org"},"wrapped_key_share":"share","apps":[]}`))
 		case "Bearer ServiceAccount " + strings.Repeat("5e", 32):
 			_, _ = w.Write([]byte(`{"account_id":"` + relayServiceID + `","offline_enabled":false,"organisation":{"id":"org-1","name":"Example Org"},"wrapped_key_share":"share","apps":[]}`))
 		default:
@@ -1647,5 +1654,30 @@ func TestAuthHasTheLoginFlags(t *testing.T) {
 	}
 	if mode := authCmd.Flags().Lookup("mode"); mode == nil || mode.DefValue != "webauth" {
 		t.Fatalf("--mode default = %+v", mode)
+	}
+}
+
+// The login's record keeps the key share only for a token the Console lets be
+// used offline; a Console older than that setting keeps it, as before.
+func TestRelayedLoginKeepsTheKeyShareOnlyWithOfflineAccess(t *testing.T) {
+	for _, test := range []struct {
+		offlineAccess string
+		kept          bool
+	}{
+		{"false", false},
+		{"true", true},
+		{"", true},
+	} {
+		console := newRelayConsole(t)
+		console.offlineAccess = test.offlineAccess
+		isolateLogin(t, console.server.URL)
+
+		if _, stderr, err := runPhaseCommand(t, "", "auth"); err != nil {
+			t.Fatalf("auth with offline_access %q: %v\n%s", test.offlineAccess, err, stderr)
+		}
+		share := savedLogin(t, relayUserID).WrappedKeyShare
+		if (share != nil) != test.kept || (share != nil && *share != "share") {
+			t.Fatalf("offline_access %q: saved key share = %v, want kept %v", test.offlineAccess, share, test.kept)
+		}
 	}
 }

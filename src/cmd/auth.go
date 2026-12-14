@@ -162,10 +162,7 @@ func runTokenAuth(cmd *cobra.Command, host string) error {
 		orgName = &userData.Organisation.Name
 	}
 
-	var wrappedKeyShare *string
-	if userData.WrappedKeyShare != "" {
-		wrappedKeyShare = &userData.WrappedKeyShare
-	}
+	wrappedKeyShare := savedKeyShare(userData)
 
 	userConfig := config.UserConfig{
 		Host:             host,
@@ -263,10 +260,7 @@ func saveServiceAccountLogin(cmd *cobra.Command, host, token string, userData *m
 		orgID = &userData.Organisation.ID
 		orgName = &userData.Organisation.Name
 	}
-	var wrappedKeyShare *string
-	if userData.WrappedKeyShare != "" {
-		wrappedKeyShare = &userData.WrappedKeyShare
-	}
+	wrappedKeyShare := savedKeyShare(userData)
 	return saveUserLogin(cmd, config.UserConfig{
 		Host:             host,
 		ID:               accountID,
@@ -274,6 +268,16 @@ func saveServiceAccountLogin(cmd *cobra.Command, host, token string, userData *m
 		OrganizationName: orgName,
 		WrappedKeyShare:  wrappedKeyShare,
 	}, token)
+}
+
+// savedKeyShare is the key share kept in a login's record: only for a token
+// the Console lets be used offline, as the 1.x CLI did. Nothing reads it back.
+func savedKeyShare(userData *misc.AppKeyResponse) *string {
+	if userData.WrappedKeyShare == "" || !userData.OfflineAllowed() {
+		return nil
+	}
+	share := userData.WrappedKeyShare
+	return &share
 }
 
 // storeLoginToken puts the token in the system keystore. When the keystore

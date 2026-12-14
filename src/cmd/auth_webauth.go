@@ -142,10 +142,7 @@ func finishWebAuthLogin(cmd *cobra.Command, host, authToken, userEmail string) e
 		orgName = &userData.Organisation.Name
 	}
 
-	var wrappedKeyShare *string
-	if userData.WrappedKeyShare != "" {
-		wrappedKeyShare = &userData.WrappedKeyShare
-	}
+	wrappedKeyShare := savedKeyShare(userData)
 
 	userConfig := config.UserConfig{
 		Host:             host,
