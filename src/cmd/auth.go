@@ -62,7 +62,7 @@ func runAuth(cmd *cobra.Command, args []string) error {
 
 // authHost works out which Console a login is for: PHASE_HOST when it is
 // set, otherwise the person's choice. A browser login with no terminal to
-// ask in is for Phase Cloud, and says so.
+// ask in is for the saved login's Console, or Phase Cloud, and says so.
 func authHost(mode string, said io.Writer) (string, error) {
 	host := os.Getenv("PHASE_HOST")
 	if host != "" {
@@ -73,12 +73,10 @@ func authHost(mode string, said io.Writer) (string, error) {
 		// Nobody is there to ask: a CI job, or an AI tool, which cannot work a
 		// menu even when it runs the login in a terminal of its own.
 		if tool := aiToolStartedThis(); tool != "" {
-			fmt.Fprintf(said, "Started by %s, so this login is for Phase Cloud (%s). Set PHASE_HOST to log in to a self-hosted Console.\n", aiToolLabel(tool), config.PhaseCloudAPIHost)
-			return config.PhaseCloudAPIHost, nil
+			return hostWithNoOneToAsk(said, "Started by "+aiToolLabel(tool)), nil
 		}
 		if !stdinIsTerminal() {
-			fmt.Fprintf(said, "No terminal to ask in, so this login is for Phase Cloud (%s). Set PHASE_HOST to log in to a self-hosted Console.\n", config.PhaseCloudAPIHost)
-			return config.PhaseCloudAPIHost, nil
+			return hostWithNoOneToAsk(said, "No terminal to ask in"), nil
 		}
 	}
 	prompt := promptui.Select{
@@ -107,6 +105,18 @@ func authHost(mode string, said io.Writer) (string, error) {
 		return "", fmt.Errorf("invalid URL. Please ensure you include the scheme (e.g., https) and domain. Keep in mind, path and port are optional")
 	}
 	return host, nil
+}
+
+// hostWithNoOneToAsk is the Console for a browser login when nobody can be
+// asked: the saved login's when that is self-hosted, so that logging in
+// again reaches the same Console, otherwise Phase Cloud. It says which.
+func hostWithNoOneToAsk(said io.Writer, why string) string {
+	if user, err := config.GetDefaultUser(); err == nil && user.Host != "" && !config.SameHost(user.Host, config.PhaseCloudAPIHost) {
+		fmt.Fprintf(said, "%s, so this login is for the saved login's Console (%s). Set PHASE_HOST to log in to another.\n", why, user.Host)
+		return user.Host
+	}
+	fmt.Fprintf(said, "%s, so this login is for Phase Cloud (%s). Set PHASE_HOST to log in to a self-hosted Console.\n", why, config.PhaseCloudAPIHost)
+	return config.PhaseCloudAPIHost
 }
 
 func runTokenAuth(cmd *cobra.Command, host string) error {

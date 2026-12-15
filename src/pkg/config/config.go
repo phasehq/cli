@@ -111,7 +111,10 @@ func GetDefaultAccountID(allIDs bool) ([]string, error) {
 }
 
 func GetDefaultUserHost() (string, error) {
-	override := os.Getenv("PHASE_HOST")
+	// Without the slash a pasted URL may end in: a request's address is the
+	// host and a path, and a doubled slash is not the address a pinned
+	// token's device signs for.
+	override := strings.TrimRight(os.Getenv("PHASE_HOST"), "/")
 	if os.Getenv("PHASE_SERVICE_TOKEN") != "" {
 		if override != "" {
 			return override, nil

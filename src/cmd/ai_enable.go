@@ -58,6 +58,10 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 	// keyboard then, so nothing is asked, whatever stdin looks like.
 	startedBy := aiToolStartedThis()
 	interactive := startedBy == "" && term.IsTerminal(int(os.Stdin.Fd()))
+	// Turning the tunnel off is phase down by another name: a person's to do.
+	if tunnelOff, _ := cmd.Flags().GetBool("tunnel"); startedBy != "" && cmd.Flags().Changed("tunnel") && !tunnelOff {
+		return errPersonOnly("phase ai enable --tunnel=false", "stops Phase reading "+upWords.machine+"'s model traffic", startedBy)
+	}
 	// Fail before any prompt; the file is read again under the setup lock.
 	if _, err := loadAIConfigForSetup(); err != nil {
 		return err

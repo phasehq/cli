@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,7 +22,6 @@ import (
 
 	"github.com/phasehq/cli/internal/deviceinfo"
 	"github.com/phasehq/cli/internal/devicekey"
-	"github.com/phasehq/cli/pkg/ai"
 	"github.com/phasehq/cli/pkg/config"
 	"github.com/phasehq/cli/pkg/util"
 	"github.com/phasehq/cli/pkg/version"
@@ -29,6 +30,7 @@ import (
 	"github.com/phasehq/golang-sdk/v2/phase/network"
 	"github.com/phasehq/golang-sdk/v2/phase/xwing"
 	"github.com/spf13/cobra"
+	gokeyring "github.com/zalando/go-keyring"
 	"golang.org/x/crypto/blake2b"
 	"golang.org/x/term"
 )
@@ -55,9 +57,13 @@ const (
 	deviceBindingPrefix = "phase-webauth-device-v1\n"
 
 	// sealPurpose starts the line that says what a sealed value is for: the
-	// purpose, the login request's id and the field's name. (Named like
-	// deviceBindingPrefix, for the same reason.)
+	// purpose, the Console's hostname, the login request's id and the
+	// field's name. (Named like deviceBindingPrefix, for the same reason.)
 	sealPurpose = "phase-webauth-seal-v1"
+
+	// webAuthUnansweredPolls is how many polls in a row may go unanswered
+	// before the person waiting is told.
+	webAuthUnansweredPolls = 5
 
 	// The Console refuses an open request over 8192 bytes.
 	webAuthMaxRequestBytes  = 8192
@@ -188,6 +194,13 @@ type webAuthPayload struct {
 	Email string `json:"email"`
 }
 
+// webAuthKindNames is each requestedType as a person reads it.
+var webAuthKindNames = map[string]string{
+	"personal":        "a personal access token",
+	"service_account": "a service account token",
+	"agent":           "an Agent token",
+}
+
 // webAuthTokenTypes maps --token-type to the Console's requestedType.
 var webAuthTokenTypes = map[string]string{
 	"personal":        "personal",
@@ -224,7 +237,9 @@ func webAuthRequestFromFlags(cmd *cobra.Command) (webAuthOpenRequest, error) {
 	if err != nil {
 		return request, err
 	}
-	if seconds != 0 && (seconds < webAuthMinLifetime || seconds > webAuthMaxLifetime) {
+	// "0d" is not a way to ask for a token that never expires: leaving the
+	// flag out is.
+	if strings.TrimSpace(lifetime) != "" && (seconds < webAuthMinLifetime || seconds > webAuthMaxLifetime) {
 		return request, errors.New("--token-lifetime must be between 1 minute and 10 years")
 	}
 	request.RequestedLifetime = seconds
@@ -249,10 +264,29 @@ func webAuthVerificationCode(linkKey []byte) string {
 }
 
 // webAuthSealContext says what one sealed value is for: a field of the
-// answer to one login request. A value sealed for anything else does not
-// open with it.
-func webAuthSealContext(sessionID, field string) string {
-	return sealPurpose + "\n" + sessionID + "\n" + field
+// answer to one login request on one Console. A value sealed for anything
+// else does not open with it.
+func webAuthSealContext(consoleHost, sessionID, field string) string {
+	return sealPurpose + "\n" + consoleHost + "\n" + sessionID + "\n" + field
+}
+
+// webAuthSealHost is the Console's hostname as the seal names it: lower
+// case, without a port, as the approval page reads its own from the address
+// bar. The CLI uses the host it opened the login request on. So when that
+// host is not the Console the person approved on, and only passed the
+// request along to it, the token does not open here and is never sent to
+// that host.
+func webAuthSealHost(host string) string {
+	parsed, err := url.Parse(host)
+	if err != nil {
+		return ""
+	}
+	name := strings.ToLower(parsed.Hostname())
+	if strings.Contains(name, ":") {
+		// An IPv6 address, which a browser writes in brackets.
+		name = "[" + name + "]"
+	}
+	return name
 }
 
 // webAuthDeviceBinding is the message the device key signs when a login is
@@ -270,6 +304,18 @@ func webAuthDefaultTokenName(details deviceinfo.Details) string {
 	return deviceinfo.Clean(user+"@"+strings.TrimSuffix(details.Hostname, ".local"), webAuthMaxNameLen)
 }
 
+// webAuthAITool names the AI tool that started this login for the approval
+// page, by the name Phase knows the tool by when it has one. The tool is
+// found as aiToolStartedThis finds it, so one that cleared its marker from
+// the environment is still named.
+func webAuthAITool() string {
+	tool := aiToolStartedThis()
+	if harness := harnessForAITool(tool); harness != "" {
+		return harness
+	}
+	return tool
+}
+
 func webAuthClientFrom(details deviceinfo.Details) webAuthClient {
 	return webAuthClient{
 		CLIVersion: deviceinfo.Clean(version.Version, 32),
@@ -283,7 +329,7 @@ func webAuthClientFrom(details deviceinfo.Details) webAuthClient {
 		Hostname:   details.Hostname,
 		User:       details.User,
 		Terminal:   details.Terminal,
-		AITool:     deviceinfo.Clean(ai.DetectAIAgent(), 32),
+		AITool:     deviceinfo.Clean(webAuthAITool(), 32),
 		SSH:        details.SSH,
 		Container:  details.Container,
 		CI:         details.CI,
@@ -542,9 +588,15 @@ func readWebAuthOpened(headers http.Header, payload []byte) (webAuthOpened, erro
 func (r *webAuthRelay) wait(ctx context.Context, opened webAuthOpened) (string, error) {
 	deadline := webAuthNow().Add(opened.life)
 	pause := opened.interval
+	// Polls in a row that got no answer about the request: the Console was
+	// not reached, or it answered with an error of its own.
+	unanswered := 0
 	for {
 		remaining := deadline.Sub(webAuthNow())
 		if remaining <= 0 {
+			if unanswered >= webAuthUnansweredPolls {
+				return "", fmt.Errorf("The Console at %s stopped answering before this login finished. Run phase auth again.", r.host)
+			}
 			return "", errWebAuthExpired
 		}
 		if err := webAuthSleep(ctx, min(pause, remaining)); err != nil {
@@ -552,21 +604,21 @@ func (r *webAuthRelay) wait(ctx context.Context, opened webAuthOpened) (string, 
 		}
 		pause = opened.interval
 		status, headers, payload, err := r.send(ctx, http.MethodGet, r.endpoint(opened.sessionID, ""), opened.pollSecret, nil)
-		if err != nil {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			continue
+		if err != nil && ctx.Err() != nil {
+			return "", ctx.Err()
 		}
-		switch status {
-		case http.StatusOK:
+		answered := false
+		switch {
+		case err != nil:
+		case status == http.StatusOK:
 			var answer struct {
 				Status         string  `json:"status"`
 				WrappedPayload *string `json:"wrappedPayload"`
 			}
 			if json.Unmarshal(payload, &answer) != nil {
-				continue
+				break
 			}
+			answered = true
 			switch answer.Status {
 			case "denied":
 				return "", errWebAuthDenied
@@ -575,12 +627,19 @@ func (r *webAuthRelay) wait(ctx context.Context, opened webAuthOpened) (string, 
 					return *answer.WrappedPayload, nil
 				}
 			}
-		case http.StatusNotFound:
+		case status == http.StatusNotFound:
 			return "", errWebAuthExpired
-		case http.StatusTooManyRequests:
+		case status == http.StatusTooManyRequests:
+			answered = true
 			if wait, stated := retryAfter(headers, webAuthNow()); stated && wait > pause {
 				pause = wait
 			}
+		}
+		if answered {
+			unanswered = 0
+		} else if unanswered++; unanswered == webAuthUnansweredPolls {
+			// Said once each time it starts, on a line of its own.
+			fmt.Fprintf(r.out, "\nThe Console at %s is not answering. Still trying.\n", r.host)
 		}
 	}
 }
@@ -595,18 +654,19 @@ func (r *webAuthRelay) complete(ctx context.Context, opened webAuthOpened) {
 
 // openWebAuthPayload opens what the browser sealed to this login's session
 // key: the token, and the email for a personal access token.
-func openWebAuthPayload(wrapped string, sessionKey *xwing.PrivateKey, sessionID string) (token, email string, err error) {
+func openWebAuthPayload(wrapped string, sessionKey *xwing.PrivateKey, host, sessionID string) (token, email string, err error) {
+	consoleHost := webAuthSealHost(host)
 	var payload webAuthPayload
 	if len(wrapped) > webAuthMaxPayloadBytes || json.Unmarshal([]byte(wrapped), &payload) != nil || payload.PSS == "" {
 		return "", "", errors.New("The login that came back could not be read. Run phase auth again.")
 	}
-	opened, err := sessionKey.Open(payload.PSS, webAuthSealContext(sessionID, "pss"))
+	opened, err := sessionKey.Open(payload.PSS, webAuthSealContext(consoleHost, sessionID, "pss"))
 	if err != nil {
 		return "", "", errors.New("The login that came back was not sealed for this login. Run phase auth again.")
 	}
 	token = strings.TrimSpace(string(opened))
 	if payload.Email != "" {
-		if opened, err := sessionKey.Open(payload.Email, webAuthSealContext(sessionID, "email")); err == nil {
+		if opened, err := sessionKey.Open(payload.Email, webAuthSealContext(consoleHost, sessionID, "email")); err == nil {
 			email = deviceinfo.Clean(string(opened), 254)
 		}
 	}
@@ -626,10 +686,53 @@ func webAuthDeviceKey(cmd *cobra.Command) *devicekey.Key {
 	return key
 }
 
+// loginKeystoreReachable asks the system keystore for an item that is not
+// there: a keystore that answers "not found" can be reached.
+func loginKeystoreReachable() error {
+	if _, err := gokeyring.Get("phase-cli-keystore-check", "pss"); err != nil && !errors.Is(err, gokeyring.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// webAuthTokenKind is the kind of token a login brought back, in the
+// Console's words for --token-type.
+func webAuthTokenKind(token string) string {
+	switch {
+	case strings.HasPrefix(token, "pss_agent:"):
+		return "agent"
+	case strings.HasPrefix(token, "pss_service:"):
+		return "service_account"
+	default:
+		return "personal"
+	}
+}
+
+// webAuthLoggedInAs says whose login was just stored. Anyone who had the
+// link could have approved it, so the person at the terminal is told whose
+// it is.
+func webAuthLoggedInAs(user *config.UserConfig, kindName string) string {
+	line := "Logged in"
+	if user.OrganizationName != nil && *user.OrganizationName != "" {
+		line += " to " + deviceinfo.Clean(*user.OrganizationName, 64)
+	}
+	if user.Email != "" {
+		line += " as " + user.Email
+	}
+	return line + " with " + kindName + "."
+}
+
 func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	request, err := webAuthRequestFromFlags(cmd)
 	if err != nil {
 		return err
+	}
+	// The token goes to the system keystore. A machine without one is told
+	// now, before anyone is asked to approve a login that cannot be kept.
+	if insecureStorage, _ := cmd.Flags().GetBool("insecure-storage"); !insecureStorage {
+		if err := loginKeystoreReachable(); err != nil {
+			return fmt.Errorf("the system keystore cannot be reached: %w; if this machine has no keystore, rerun with --insecure-storage to store the token in plain text in the Phase config file", err)
+		}
 	}
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -638,7 +741,15 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	out := cmd.ErrOrStderr()
 	host = strings.TrimRight(strings.TrimSpace(host), "/")
 	// An AI tool may run this in a terminal of its own; it cannot press Enter.
-	interactive := stdinIsTerminal() && aiToolStartedThis() == ""
+	startedBy := aiToolStartedThis()
+	interactive := stdinIsTerminal() && startedBy == ""
+	// What the flags asked for. The earlier login can give none of it.
+	askedForType, askedForLifetime := request.RequestedType, request.RequestedLifetime
+	if request.RequestedType == "" && startedBy != "" {
+		// A login an AI tool starts is for the tool, so the approval page
+		// opens on an Agent token. The person approving can pick another.
+		request.RequestedType = "agent"
+	}
 
 	// One key pair for this login. The public half goes to the Console and
 	// its hash goes in the link; the private half never leaves this process.
@@ -670,12 +781,20 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	}
 
 	relay := newWebAuthRelay(host, out)
-	opened, err := relay.open(ctx, request)
+	// Ctrl-C ends the wait, and the Console is then told to drop the request.
+	waiting, stopWatching := signal.NotifyContext(ctx, os.Interrupt)
+	defer stopWatching()
+	opened, err := relay.open(waiting, request)
+	if err != nil && waiting.Err() != nil {
+		return errors.New("The login was cancelled.")
+	}
 	if errors.Is(err, errWebAuthOlderConsole) {
-		fmt.Fprintln(out, "Older version of Phase detected. Falling back to legacy webauth (v1). Please ask your administrator to upgrade to a newer version of Phase.")
-		if request.RequestedType != "" || request.RequestedLifetime != 0 {
-			fmt.Fprintln(out, "The earlier login makes a personal access token that never expires: --token-type and --token-lifetime are not used.")
+		// The earlier login makes a personal access token that never
+		// expires. Whoever asked for less is not handed that instead.
+		if (askedForType != "" && askedForType != "personal") || askedForLifetime != 0 {
+			return errors.New("Older version of Phase detected: its login makes only a personal access token that never expires, so --token-type and --token-lifetime cannot be used with it. Run phase auth without them, or ask your administrator to upgrade to a newer version of Phase.")
 		}
+		fmt.Fprintln(out, "Older version of Phase detected. Falling back to legacy webauth (v1). Please ask your administrator to upgrade to a newer version of Phase.")
 		return runWebAuth(cmd, host, requestedName)
 	}
 	if err != nil {
@@ -705,19 +824,28 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 
 	spinner := util.NewSpinner("Waiting for approval")
 	spinner.Start()
-	wrapped, err := relay.wait(ctx, opened)
+	wrapped, err := relay.wait(waiting, opened)
 	spinner.Stop()
+	cancelled := waiting.Err() != nil
+	// From here Ctrl-C stops the command as it always has.
+	stopWatching()
 	if err != nil {
+		if cancelled {
+			// A request nobody waits for must not be approved later.
+			relay.complete(ctx, opened)
+			return errors.New("The login was cancelled.")
+		}
 		return err
 	}
 	// The sealed blob is of no further use to anyone once the CLI has it:
 	// the Console is told to delete it whether or not the login is stored.
 	defer relay.complete(ctx, opened)
 
-	token, email, err := openWebAuthPayload(wrapped, sessionKey, opened.sessionID)
+	token, email, err := openWebAuthPayload(wrapped, sessionKey, host, opened.sessionID)
 	if err != nil {
 		return err
 	}
+	kind := webAuthTokenKind(token)
 	switch {
 	case strings.HasPrefix(token, "pss_agent:"):
 		// Stored the way --mode token stores an Agent token.
@@ -728,9 +856,15 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 		if err := finishWebAuthLogin(cmd, host, token, email); err != nil {
 			return err
 		}
+		if user, err := config.GetDefaultUser(); err == nil {
+			fmt.Fprintln(out, webAuthLoggedInAs(user, webAuthKindNames[kind]))
+		}
 		fmt.Fprintln(cmd.OutOrStdout(), util.BoldGreen("✅ Authentication successful."))
 	default:
 		return errors.New("The login that came back is not a Phase token. Run phase auth again.")
+	}
+	if request.RequestedType != "" && kind != request.RequestedType {
+		fmt.Fprintf(out, "This login asked for %s. Whoever approved it chose %s.\n", webAuthKindNames[request.RequestedType], webAuthKindNames[kind])
 	}
 	return nil
 }

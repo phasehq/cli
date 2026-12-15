@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -69,13 +70,16 @@ func runWebAuth(cmd *cobra.Command, host, tokenName string) error {
 	// Print webauth URL
 	authURL := fmt.Sprintf("%s/webauth/%s", host, encoded)
 	fmt.Fprintf(os.Stderr, "\n  %s\n\n", util.BoldCyanErr(authURL))
-	if stdinIsTerminal() {
+	// An AI tool may run this in a terminal of its own; it cannot press Enter.
+	if stdinIsTerminal() && aiToolStartedThis() == "" {
 		fmt.Fprintf(os.Stderr, "Press %s to open in your browser.\n\n", util.BoldErr("Enter"))
 
 		// Wait for Enter in a goroutine so we can also accept the callback
 		go func() {
 			buf := make([]byte, 1)
-			os.Stdin.Read(buf)
+			if _, err := os.Stdin.Read(buf); err != nil {
+				return
+			}
 			if err := webAuthOpenBrowser(authURL); err != nil {
 				fmt.Fprintf(os.Stderr, "Could not open browser: %v\n", err)
 			}
@@ -97,9 +101,12 @@ func runWebAuth(cmd *cobra.Command, host, tokenName string) error {
 		return fmt.Errorf("authentication timed out")
 	}
 
-	// Shut down server
+	// Shut down the server once the page has its answer: closing at once
+	// can cut the answer off, and the page then reports a failed login.
 	spinner.Stop()
-	server.Close()
+	finishing, done := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = server.Shutdown(finishing)
+	done()
 
 	authToken := strings.TrimSpace(received.pss)
 	userEmail := strings.TrimSpace(received.email)

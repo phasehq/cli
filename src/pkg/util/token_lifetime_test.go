@@ -23,7 +23,8 @@ func TestParseTokenLifetime(t *testing.T) {
 		}
 	}
 
-	invalid := []string{"7", "d", "7x", "-7d", "abc", "1.5h", "7 d"}
+	// The last one is a number that fits until it is multiplied by its unit.
+	invalid := []string{"7", "d", "7x", "-7d", "abc", "1.5h", "7 d", "30500568904944w"}
 	for _, in := range invalid {
 		if _, err := ParseTokenLifetime(in); err == nil {
 			t.Fatalf("expected error for %q", in)

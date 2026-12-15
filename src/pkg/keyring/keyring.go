@@ -3,6 +3,7 @@ package keyring
 import (
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/phasehq/cli/pkg/config"
@@ -86,7 +87,8 @@ type Login struct {
 // ActiveLogin reads the login a command uses. The file is read once, before
 // the keystore is asked, so host, token and saved login are one account's.
 func ActiveLogin() (Login, error) {
-	host := os.Getenv("PHASE_HOST")
+	// As config.GetDefaultUserHost reads it.
+	host := strings.TrimRight(os.Getenv("PHASE_HOST"), "/")
 	if token := os.Getenv("PHASE_SERVICE_TOKEN"); token != "" {
 		if host == "" {
 			host = config.PhaseCloudAPIHost

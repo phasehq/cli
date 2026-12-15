@@ -2,6 +2,7 @@ package util
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -42,5 +43,8 @@ func ParseTokenLifetime(lifetime string) (int64, error) {
 		return 0, invalid
 	}
 
+	if value > math.MaxInt64/perUnit {
+		return 0, invalid
+	}
 	return value * perUnit, nil
 }

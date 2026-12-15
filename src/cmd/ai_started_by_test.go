@@ -130,10 +130,19 @@ func TestDisableAndDownAreRefusedToAnAITool(t *testing.T) {
 			t.Fatalf("disable started by %q: err = %v", test.startedBy, err)
 		}
 	}
+	// Enable is open to a tool, except as a way to turn the tunnel off.
+	startedByForTest(t, "claude")
+	enable := &cobra.Command{}
+	enable.Flags().Bool("tunnel", false, "")
+	if err := enable.Flags().Set("tunnel", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAIEnable(enable, nil); err == nil || !strings.Contains(err.Error(), "phase ai enable --tunnel=false stops Phase reading") || !strings.Contains(err.Error(), "started by Claude Code") {
+		t.Fatalf("enable --tunnel=false started by an AI tool: err = %v", err)
+	}
 	if !helper.Supported() {
 		return
 	}
-	startedByForTest(t, "claude")
 	command := &cobra.Command{}
 	command.SetContext(context.Background())
 	err := runDown(command, nil)

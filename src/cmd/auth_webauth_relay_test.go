@@ -266,14 +266,21 @@ func (c *relayConsole) snapshot() (opens []map[string]any, polls, completes int,
 var relayLowerHex = regexp.MustCompile(`^[0-9a-f]+$`)
 
 // relaySeal seals one field of a login's answer the way the approval page
-// does: to the session key, for that login request and that field.
+// does: to the session key, for that login request and that field, on the
+// Console the CLI opened the request on (the test server, at 127.0.0.1).
 func relaySeal(t *testing.T, value, sessionKeyHex, sessionID, field string) string {
+	t.Helper()
+	return relaySealOn(t, "127.0.0.1", value, sessionKeyHex, sessionID, field)
+}
+
+// relaySealOn seals as the approval page of the Console at consoleHost does.
+func relaySealOn(t *testing.T, consoleHost, value, sessionKeyHex, sessionID, field string) string {
 	t.Helper()
 	sessionKey, err := hex.DecodeString(sessionKeyHex)
 	if err != nil {
 		t.Fatalf("the session key is not hex: %v", err)
 	}
-	sealed, err := xwing.Seal([]byte(value), sessionKey, "phase-webauth-seal-v1\n"+sessionID+"\n"+field)
+	sealed, err := xwing.Seal([]byte(value), sessionKey, "phase-webauth-seal-v1\n"+consoleHost+"\n"+sessionID+"\n"+field)
 	if err != nil {
 		t.Fatalf("seal %s: %v", field, err)
 	}
@@ -513,8 +520,20 @@ func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
 	if binding := string(webAuthDeviceBinding(sessionKeyHex)); binding != "phase-webauth-device-v1\n"+sessionKeyHex {
 		t.Fatalf("device binding message = %q", binding)
 	}
-	if context := webAuthSealContext("Zk3vN0qXh2s8Jc4LwP1tQg", "pss"); context != "phase-webauth-seal-v1\nZk3vN0qXh2s8Jc4LwP1tQg\npss" {
+	if context := webAuthSealContext("console.example.com", "Zk3vN0qXh2s8Jc4LwP1tQg", "pss"); context != "phase-webauth-seal-v1\nconsole.example.com\nZk3vN0qXh2s8Jc4LwP1tQg\npss" {
 		t.Fatalf("seal context = %q", context)
+	}
+	// The Console's name is its hostname as a browser's address bar has it.
+	for host, want := range map[string]string{
+		"https://console.phase.dev":         "console.phase.dev",
+		"https://Console.Example.COM:8443/": "console.example.com",
+		"http://localhost:3000":             "localhost",
+		"https://127.0.0.1":                 "127.0.0.1",
+		"https://[::1]:8443":                "[::1]",
+	} {
+		if got := webAuthSealHost(host); got != want {
+			t.Fatalf("webAuthSealHost(%q) = %q, want %q", host, got, want)
+		}
 	}
 	// Any key gives a code of the same shape.
 	if code := webAuthVerificationCode(make([]byte, 32)); !regexp.MustCompile(`^[0-9A-F]{4}-[0-9A-F]{4}$`).MatchString(code) {
@@ -599,11 +618,13 @@ func TestRelayedLoginStoresAPersonalAccessToken(t *testing.T) {
 		"Verification code: " + webAuthVerificationCode(linkKey) + "\n" +
 		"Device: Test Machine (Test Book, Test Chip, TestOS 1.2.3), DPoP available ✅\n" +
 		"\n" +
-		"Open the link on any device. Waiting for approval.\n"
+		"Open the link on any device. Waiting for approval.\n" +
+		// Whoever had the link could approve it, so the terminal says whose
+		// login came back.
+		"Logged in to Example Org as ada@example.invalid with a personal access token.\n"
 	if stderr != wantErr {
 		t.Fatalf("stderr:\n%s\nwant:\n%s", stderr, wantErr)
 	}
-	// Nothing about the token follows: the approval page already said it.
 	wantOut := "✅ Authentication successful.\n"
 	if stdout != wantOut {
 		t.Fatalf("stdout:\n%s\nwant:\n%s", stdout, wantOut)
@@ -686,7 +707,7 @@ func TestRelayedLoginTokenTypes(t *testing.T) {
 
 func TestRelayedLoginLifetimes(t *testing.T) {
 	for flag, want := range map[string]int64{
-		"": 0, "60s": 60, "1m": 60, "12h": 43200, "30d": 2592000, "2w": 1209600, "3650d": 315360000, "0d": 0, " 7D ": 604800,
+		"": 0, "60s": 60, "1m": 60, "12h": 43200, "30d": 2592000, "2w": 1209600, "3650d": 315360000, " 7D ": 604800,
 	} {
 		cmd := &cobra.Command{}
 		cmd.Flags().String("token-type", "", "")
@@ -721,6 +742,7 @@ func TestRelayedLoginRefusesBadFlagsBeforeAskingTheConsole(t *testing.T) {
 		"a lifetime with no unit":    {[]string{"--token-lifetime", "7"}, "invalid token lifetime"},
 		"a lifetime in years":        {[]string{"--token-lifetime", "1y"}, "invalid token lifetime"},
 		"a lifetime under a minute":  {[]string{"--token-lifetime", "59s"}, "between 1 minute and 10 years"},
+		"a lifetime of nothing":      {[]string{"--token-lifetime", "0d"}, "between 1 minute and 10 years"},
 		"a lifetime over ten years":  {[]string{"--token-lifetime", "3651d"}, "between 1 minute and 10 years"},
 		"a lifetime that overflows":  {[]string{"--token-lifetime", "99999999999999999w"}, "invalid token lifetime"},
 		"a negative lifetime":        {[]string{"--token-lifetime", "-7d"}, "invalid token lifetime"},
@@ -948,6 +970,95 @@ func TestRelayedLoginPollsThroughTrouble(t *testing.T) {
 	}
 }
 
+// A Console that stops answering is waited for, and the person waiting is
+// told once. If it never comes back, the end is not called an expired
+// request: the person may well have approved it.
+func TestRelayedLoginSaysWhenTheConsoleStopsAnswering(t *testing.T) {
+	notAnswering := func(host string) string {
+		return "\nThe Console at " + host + " is not answering. Still trying.\n"
+	}
+	console := newRelayConsole(t)
+	for range 7 {
+		console.pollAnswers = append(console.pollAnswers, relayAnswer{status: 503, body: `<html>unavailable</html>`})
+	}
+	isolateLogin(t, console.server.URL)
+	_, stderr, err := runPhaseCommand(t, "", "auth")
+	if err != nil {
+		t.Fatalf("auth: %v\n%s", err, stderr)
+	}
+	if strings.Count(stderr, notAnswering(console.server.URL)) != 1 {
+		t.Fatalf("stderr:\n%s", stderr)
+	}
+
+	// A few polls that fail are not worth a line.
+	console = newRelayConsole(t)
+	console.pollAnswers = []relayAnswer{{status: 503}, {status: 200, body: `a sign-in page`}, {status: 401}, {status: 502}}
+	isolateLogin(t, console.server.URL)
+	if _, stderr, err := runPhaseCommand(t, "", "auth"); err != nil || strings.Contains(stderr, "is not answering") {
+		t.Fatalf("auth: %v\n%s", err, stderr)
+	}
+
+	console = newRelayConsole(t)
+	for range 400 {
+		console.pollAnswers = append(console.pollAnswers, relayAnswer{status: 502})
+	}
+	isolateLogin(t, console.server.URL)
+	_, stderr, err = runPhaseCommand(t, "", "auth")
+	if err == nil || err.Error() != "The Console at "+console.server.URL+" stopped answering before this login finished. Run phase auth again." {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Count(stderr, notAnswering(console.server.URL)) != 1 {
+		t.Fatalf("stderr:\n%s", stderr)
+	}
+	noLoginSaved(t)
+}
+
+// A login an AI tool starts is for the tool: the approval page opens on an
+// Agent token, and is told which tool asked. When the person approving picks
+// another kind, the terminal says so.
+func TestRelayedLoginStartedByAnAIToolAsksForAnAgentToken(t *testing.T) {
+	console := newRelayConsole(t)
+	isolateLogin(t, console.server.URL)
+	// Found by its process, as when the tool's marker is not in the
+	// environment: that name is the one the tool's program goes by.
+	startedByForTest(t, "claude")
+	_, stderr, err := runPhaseCommand(t, "", "auth")
+	if err != nil {
+		t.Fatalf("auth: %v\n%s", err, stderr)
+	}
+	opens, _, _, _, _ := console.snapshot()
+	if opens[0]["requestedType"] != "agent" {
+		t.Fatalf("requestedType = %v", opens[0]["requestedType"])
+	}
+	if client := opens[0]["client"].(map[string]any); client["aiTool"] != "claude-code" {
+		t.Fatalf("aiTool = %v", client["aiTool"])
+	}
+	// The fake Console's page made a personal access token all the same.
+	if !strings.Contains(stderr, "This login asked for an Agent token. Whoever approved it chose a personal access token.\n") {
+		t.Fatalf("stderr:\n%s", stderr)
+	}
+
+	// A flag still decides, and a login that got what it asked for says
+	// nothing more.
+	if _, stderr, err = runPhaseCommand(t, "", "auth", "--token-type", "personal"); err != nil {
+		t.Fatalf("auth --token-type personal: %v\n%s", err, stderr)
+	}
+	opens, _, _, _, _ = console.snapshot()
+	if opens[1]["requestedType"] != "personal" || strings.Contains(stderr, "This login asked for") {
+		t.Fatalf("requestedType = %v, stderr:\n%s", opens[1]["requestedType"], stderr)
+	}
+
+	// A person's login leaves the kind to the approval page, as before.
+	startedByForTest(t, "")
+	if _, stderr, err = runPhaseCommand(t, "", "auth"); err != nil {
+		t.Fatalf("auth: %v\n%s", err, stderr)
+	}
+	opens, _, _, _, _ = console.snapshot()
+	if _, asked := opens[2]["requestedType"]; asked || strings.Contains(stderr, "This login asked for") {
+		t.Fatalf("a person's login asked for %v, stderr:\n%s", opens[2]["requestedType"], stderr)
+	}
+}
+
 func TestRelayedLoginRefusesAPayloadItCannotUse(t *testing.T) {
 	other, err := xwing.GenerateKey()
 	if err != nil {
@@ -970,10 +1081,19 @@ func TestRelayedLoginRefusesAPayloadItCannotUse(t *testing.T) {
 			}
 		}
 	}
+	// The host the CLI opened its request on only passed it along to another
+	// Console, where the person approved: that Console's page sealed the
+	// token for itself, so the CLI does not open it and sends it nowhere.
+	sealedOnAnotherConsole := func(c *relayConsole) {
+		c.wrappedFor = func(sessionKeyHex string) string {
+			return `{"pss":"` + relaySealOn(c.t, "console.example.net", relayUserToken, sessionKeyHex, relaySessionID, "pss") + `"}`
+		}
+	}
 	for name, test := range map[string]struct {
 		prepare func(*relayConsole)
 		want    string
 	}{
+		"sealed on another Console":        {sealedOnAnotherConsole, "was not sealed for this login"},
 		"sealed to another key":            {func(c *relayConsole) { c.sealTo = otherKey }, "was not sealed for this login"},
 		"a token never sealed":             {func(c *relayConsole) { c.wrapped = `{"pss":"` + relayUserToken + `"}` }, "was not sealed for this login"},
 		"another login's blob":             {func(c *relayConsole) { c.wrapped = `{"pss":"` + sealedElsewhere + `"}` }, "was not sealed for this login"},
@@ -1115,17 +1235,35 @@ func TestRelayedLoginKeepsTheDeviceKeyInAFileWithInsecureStorage(t *testing.T) {
 		t.Fatalf("the device key was put in the keystore: %v", err)
 	}
 
-	// With no keystore at all the key goes to the file without the flag,
-	// while the token still needs the flag to be stored in plain text.
+}
+
+// With no keystore the token needs --insecure-storage to be stored in plain
+// text. The login says so before it asks anyone to approve: a token made
+// for a login that cannot keep it would be left on the Console with nobody
+// holding it.
+func TestRelayedLoginWithNoKeystoreStopsBeforeAskingTheConsole(t *testing.T) {
+	console := newRelayConsole(t)
+	isolateLogin(t, console.server.URL)
 	gokeyring.MockInitWithError(errors.New("no secret service"))
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
+	_, _, err := runPhaseCommand(t, "", "auth")
+	if err == nil || !strings.Contains(err.Error(), "the system keystore cannot be reached: no secret service") || !strings.Contains(err.Error(), "--insecure-storage") {
+		t.Fatalf("err = %v", err)
 	}
-	_, _, err = runPhaseCommand(t, "", "auth")
-	if err == nil || !strings.Contains(err.Error(), "--insecure-storage") {
-		t.Fatalf("a token was stored with no keystore and no flag: %v", err)
+	if opens, polls, _, _, _ := console.snapshot(); len(opens) != 0 || polls != 0 {
+		t.Fatalf("the Console was asked: %d opens, %d polls", len(opens), polls)
 	}
-	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), `"storage": "file"`) {
+	if _, err := os.Stat(filepath.Join(config.PhaseSecretsDir, "device-key.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a device key was made for a login that never started: %v", err)
+	}
+
+	// With the flag, the login goes through and both are kept in files.
+	if _, stderr, err := runPhaseCommand(t, "", "auth", "--insecure-storage"); err != nil {
+		t.Fatalf("auth --insecure-storage: %v\n%s", err, stderr)
+	}
+	if login := savedLogin(t, relayUserID); login.Token != relayUserToken {
+		t.Fatal("the token is not in the config file")
+	}
+	if data, err := os.ReadFile(filepath.Join(config.PhaseSecretsDir, "device-key.json")); err != nil || !strings.Contains(string(data), `"storage": "file"`) {
 		t.Fatalf("device-key.json with no keystore: %v", err)
 	}
 }
@@ -1215,6 +1353,7 @@ func TestRelayedLoginOpensABrowserOnlyForAPersonAtATerminal(t *testing.T) {
 // With no terminal and no PHASE_HOST the login is for Phase Cloud, and says
 // so. The host is only read here: nothing is sent.
 func TestAuthHostWithNoTerminalIsPhaseCloudAndSaysSo(t *testing.T) {
+	isolateLogin(t, "")
 	originalTerminal := stdinIsTerminal
 	stdinIsTerminal = func() bool { return false }
 	t.Cleanup(func() { stdinIsTerminal = originalTerminal })
@@ -1240,6 +1379,7 @@ func TestAuthHostWithNoTerminalIsPhaseCloudAndSaysSo(t *testing.T) {
 // terminal of its own: the login is for Phase Cloud, unless PHASE_HOST says
 // otherwise.
 func TestAuthHostStartedByAnAIToolAsksNothing(t *testing.T) {
+	isolateLogin(t, "")
 	originalTerminal := stdinIsTerminal
 	stdinIsTerminal = func() bool { return true }
 	t.Cleanup(func() { stdinIsTerminal = originalTerminal })
@@ -1252,6 +1392,43 @@ func TestAuthHostStartedByAnAIToolAsksNothing(t *testing.T) {
 	}
 	if said.String() != "Started by Claude Code, so this login is for Phase Cloud (https://console.phase.dev). Set PHASE_HOST to log in to a self-hosted Console.\n" {
 		t.Fatalf("said %q", said.String())
+	}
+}
+
+// A login that ran out in an AI session is renewed with a bare phase auth.
+// It must reach the Console the saved login is on, not Phase Cloud, where
+// the person may have another account that would become the default.
+func TestAuthHostWithNoOneToAskIsTheSavedLoginsConsole(t *testing.T) {
+	isolateLogin(t, "")
+	selfHosted := "https://phase.example.invalid"
+	if err := config.AddUser(config.UserConfig{Host: selfHosted, ID: relayUserID}); err != nil {
+		t.Fatal(err)
+	}
+	for tool, want := range map[string]string{
+		"claude": "Started by Claude Code, so this login is for the saved login's Console (" + selfHosted + "). Set PHASE_HOST to log in to another.\n",
+		"":       "No terminal to ask in, so this login is for the saved login's Console (" + selfHosted + "). Set PHASE_HOST to log in to another.\n",
+	} {
+		startedByForTest(t, tool)
+		var said bytes.Buffer
+		host, err := authHost("webauth", &said)
+		if err != nil || host != selfHosted || said.String() != want {
+			t.Fatalf("started by %q: host = %q, said %q, err = %v", tool, host, said.String(), err)
+		}
+	}
+	// PHASE_HOST still decides.
+	t.Setenv("PHASE_HOST", "https://other.example.invalid")
+	var said bytes.Buffer
+	if host, err := authHost("webauth", &said); err != nil || host != "https://other.example.invalid" {
+		t.Fatalf("host = %q, err = %v", host, err)
+	}
+	// A saved Phase Cloud login is Phase Cloud, said as before.
+	t.Setenv("PHASE_HOST", "")
+	if err := config.AddUser(config.UserConfig{Host: config.PhaseCloudAPIHost, ID: relayUserID}); err != nil {
+		t.Fatal(err)
+	}
+	said.Reset()
+	if host, err := authHost("webauth", &said); err != nil || host != config.PhaseCloudAPIHost || !strings.Contains(said.String(), "so this login is for Phase Cloud") {
+		t.Fatalf("host = %q, said %q, err = %v", host, said.String(), err)
 	}
 }
 
@@ -1333,14 +1510,13 @@ func TestOlderConsoleFallsBackToTheListenerLogin(t *testing.T) {
 		t.Cleanup(func() { webAuthOpenBrowser = originalBrowser })
 
 		lines, tokenName, err := runAuthWithLegacyBrowser(t, relayUserToken, "ada@example.invalid",
-			"--token-name", "laptop", "--token-lifetime", "30d")
+			"--token-name", "laptop", "--token-type", "personal")
 		if err != nil {
 			t.Fatalf("HTTP %d: the fallback login failed: %v\n%s", status, err, strings.Join(lines, "\n"))
 		}
 		output := strings.Join(lines, "\n") + "\n"
 		for _, want := range []string{
 			"Older version of Phase detected. Falling back to legacy webauth (v1). Please ask your administrator to upgrade to a newer version of Phase.\n",
-			"The earlier login makes a personal access token that never expires: --token-type and --token-lifetime are not used.\n",
 			"  " + console.server.URL + "/webauth/",
 			"Open the link in a browser on this machine. Waiting for authentication.\n",
 		} {
@@ -1370,6 +1546,37 @@ func TestOlderConsoleFallsBackToTheListenerLogin(t *testing.T) {
 		if token, err := keyring.GetCredentials(); err != nil || token != relayUserToken {
 			t.Fatalf("HTTP %d: the token is not in the keystore: %v", status, err)
 		}
+	}
+}
+
+// The earlier login makes only a personal access token that never expires.
+// Whoever asked for an Agent token, a service account token or a lifetime
+// is told, and is not handed that token instead.
+func TestOlderConsoleRefusesWhatItsLoginCannotGive(t *testing.T) {
+	for name, args := range map[string][]string{
+		"an Agent token":          {"--token-type", "agent"},
+		"a service account token": {"--token-type", "service-account"},
+		"a lifetime":              {"--token-lifetime", "30d"},
+	} {
+		console := newRelayConsole(t)
+		console.openAnswers = []relayAnswer{{status: http.StatusNotFound, body: `{"detail":"Not found."}`}}
+		isolateLogin(t, console.server.URL)
+		_, stderr, err := runPhaseCommand(t, "", append([]string{"auth"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "--token-type and --token-lifetime cannot be used with it") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+		if strings.Contains(stderr, "/webauth/") {
+			t.Fatalf("%s: a link was printed:\n%s", name, stderr)
+		}
+	}
+	// An AI tool's login asks for an Agent token without a flag. Nobody
+	// asked for that in so many words, so the earlier login still runs.
+	console := newRelayConsole(t)
+	console.openAnswers = []relayAnswer{{status: http.StatusNotFound, body: `{"detail":"Not found."}`}}
+	isolateLogin(t, console.server.URL)
+	startedByForTest(t, "claude")
+	if lines, _, err := runAuthWithLegacyBrowser(t, relayUserToken, "ada@example.invalid"); err != nil {
+		t.Fatalf("a tool's login against an older Console: %v\n%s", err, strings.Join(lines, "\n"))
 	}
 }
 
