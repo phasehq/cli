@@ -530,6 +530,8 @@ func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
 		"http://localhost:3000":             "localhost",
 		"https://127.0.0.1":                 "127.0.0.1",
 		"https://[::1]:8443":                "[::1]",
+		"https://phase.bücher.example":      "phase.xn--bcher-kva.example",
+		"https://phase.internal:8443/":      "phase.internal",
 	} {
 		if got := webAuthSealHost(host); got != want {
 			t.Fatalf("webAuthSealHost(%q) = %q, want %q", host, got, want)

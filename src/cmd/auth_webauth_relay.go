@@ -32,6 +32,7 @@ import (
 	"github.com/spf13/cobra"
 	gokeyring "github.com/zalando/go-keyring"
 	"golang.org/x/crypto/blake2b"
+	"golang.org/x/net/idna"
 	"golang.org/x/term"
 )
 
@@ -282,6 +283,11 @@ func webAuthSealHost(host string) string {
 		return ""
 	}
 	name := strings.ToLower(parsed.Hostname())
+	// A name with letters outside ASCII is in the address bar in its ASCII
+	// form (xn--...).
+	if ascii, err := idna.Lookup.ToASCII(name); err == nil {
+		name = ascii
+	}
 	if strings.Contains(name, ":") {
 		// An IPv6 address, which a browser writes in brackets.
 		name = "[" + name + "]"
