@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -400,7 +401,20 @@ func checkRelayOpenRequest(body []byte, request map[string]any) string {
 	if err != nil || len(raw) != 64 {
 		return "device.signature is not base64url of 64 bytes"
 	}
-	digest := sha256.Sum256([]byte("phase-webauth-device-v1\n" + publicKey))
+	issuedAt, ok := device["issuedAt"].(float64)
+	if !ok || issuedAt != float64(int64(issuedAt)) || issuedAt <= 0 {
+		return fmt.Sprintf("device.issuedAt = %v", device["issuedAt"])
+	}
+	signed := func(container map[string]any, name string) string {
+		value, _ := container[name].(string)
+		return value
+	}
+	message := strings.Join([]string{
+		"phase-webauth-device-v2", publicKey, strconv.FormatInt(int64(issuedAt), 10), signed(device, "keyKind"),
+		signed(client, "kind"), signed(client, "os"), signed(client, "osVersion"), signed(client, "model"), signed(client, "chip"),
+		signed(device, "name"),
+	}, "\n")
+	digest := sha256.Sum256([]byte(message))
 	if !ecdsa.Verify(parsed, digest[:], new(big.Int).SetBytes(raw[:32]), new(big.Int).SetBytes(raw[32:])) {
 		return "device.signature does not verify over the session-binding message"
 	}
@@ -499,7 +513,8 @@ func neverPrinted(t *testing.T, output string, secrets ...string) {
 
 // The link key and the code for one session key, as libsodium works them out
 // in the browser: the key pair is the one in libsodium's own X-Wing test
-// (seed 00 01 02 ... 1f). The Console's tests hold the page to the same values.
+// (seed 00 01 02 ... 1f). The Console's tests hold the page to the same values,
+// and its backend to the same device binding.
 func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
 	seed := make([]byte, xwing.SeedSize)
 	for i := range seed {
@@ -517,8 +532,14 @@ func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
 		t.Fatalf("verification code = %q, want 20F9-A7C3", code)
 	}
 	sessionKeyHex := hex.EncodeToString(sessionKey.PublicKey())
-	if binding := string(webAuthDeviceBinding(sessionKeyHex)); binding != "phase-webauth-device-v1\n"+sessionKeyHex {
+	machine := webAuthClient{Kind: "laptop", OS: "macOS", OSVersion: "27.2.1", Model: "MacBook Pro", Chip: "Apple M3 Max", Hostname: "not signed"}
+	binding := webAuthDeviceBinding(sessionKeyHex, 1765800000, "secure_enclave", machine, "Nimish\u2019s MacBook Pro")
+	want := "phase-webauth-device-v2\n" + sessionKeyHex + "\n1765800000\nsecure_enclave\nlaptop\nmacOS\n27.2.1\nMacBook Pro\nApple M3 Max\nNimish\u2019s MacBook Pro"
+	if string(binding) != want {
 		t.Fatalf("device binding message = %q", binding)
+	}
+	if digest := sha256.Sum256(binding); hex.EncodeToString(digest[:]) != "22f9d620eaa7bfa57c1a8630d59bf79303f3fece86b732f3871e0ebd177d921b" {
+		t.Fatalf("device binding message SHA-256 = %x", digest)
 	}
 	if context := webAuthSealContext("console.example.com", "Zk3vN0qXh2s8Jc4LwP1tQg", "pss"); context != "phase-webauth-seal-v1\nconsole.example.com\nZk3vN0qXh2s8Jc4LwP1tQg\npss" {
 		t.Fatalf("seal context = %q", context)
@@ -1775,6 +1796,62 @@ func TestLogoutPurgeSaysWhenTheDeviceKeyStayedInTheKeystore(t *testing.T) {
 	}
 }
 
+// The device key signs the time and what the approval page shows about the
+// machine, as the open request carries them: changing any of them on the way
+// breaks the signature, and the rest of the client stays unsigned.
+func TestDeviceOfferSignsWhatTheRequestCarries(t *testing.T) {
+	clock := fakeRelayClock(t)
+	key, _, err := (devicekey.Store{Directory: t.TempDir()}).LoadOrCreate(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionKey := strings.Repeat("ab", xwing.PublicKeySize)
+	machine := webAuthClient{Kind: "laptop", OS: "macOS", OSVersion: "27.2.1", Model: "MacBook Pro", Chip: "Apple M3 Max", Hostname: "build"}
+	offer, err := webAuthDeviceOffer(key, "", sessionKey, machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without a name the request says "This device", and that is what is signed.
+	if offer.Name != "This device" || offer.IssuedAt != clock.now.Unix() || offer.KeyKind != key.Kind() {
+		t.Fatalf("offer = %+v", offer)
+	}
+	check := func(change func(*webAuthOpenRequest)) string {
+		device := *offer
+		request := webAuthOpenRequest{PublicKey: sessionKey, Client: machine, Device: &device}
+		change(&request)
+		body, err := encodeWebAuthRequest(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return checkRelayOpenRequest(body, decoded)
+	}
+	if problem := check(func(*webAuthOpenRequest) {}); problem != "" {
+		t.Fatalf("as signed: %s", problem)
+	}
+	if problem := check(func(r *webAuthOpenRequest) { r.Client.Hostname, r.Client.User = "elsewhere", "someone" }); problem != "" {
+		t.Fatalf("with other unsigned details: %s", problem)
+	}
+	otherKind := map[string]string{"software": "secure_enclave", "secure_enclave": "software"}[key.Kind()]
+	for name, change := range map[string]func(*webAuthOpenRequest){
+		"name":       func(r *webAuthOpenRequest) { r.Device.Name = "Build server" },
+		"time":       func(r *webAuthOpenRequest) { r.Device.IssuedAt++ },
+		"key kind":   func(r *webAuthOpenRequest) { r.Device.KeyKind = otherKind },
+		"kind":       func(r *webAuthOpenRequest) { r.Client.Kind = "server" },
+		"os":         func(r *webAuthOpenRequest) { r.Client.OS = "Linux" },
+		"os version": func(r *webAuthOpenRequest) { r.Client.OSVersion = "26.0" },
+		"model":      func(r *webAuthOpenRequest) { r.Client.Model = "Mac Studio" },
+		"chip":       func(r *webAuthOpenRequest) { r.Client.Chip = "" },
+	} {
+		if problem := check(change); problem != "device.signature does not verify over the session-binding message" {
+			t.Errorf("%s changed after signing: %q", name, problem)
+		}
+	}
+}
+
 // Every value at its longest, in the characters that take the most bytes,
 // still makes a request the Console takes.
 func TestOpenRequestFitsTheConsolesLimit(t *testing.T) {
@@ -1798,12 +1875,12 @@ func TestOpenRequestFitsTheConsolesLimit(t *testing.T) {
 			Chip: deviceinfo.Clean(wide, 64), ModelID: deviceinfo.Clean(wide, 32), Hostname: deviceinfo.Clean(wide, 128),
 			User: deviceinfo.Clean(wide, 64), Terminal: deviceinfo.Clean(wide, 32), SSH: true, Container: true, CI: true,
 		}
-		offer, err := webAuthDeviceOffer(key, details.Name, sessionKey)
+		client := webAuthClientFrom(details)
+		client.CLIVersion, client.AITool = deviceinfo.Clean(wide, 32), deviceinfo.Clean(wide, 32)
+		offer, err := webAuthDeviceOffer(key, details.Name, sessionKey, client)
 		if err != nil {
 			t.Fatal(err)
 		}
-		client := webAuthClientFrom(details)
-		client.CLIVersion, client.AITool = deviceinfo.Clean(wide, 32), deviceinfo.Clean(wide, 32)
 		request := webAuthOpenRequest{
 			PublicKey: sessionKey, RequestedType: "service_account", TokenName: deviceinfo.Clean(wide, 64), RequestedLifetime: 315360000,
 			Client: client, Device: offer,

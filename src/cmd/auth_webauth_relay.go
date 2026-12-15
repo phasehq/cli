@@ -51,11 +51,11 @@ import (
 
 const (
 	webAuthSecretHeader = "X-Phase-Webauth-Secret"
-	// deviceBindingPrefix starts the message the device key signs to tie
-	// itself to one login: the prefix, then the session key in hex. (The
-	// name avoids the words leak protection reads as a credential's: this
-	// file is part of the ordinary text its tests must leave alone.)
-	deviceBindingPrefix = "phase-webauth-device-v1\n"
+	// deviceBindingPrefix is the first line of the message the device key
+	// signs when a login is opened; see webAuthDeviceBinding. (The name
+	// avoids the words leak protection reads as a credential's: this file is
+	// part of the ordinary text its tests must leave alone.)
+	deviceBindingPrefix = "phase-webauth-device-v2"
 
 	// sealPurpose starts the line that says what a sealed value is for: the
 	// purpose, the Console's hostname, the login request's id and the
@@ -169,11 +169,13 @@ type webAuthClient struct {
 }
 
 // webAuthDevice offers this machine's device key for the new token to be
-// pinned to, with the key's signature over this login's session key.
+// pinned to, with the key's signature over this login's session key, the
+// time and what the approval page is told about the machine.
 type webAuthDevice struct {
 	Name      string `json:"name"`
 	KeyKind   string `json:"keyKind"`
 	PublicKey string `json:"publicKey"`
+	IssuedAt  int64  `json:"issuedAt"`
 	Signature string `json:"signature"`
 }
 
@@ -296,9 +298,23 @@ func webAuthSealHost(host string) string {
 }
 
 // webAuthDeviceBinding is the message the device key signs when a login is
-// opened: it ties the key to this login's session key.
-func webAuthDeviceBinding(sessionKeyHex string) []byte {
-	return []byte(deviceBindingPrefix + sessionKeyHex)
+// opened. It ties the key, at one time (Unix seconds) and with what the
+// approval page shows about the machine, to this login's session key: these
+// lines joined with "\n", each value as sent. The Console refuses a value
+// with a control character in it, and a time more than 5 minutes from its own.
+func webAuthDeviceBinding(sessionKeyHex string, issuedAt int64, keyKind string, client webAuthClient, name string) []byte {
+	return []byte(strings.Join([]string{
+		deviceBindingPrefix,
+		sessionKeyHex,
+		strconv.FormatInt(issuedAt, 10),
+		keyKind,
+		client.Kind,
+		client.OS,
+		client.OSVersion,
+		client.Model,
+		client.Chip,
+		name,
+	}, "\n"))
 }
 
 // webAuthDefaultTokenName names a token after who asked for it and where.
@@ -342,19 +358,22 @@ func webAuthClientFrom(details deviceinfo.Details) webAuthClient {
 	}
 }
 
-// webAuthDeviceOffer signs this login's session key with the device key.
-func webAuthDeviceOffer(key *devicekey.Key, name, sessionKeyHex string) (*webAuthDevice, error) {
-	signature, err := dpop.SignRaw(key, webAuthDeviceBinding(sessionKeyHex))
-	if err != nil {
-		return nil, err
-	}
+// webAuthDeviceOffer signs this login's session key with the device key,
+// with the name and client the open request carries.
+func webAuthDeviceOffer(key *devicekey.Key, name, sessionKeyHex string, client webAuthClient) (*webAuthDevice, error) {
 	if name == "" {
 		name = "This device"
+	}
+	issuedAt := webAuthNow().Unix()
+	signature, err := dpop.SignRaw(key, webAuthDeviceBinding(sessionKeyHex, issuedAt, key.Kind(), client, name))
+	if err != nil {
+		return nil, err
 	}
 	return &webAuthDevice{
 		Name:      name,
 		KeyKind:   key.Kind(),
 		PublicKey: key.PublicKeyHex(),
+		IssuedAt:  issuedAt,
 		Signature: base64.RawURLEncoding.EncodeToString(signature),
 	}, nil
 }
@@ -775,7 +794,7 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	}
 	key := webAuthDeviceKey(cmd)
 	if key != nil {
-		offer, err := webAuthDeviceOffer(key, details.Name, publicKeyHex)
+		offer, err := webAuthDeviceOffer(key, details.Name, publicKeyHex, request.Client)
 		if err != nil {
 			fmt.Fprintf(out, "The device key could not sign (%v), so the new token cannot be pinned to this device.\n", err)
 			key = nil
