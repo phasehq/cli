@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +34,14 @@ func distinctiveConfig(serverName string, roots *x509.CertPool) *tls.Config {
 // sends.
 func helloOf(t *testing.T, config *tls.Config) []byte {
 	t.Helper()
+	// From Go 1.27.5 a client sends a P-384 key share next to X25519MLKEM768,
+	// where it sent X25519. utls v1.8.2 keeps one classical key and tries it
+	// first whatever the server chose, so it cannot finish a handshake that
+	// settles on the hybrid of such a hello. The fix is in utls but not in a
+	// release yet. Until it is, the Go client that stands in for a real one
+	// here sends the shares the clients Phase mirrors send; the proxy leaves a
+	// connection whose copy fails its handshake to the client.
+	t.Setenv("GODEBUG", strings.TrimPrefix(os.Getenv("GODEBUG")+",tlsdemote256ecc=0", ","))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

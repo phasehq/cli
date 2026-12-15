@@ -1,8 +1,10 @@
 package tlskeylog
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -49,6 +51,8 @@ func TestTheKeyLogIsOffUnlessAskedForInADevelopmentBuild(t *testing.T) {
 	if first == nil {
 		t.Fatal("no key log in a development build")
 	}
+	// Windows removes no file that is still open.
+	t.Cleanup(func() { _ = first.(io.Closer).Close() })
 	if Writer() != first {
 		t.Fatal("the writer is not opened once")
 	}
@@ -59,7 +63,7 @@ func TestTheKeyLogIsOffUnlessAskedForInADevelopmentBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("key log mode %v", info.Mode().Perm())
 	}
 	data, _ := os.ReadFile(path)
