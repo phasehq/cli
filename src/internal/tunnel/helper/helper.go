@@ -338,12 +338,16 @@ func (h *Helper) serveEngine(raw net.Conn, conn *control.Conn, peers Peers) {
 	// Before the engine has its end, so before anything can be written to it.
 	ours = watched(ours)
 	err = conn.SendChannel(theirs)
-	_ = theirs.Close()
 	channel := control.Wrap(ours)
 	defer channel.Close()
 	if err != nil {
+		_ = theirs.Close()
 		return
 	}
+	// The helper keeps its copy of the engine's end until the engine has spoken
+	// on the channel, and never writes to it. On macOS a socket that is closed
+	// here while it is still on its way to the engine can arrive already shut,
+	// and the engine then reads the end of the channel where its answer was.
 	// engine names whoever last used the engine's end of the channel, and is an
 	// error unless that is the program the helper looked at before it made it.
 	engine := func() (Program, error) {
@@ -354,7 +358,9 @@ func (h *Helper) serveEngine(raw net.Conn, conn *control.Conn, peers Peers) {
 		return speaker, err
 	}
 	var request control.Request
-	if err := channel.Receive(&request, 5*time.Second); err != nil {
+	err = channel.Receive(&request, 5*time.Second)
+	_ = theirs.Close()
+	if err != nil {
 		return
 	}
 	if speaker, err := engine(); err != nil {
