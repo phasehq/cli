@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	gokeyring "github.com/zalando/go-keyring"
@@ -341,6 +342,98 @@ func TestAKeyThatCannotBeUsedIsReplacedAtTheNextLogin(t *testing.T) {
 	loaded, err := softwareOnly.Load()
 	if err != nil || loaded.PublicKeyHex() != replaced.PublicKeyHex() {
 		t.Fatalf("Load after replacement: %v", err)
+	}
+}
+
+// A keystore that does not answer just now (a locked keychain, an SSH
+// session with no keystore to speak to) still holds the key. A login then
+// must not make another: every token pinned to the first would stop working,
+// and the new key would land in a file because the keystore took nothing.
+func TestAKeyInAKeystoreThatDoesNotAnswerIsNotReplaced(t *testing.T) {
+	directory := t.TempDir()
+	store := Store{Directory: directory, Keyring: mockKeyring(t)}
+	first, _, err := store.LoadOrCreate(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := readRecord(t, directory)
+	kept, err := gokeyring.Get(keyringService, keyringUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gokeyring.MockInitWithError(errors.New("secret service unreachable"))
+	if _, err := store.Load(); !errors.Is(err, ErrKeystoreUnreachable) {
+		t.Fatalf("Load = %v, want ErrKeystoreUnreachable", err)
+	}
+	for _, insecureStorage := range []bool{false, true} {
+		key, created, err := store.LoadOrCreate(insecureStorage)
+		if key != nil || created || !errors.Is(err, ErrKeystoreUnreachable) || !strings.Contains(err.Error(), "secret service unreachable") {
+			t.Fatalf("LoadOrCreate(%v) = %v, created %v, err %v", insecureStorage, key, created, err)
+		}
+	}
+	if after := readRecord(t, directory); after != before {
+		t.Fatalf("the record changed: %+v", after)
+	}
+
+	// The keystore answers again, and the key is the one it always was.
+	gokeyring.MockInit()
+	if err := gokeyring.Set(keyringService, keyringUser, kept); err != nil {
+		t.Fatal(err)
+	}
+	again, created, err := store.LoadOrCreate(false)
+	if err != nil || created || again.PublicKeyHex() != first.PublicKeyHex() {
+		t.Fatalf("after the keystore came back: created %v, err %v", created, err)
+	}
+
+	// A keystore that answers and no longer has the key is another matter:
+	// that key is gone for good, and the next login makes a new one.
+	if err := gokeyring.Delete(keyringService, keyringUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(); err == nil || errors.Is(err, ErrKeystoreUnreachable) || errors.Is(err, ErrNotFound) {
+		t.Fatalf("Load with the key gone from the keystore = %v", err)
+	}
+	replaced, created, err := store.LoadOrCreate(false)
+	if err != nil || !created || replaced.PublicKeyHex() == first.PublicKeyHex() {
+		t.Fatalf("with the key gone from the keystore: created %v, err %v", created, err)
+	}
+}
+
+// Two first logins at once end with one key, which both of them hold.
+func TestLoginsAtOnceMakeOneKey(t *testing.T) {
+	store := Store{Directory: t.TempDir()}
+	const logins = 8
+	keys, made := make([]string, logins), make([]bool, logins)
+	var group sync.WaitGroup
+	for i := range logins {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			key, created, err := store.LoadOrCreate(false)
+			if err != nil {
+				t.Errorf("login %d: %v", i, err)
+				return
+			}
+			keys[i], made[i] = key.PublicKeyHex(), created
+		}()
+	}
+	group.Wait()
+	onRecord, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load after the logins: %v", err)
+	}
+	creations := 0
+	for i := range logins {
+		if keys[i] != onRecord.PublicKeyHex() {
+			t.Fatalf("login %d holds a key that is not the one on record", i)
+		}
+		if made[i] {
+			creations++
+		}
+	}
+	if creations != 1 {
+		t.Fatalf("%d logins made a key, want 1", creations)
 	}
 }
 

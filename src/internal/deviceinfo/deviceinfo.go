@@ -98,7 +98,12 @@ func realSystem() system {
 		username: currentUsername,
 		root:     "/",
 		run: func(ctx context.Context, name string, arguments ...string) ([]byte, error) {
-			return exec.CommandContext(ctx, name, arguments...).Output()
+			command := exec.CommandContext(ctx, name, arguments...)
+			// A tool that starts children of its own leaves them holding
+			// its output when it is stopped: without this, the wait goes on
+			// until they end, however long the context allowed.
+			command.WaitDelay = time.Second
+			return command.Output()
 		},
 		sysctl:     sysctlString,
 		sysctlFlag: sysctlFlag,

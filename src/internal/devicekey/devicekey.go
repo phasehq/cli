@@ -189,6 +189,8 @@ func (s Store) readFile() (fileRecord, error) {
 
 // Load returns this machine user's device key. ErrNotFound means there is
 // none; any other error means one is on record and cannot be used here.
+// ErrKeystoreUnreachable among them means only for now: the key is kept in
+// a keystore that did not answer.
 func (s Store) Load() (*Key, error) {
 	record, err := s.readFile()
 	if err != nil {
@@ -199,11 +201,16 @@ func (s Store) Load() (*Key, error) {
 	case storageFile:
 	case storageKeyring:
 		if s.Keyring == nil {
-			return nil, errors.New("the device key is in the system keystore, which is not available")
+			return nil, fmt.Errorf("the device key is in the system keystore, which is not available: %w", ErrKeystoreUnreachable)
 		}
 		value, err := s.Keyring.Get(keyringService, keyringUser)
+		if errors.Is(err, gokeyring.ErrNotFound) {
+			return nil, errors.New("the device key is no longer in the system keystore")
+		}
 		if err != nil {
-			return nil, fmt.Errorf("read the device key from the system keystore: %w", err)
+			// The key may well still be there: a locked keychain, or a
+			// session with no keystore to speak to.
+			return nil, fmt.Errorf("read the device key from the system keystore: %w (%w)", err, ErrKeystoreUnreachable)
 		}
 		var stored keyringRecord
 		if json.Unmarshal([]byte(value), &stored) != nil || stored.Version != recordVersion {
@@ -261,15 +268,40 @@ func (s Store) restore(kind string, material []byte) (crypto.Signer, error) {
 }
 
 // LoadOrCreate returns this machine user's device key, making one when there
-// is none or the one on record cannot be used here. created says a new key
-// was made. With insecureStorage, or when the keystore will not take it, a
-// new key is kept in device-key.json.
+// is none or the one on record can never be used here. created says a new
+// key was made. With insecureStorage, or when the keystore will not take it,
+// a new key is kept in device-key.json.
+//
+// A key kept in a keystore that does not answer just now is not replaced:
+// that is ErrKeystoreUnreachable. Replacing it would end every token pinned
+// to it, and leave the new key in a file because the keystore took nothing.
 func (s Store) LoadOrCreate(insecureStorage bool) (key *Key, created bool, err error) {
-	if key, err := s.Load(); err == nil {
+	key, err = s.Load()
+	if err == nil {
 		return key, false, nil
 	}
-	if _, err := s.path(); err != nil {
+	if errors.Is(err, ErrKeystoreUnreachable) {
 		return nil, false, err
+	}
+	path, err := s.path()
+	if err != nil {
+		return nil, false, err
+	}
+	// Two logins at once must not each make a key: the file could end up
+	// naming one and the keystore holding the other. The second waits here,
+	// then finds the key the first made. Where no lock can be had, the
+	// directory cannot be written and making a key fails below anyway.
+	if os.MkdirAll(s.Directory, 0o700) == nil {
+		if unlock, err := lockFile(path + ".lock"); err == nil {
+			defer unlock()
+			key, err := s.Load()
+			if err == nil {
+				return key, false, nil
+			}
+			if errors.Is(err, ErrKeystoreUnreachable) {
+				return nil, false, err
+			}
+		}
 	}
 	if s.Hardware != nil {
 		if key, err := s.createWith(s.newHardwareKey, insecureStorage); err == nil {
