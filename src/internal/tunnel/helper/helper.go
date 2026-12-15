@@ -18,8 +18,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.zx2c4.com/wireguard/device"
-
 	"github.com/phasehq/cli/internal/tunnel"
 	"github.com/phasehq/cli/internal/tunnel/control"
 )
@@ -121,7 +119,7 @@ type Helper struct {
 
 	// Everything below belongs to the event loop.
 	deviceName string
-	wg         *device.Device
+	wg         wireGuard
 	engine     *control.Conn
 	engineID   int
 	enginePID  int
@@ -516,31 +514,6 @@ func (h *Helper) attachEngine(conn *control.Conn, attach control.Attach, pid int
 	h.engineID++
 	h.heldUntil = time.Time{}
 	h.backoff = 30 * time.Second
-	return nil
-}
-
-func (h *Helper) openDevice() error {
-	if err := h.opts.System.CheckRange(); err != nil {
-		return err
-	}
-	tunDevice, name, err := h.opts.System.CreateDevice(tunnel.MTU)
-	if err != nil {
-		return fmt.Errorf("create the tunnel device: %w", err)
-	}
-	wg := device.NewDevice(tunDevice, &tunnel.LoopbackBind{}, device.NewLogger(device.LogLevelError, "phase helper: "))
-	if err := h.opts.System.Configure(name); err != nil {
-		wg.Close()
-		return err
-	}
-	if err := wg.IpcSet("private_key=" + h.privateKey + "\n"); err != nil {
-		wg.Close()
-		return err
-	}
-	if err := wg.Up(); err != nil {
-		wg.Close()
-		return err
-	}
-	h.deviceName, h.wg = name, wg
 	return nil
 }
 
