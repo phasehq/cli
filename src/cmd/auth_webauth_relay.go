@@ -807,9 +807,7 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 		return err
 	}
 
-	// After the #, so the link reaches the approval page and no server: a
-	// browser sends nothing after a # with its request.
-	link := host + "/webauth/v2#" + opened.sessionID + "/" + hex.EncodeToString(linkKey)
+	link := host + "/webauth/v2/" + opened.sessionID + "/" + hex.EncodeToString(linkKey)
 	fmt.Fprintln(out, "Approve this login in your browser:")
 	fmt.Fprintf(out, "\n  %s\n\n", util.BoldCyanErr(link))
 	fmt.Fprintf(out, "Verification code: %s\n", util.BoldErr(webAuthVerificationCode(linkKey)))

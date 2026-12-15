@@ -615,7 +615,7 @@ func TestRelayedLoginStoresAPersonalAccessToken(t *testing.T) {
 	wantErr := "Using PHASE_HOST environment variable: " + console.server.URL + "\n" +
 		"Approve this login in your browser:\n" +
 		"\n" +
-		"  " + console.server.URL + "/webauth/v2#" + relaySessionID + "/" + linkKeyHex + "\n" +
+		"  " + console.server.URL + "/webauth/v2/" + relaySessionID + "/" + linkKeyHex + "\n" +
 		"\n" +
 		"Verification code: " + webAuthVerificationCode(linkKey) + "\n" +
 		"Device: Test Machine (Test Book, Test Chip, TestOS 1.2.3), DPoP available ✅\n" +
@@ -1347,7 +1347,7 @@ func TestRelayedLoginOpensABrowserOnlyForAPersonAtATerminal(t *testing.T) {
 		t.Fatalf("stderr:\n%s", stderr)
 	}
 	opens, _, _, _, _ := interactive.snapshot()
-	if want := interactive.server.URL + "/webauth/v2#" + relaySessionID + "/" + relayLinkKey(t, opens[0]["publicKey"].(string)); link != want {
+	if want := interactive.server.URL + "/webauth/v2/" + relaySessionID + "/" + relayLinkKey(t, opens[0]["publicKey"].(string)); link != want {
 		t.Fatalf("the browser was opened at %q, want %q", link, want)
 	}
 }
@@ -1443,7 +1443,7 @@ func legacyBrowser(t *testing.T, stderr io.Reader, token, email string, seen *[]
 		line := scanner.Text()
 		*seen = append(*seen, line)
 		index := strings.Index(line, "/webauth/")
-		if index < 0 || strings.Contains(line, "/webauth/v2#") {
+		if index < 0 || strings.Contains(line, "/webauth/v2/") {
 			continue
 		}
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(line[index+len("/webauth/"):]))
@@ -1526,7 +1526,7 @@ func TestOlderConsoleFallsBackToTheListenerLogin(t *testing.T) {
 				t.Fatalf("HTTP %d: stderr lacks %q:\n%s", status, want, output)
 			}
 		}
-		if strings.Contains(output, "/webauth/v2#") || strings.Contains(output, "Verification code") || strings.Contains(output, "Enter") {
+		if strings.Contains(output, "/webauth/v2/") || strings.Contains(output, "Verification code") || strings.Contains(output, "Enter") {
 			t.Fatalf("HTTP %d: stderr:\n%s", status, output)
 		}
 		if tokenName != "laptop" {
