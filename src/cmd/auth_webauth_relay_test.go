@@ -511,10 +511,10 @@ func neverPrinted(t *testing.T, output string, secrets ...string) {
 	}
 }
 
-// The link key and the code for one session key, as libsodium works them out
-// in the browser: the key pair is the one in libsodium's own X-Wing test
-// (seed 00 01 02 ... 1f). The Console's tests hold the page to the same values,
-// and its backend to the same device binding.
+// The link key for one session key and its code in one request, as libsodium
+// works them out in the browser: the key pair is the one in libsodium's own
+// X-Wing test (seed 00 01 02 ... 1f). The Console's tests hold the page to the
+// same values, and its backend to the same device binding.
 func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
 	seed := make([]byte, xwing.SeedSize)
 	for i := range seed {
@@ -528,8 +528,12 @@ func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
 	if got := hex.EncodeToString(linkKey); got != "3153bedde9d5e8406a7874c46d5f58f1706fcf133b8975b20c35319dfd540157" {
 		t.Fatalf("link key = %s", got)
 	}
-	if code := webAuthVerificationCode(linkKey); code != "20F9-A7C3" {
-		t.Fatalf("verification code = %q, want 20F9-A7C3", code)
+	if code := webAuthVerificationCode("Zk3vN0qXh2s8Jc4LwP1tQg", linkKey); code != "CC9E-259D" {
+		t.Fatalf("verification code = %q, want CC9E-259D", code)
+	}
+	// The same key in another request has another code.
+	if code := webAuthVerificationCode("Zk3vN0qXh2s8Jc4LwP1tQh", linkKey); code == "CC9E-259D" {
+		t.Fatalf("the verification code does not depend on the request id")
 	}
 	sessionKeyHex := hex.EncodeToString(sessionKey.PublicKey())
 	machine := webAuthClient{Kind: "laptop", OS: "macOS", OSVersion: "27.2.1", Model: "MacBook Pro", Chip: "Apple M3 Max", Hostname: "not signed"}
@@ -559,7 +563,7 @@ func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
 		}
 	}
 	// Any key gives a code of the same shape.
-	if code := webAuthVerificationCode(make([]byte, 32)); !regexp.MustCompile(`^[0-9A-F]{4}-[0-9A-F]{4}$`).MatchString(code) {
+	if code := webAuthVerificationCode(relaySessionID, make([]byte, 32)); !regexp.MustCompile(`^[0-9A-F]{4}-[0-9A-F]{4}$`).MatchString(code) {
 		t.Fatalf("verification code = %q", code)
 	}
 }
@@ -638,7 +642,7 @@ func TestRelayedLoginStoresAPersonalAccessToken(t *testing.T) {
 		"\n" +
 		"  " + console.server.URL + "/webauth/v2/" + relaySessionID + "/" + linkKeyHex + "\n" +
 		"\n" +
-		"Verification code: " + webAuthVerificationCode(linkKey) + "\n" +
+		"Verification code: " + webAuthVerificationCode(relaySessionID, linkKey) + "\n" +
 		"Device: Test Machine (Test Book, Test Chip, TestOS 1.2.3), DPoP available ✅\n" +
 		"\n" +
 		"Open the link on any device. Waiting for approval.\n" +

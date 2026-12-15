@@ -62,6 +62,10 @@ const (
 	// field's name. (Named like deviceBindingPrefix, for the same reason.)
 	sealPurpose = "phase-webauth-seal-v1"
 
+	// codePurpose starts what the verification code is made from. (Named
+	// like deviceBindingPrefix, for the same reason.)
+	codePurpose = "phase-webauth-code-v2\n"
+
 	// webAuthUnansweredPolls is how many polls in a row may go unanswered
 	// before the person waiting is told.
 	webAuthUnansweredPolls = 5
@@ -258,10 +262,12 @@ func webAuthLinkKey(sessionKey []byte) []byte {
 }
 
 // webAuthVerificationCode is the short code a person compares between the
-// terminal and the approval page: BLAKE2b-256 of the link key, its first
-// four bytes in upper-case hex, written XXXX-XXXX.
-func webAuthVerificationCode(linkKey []byte) string {
-	digest := blake2b.Sum256(linkKey)
+// terminal and the approval page: BLAKE2b-256 of codePurpose, the request id
+// and the link key, its first four bytes in upper-case hex, written
+// XXXX-XXXX. The Console picks the id when the request opens, so no key can
+// be chosen ahead of time to give another login's code.
+func webAuthVerificationCode(sessionID string, linkKey []byte) string {
+	digest := blake2b.Sum256(append([]byte(codePurpose+sessionID), linkKey...))
 	code := strings.ToUpper(hex.EncodeToString(digest[:4]))
 	return code[:4] + "-" + code[4:]
 }
@@ -829,7 +835,7 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	link := host + "/webauth/v2/" + opened.sessionID + "/" + hex.EncodeToString(linkKey)
 	fmt.Fprintln(out, "Approve this login in your browser:")
 	fmt.Fprintf(out, "\n  %s\n\n", util.BoldCyanErr(link))
-	fmt.Fprintf(out, "Verification code: %s\n", util.BoldErr(webAuthVerificationCode(linkKey)))
+	fmt.Fprintf(out, "Verification code: %s\n", util.BoldErr(webAuthVerificationCode(opened.sessionID, linkKey)))
 	fmt.Fprintln(out, webAuthDeviceLine(details, key))
 	fmt.Fprintln(out)
 	if interactive {
