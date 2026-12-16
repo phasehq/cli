@@ -53,8 +53,14 @@ func loadAIConfigForSetup() (*config.AIConfig, error) {
 }
 
 func runAIEnable(cmd *cobra.Command, args []string) error {
-	if ai.IsAIAgent() {
-		return fmt.Errorf("phase ai enable must be run by the user directly, not by an AI agent")
+	// An AI tool may turn Phase on for itself: enabling only adds protection,
+	// and the login it runs with was approved by a person. No one is at the
+	// keyboard then, so nothing is asked, whatever stdin looks like.
+	startedBy := aiToolStartedThis()
+	interactive := startedBy == "" && term.IsTerminal(int(os.Stdin.Fd()))
+	// Turning the tunnel off is phase down by another name: a person's to do.
+	if tunnelOff, _ := cmd.Flags().GetBool("tunnel"); startedBy != "" && cmd.Flags().Changed("tunnel") && !tunnelOff {
+		return errPersonOnly("phase ai enable --tunnel=false", "stops Phase reading "+upWords.machine+"'s model traffic", startedBy)
 	}
 	// Fail before any prompt; the file is read again under the setup lock.
 	if _, err := loadAIConfigForSetup(); err != nil {
@@ -64,9 +70,22 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 	targetFlag, _ := cmd.Flags().GetString("path")
 	harnessFlag, _ := cmd.Flags().GetString("harness")
 	workflowID, _ := cmd.Flags().GetString("workflow")
+	if harnessFlag == "claude" {
+		harnessFlag = ai.HarnessClaudeCode
+	}
+	if harnessFlag == "" && targetFlag == "" && !interactive {
+		// The tool that started this is the one to set up. Without a tool or a
+		// person there is no one to ask, and a menu would only fail. Said
+		// before the CA is made, so a refused run leaves nothing behind.
+		harnessFlag = harnessForAITool(startedBy)
+		if harnessFlag == "" {
+			return errors.New("phase ai enable has no one to ask which AI tool to set up: pass --harness claude-code, codex, opencode, cursor or copilot")
+		}
+		fmt.Printf("🤖 Started by %s: setting Phase up for it.\n", aiToolLabel(startedBy))
+	}
 
 	if aiCAStore.KeystoreAvailable() {
-		if err := prepareAIEnableCA(cmd); err != nil {
+		if err := prepareAIEnableCA(cmd, interactive); err != nil {
 			return err
 		}
 	} else {
@@ -79,9 +98,6 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 	// Step 1: Select where to install the skill doc
 	var installPath string
 	var selectedTarget ai.SkillTarget
-	if harnessFlag == "claude" {
-		harnessFlag = ai.HarnessClaudeCode
-	}
 	if harnessFlag != "" {
 		var found bool
 		selectedTarget, found = ai.SkillTargetByID(harnessFlag)
@@ -210,7 +226,7 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 	if user, err := config.GetDefaultUser(); err == nil {
 		principal = user
 	}
-	tunnelUp, err := offerTunnel(cmd.Context(), cmd.OutOrStdout(), cfg, principal, cmd.Flags().Changed("tunnel"), tunnelFlag, term.IsTerminal(int(os.Stdin.Fd())))
+	tunnelUp, err := offerTunnel(cmd.Context(), cmd.OutOrStdout(), cfg, principal, cmd.Flags().Changed("tunnel"), tunnelFlag, interactive)
 	if err != nil {
 		return err
 	}
@@ -226,7 +242,7 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 		fmt.Println("   Stopped the running Phase AI proxy; open Agent sessions restart it on their next prompt.")
 	}
 
-	fmt.Print(formatAIEnableSummary(selectedTarget, cfg, principal, installations, skipped))
+	fmt.Print(formatAIEnableSummary(selectedTarget, cfg, principal, installations, skipped, startedBy))
 	return nil
 }
 
@@ -259,8 +275,9 @@ func trustVerifiedCA(certificatePEM []byte) (phaseproxy.UserCATrustResult, error
 const caRenewedRestartNotice = "AI tools that are already running keep the previous CA until they are started again: restart them."
 
 // prepareAIEnableCA creates or loads the per-installation CA, whose key is in
-// the system keystore, and offers to trust its public certificate.
-func prepareAIEnableCA(cmd *cobra.Command) error {
+// the system keystore, and offers to trust its public certificate when a
+// person is there to answer.
+func prepareAIEnableCA(cmd *cobra.Command, interactive bool) error {
 	ca, caPaths, err := aiCAStore.Ensure()
 	if err != nil {
 		return fmt.Errorf("prepare Phase AI CA: %w", err)
@@ -278,7 +295,6 @@ func prepareAIEnableCA(cmd *cobra.Command) error {
 
 	trustFlag, _ := cmd.Flags().GetBool("trust-ca")
 	trustFlagChanged := cmd.Flags().Changed("trust-ca")
-	interactive := term.IsTerminal(int(os.Stdin.Fd()))
 	// Stock Linux installs ship without NSS certutil; macOS and Windows always
 	// have their tools. Find out before offering trust, so a missing tool skips
 	// the offer with an install hint instead of failing the whole enable after
@@ -345,8 +361,10 @@ const aiEnableTryPrompt = "Set up an AWS connection using Phase and run get call
 // formatAIEnableSummary is the closing block of `phase ai enable`: one status
 // line, any step the human must take before the harness can use Phase, then
 // the final step. It is separated from the install log by blank lines so the
-// final step is the last thing on screen.
-func formatAIEnableSummary(target ai.SkillTarget, cfg *config.AIConfig, principal *config.UserConfig, installations, skipped map[string]string) string {
+// final step is the last thing on screen. startedBy names the AI tool that ran
+// enable, or is empty for a person: a tool is told what to do next itself and
+// what only the human can do, and is not handed a prompt to paste.
+func formatAIEnableSummary(target ai.SkillTarget, cfg *config.AIConfig, principal *config.UserConfig, installations, skipped map[string]string, startedBy string) string {
 	var out strings.Builder
 	out.WriteString("\n")
 	if target.Name != "" {
@@ -383,6 +401,10 @@ func formatAIEnableSummary(target ai.SkillTarget, cfg *config.AIConfig, principa
 		return out.String()
 	}
 	open, restart := aiEnableHarnessLaunch(target)
+	if startedBy != "" {
+		out.WriteString(formatAIEnableNextForTool(target, restart))
+		return out.String()
+	}
 	// Grok Build's model traffic is not read, so there is no canary to try
 	// there, and what it can and cannot do with Phase is said in its place.
 	if target.ID == ai.HarnessCursor {
@@ -399,6 +421,26 @@ func formatAIEnableSummary(target ai.SkillTarget, cfg *config.AIConfig, principa
 	out.WriteString("   If it comes back unchanged, Phase is not reading that session. `phase ai status` says when it was replaced.\n")
 	out.WriteString("   Then try: \"" + aiEnableTryPrompt + "\"\n")
 	out.WriteString("   " + restart + "\n")
+	return out.String()
+}
+
+// formatAIEnableNextForTool is the final step when an AI tool ran enable: what
+// the tool does next, and the one thing left to the human. Phase hands an
+// Agent login secret values only while it reads the session's model traffic,
+// and turning that on is the human's to do, so the tool is told to ask and
+// how. It is never told what a check value turns into.
+func formatAIEnableNextForTool(target ai.SkillTarget, restart string) string {
+	var out strings.Builder
+	out.WriteString(util.Bold("👉 Next, for the AI tool that ran this:") + "\n")
+	if target.ID == ai.HarnessCursor {
+		out.WriteString("   1. Connections work in Grok Build. Phase does not read Grok Build's model traffic in this version,\n")
+		out.WriteString("      so an Agent login is handed no secret values there. Tell the human.\n")
+	} else {
+		out.WriteString("   1. Run `phase ai status`. Phase hands an Agent login secret values only while it reads this session's model traffic.\n")
+		out.WriteString("      The human turns that on " + modelTrafficHow() + ". Ask them to; do not work around it.\n")
+	}
+	out.WriteString("   2. " + restart + " Tell the human if that is needed.\n")
+	out.WriteString("   3. `phase ai guide` lists what you can ask Phase for.\n")
 	return out.String()
 }
 

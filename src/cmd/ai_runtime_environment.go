@@ -438,7 +438,7 @@ func runtimeStatusLine(health hookRuntimeHealth) string {
 	case health.starting:
 		return "Phase AI: proxy is starting. A Phase-managed provider command issued before it is ready fails with a credential error; retry it. Other work is unaffected."
 	case health.reason == "authentication":
-		return "Phase AI: unavailable because the Phase login is invalid or expired; the human must run phase auth --mode token. Phase-managed provider commands fail until then, other work is unaffected. Do not substitute other credentials."
+		return "Phase AI: unavailable because the Phase login is invalid or expired; run phase auth and give the human the link it prints, which they approve in a browser. Phase-managed provider commands fail until then, other work is unaffected. Do not substitute other credentials."
 	default:
 		return "Phase AI: proxy unavailable. Phase-managed provider commands fail until it recovers, other work is unaffected. Tell the human; do not substitute other credentials, disable Phase, or restart the harness."
 	}

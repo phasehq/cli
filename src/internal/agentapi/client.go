@@ -23,6 +23,7 @@ import (
 	"time"
 
 	sdkagents "github.com/phasehq/cli/internal/agentsdk"
+	"github.com/phasehq/cli/internal/devicekey"
 	"github.com/phasehq/golang-sdk/v2/phase/misc"
 	"github.com/phasehq/golang-sdk/v2/phase/network"
 )
@@ -55,6 +56,12 @@ type Error struct {
 	// EventIndexes are the positions, in the batch that was sent, of the
 	// events the Console named as the reason it refused the batch.
 	EventIndexes []int
+	// DeviceProofRejected is true when the Console refused this request's
+	// device proof: HTTP 401 whose WWW-Authenticate names the DPoP scheme.
+	// The token itself may be fine. A retry, a corrected clock or a new
+	// login on this device can cure it, so it is never read as access that
+	// was revoked.
+	DeviceProofRejected bool
 }
 
 // maxRefusedEventIndexes bounds the positions kept from one refusal.
@@ -148,6 +155,11 @@ func NewClient(host, durableToken string, httpClient *http.Client) (*Client, err
 	clonedHTTPClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	// Every request this client sends, and every one the shared request
+	// client below sends through the same HTTP client, carries the device
+	// proof when this machine has a device key. Without a key, or when
+	// signing fails, the request goes out as it is.
+	clonedHTTPClient.Transport = devicekey.Transport(clonedHTTPClient.Transport)
 	userAgent := network.GetUserAgent()
 	sdkBaseURL := *baseURL
 	sdkBaseURL.Path = sdkBasePath
@@ -311,6 +323,14 @@ func zeroBytes(value []byte) {
 }
 
 func decodeAPIError(statusCode int, payload []byte, headers http.Header) error {
+	if statusCode == http.StatusUnauthorized && namesDeviceProofScheme(headers) {
+		return &Error{
+			Message:             refusedDeviceProofMessage(payload),
+			StatusCode:          statusCode,
+			RequestID:           headers.Get("X-Request-ID"),
+			DeviceProofRejected: true,
+		}
+	}
 	var envelope struct {
 		Error struct {
 			Code      string          `json:"code"`
@@ -335,6 +355,54 @@ func decodeAPIError(statusCode int, payload []byte, headers http.Header) error {
 		RequestID:    headers.Get("X-Request-ID"),
 		EventIndexes: refusedEventIndexes(envelope.Error.Details),
 	}
+}
+
+// namesDeviceProofScheme reports whether a 401 is about the request's device
+// proof and not about the token: the Console then answers with a
+// WWW-Authenticate challenge for the DPoP scheme (RFC 9449, section 7.1),
+// where every other 401 keeps Bearer.
+func namesDeviceProofScheme(headers http.Header) bool {
+	for _, challenge := range headers.Values("WWW-Authenticate") {
+		scheme, _, _ := strings.Cut(strings.TrimSpace(challenge), " ")
+		if strings.EqualFold(scheme, "DPoP") {
+			return true
+		}
+	}
+	return false
+}
+
+// refusedDeviceProofMessage is the sentence the Console wrote for a refused
+// device proof. It is the one plain-text answer this client keeps, bounded
+// and redacted like every other message, because it tells the person what to
+// do (log in again on this device, or check the clock).
+//
+// The sentence is "detail" from the Console's general endpoints, the message
+// of the error envelope from the Agent endpoints, and "error" itself from the
+// secrets endpoints.
+func refusedDeviceProofMessage(payload []byte) string {
+	var body struct {
+		Detail string          `json:"detail"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(payload, &body) == nil {
+		sentences := []string{body.Detail}
+		var envelope struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(body.Error, &envelope) == nil {
+			sentences = append(sentences, envelope.Message)
+		}
+		var plain string
+		if json.Unmarshal(body.Error, &plain) == nil {
+			sentences = append(sentences, plain)
+		}
+		for _, sentence := range sentences {
+			if message := safeErrorText(sentence, 512); message != "" {
+				return message
+			}
+		}
+	}
+	return "The Console refused this request's device proof. Run phase auth on this machine to log in again."
 }
 
 // refusedEventIndexes reads which events of a batch an error is about: the

@@ -74,7 +74,7 @@ func TestNewPhaseWarnsAIToolsAboutBroadTokensOnStderrOnce(t *testing.T) {
 			if stdout != "" {
 				t.Fatalf("the warning reached stdout: %q", stdout)
 			}
-			want := "Phase: tip: " + test.harness + " is using " + test.holder + ". An Agent token gives AI tools narrower access: phase auth --mode token.\n"
+			want := "Phase: tip: " + test.harness + " is using " + test.holder + ". An Agent token gives AI tools narrower access: phase auth --token-type agent.\n"
 			if stderr != want {
 				t.Fatalf("stderr = %q, want exactly one line %q", stderr, want)
 			}

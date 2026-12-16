@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/phasehq/cli/internal/devicekey"
 )
 
 type recordedCall struct {
@@ -218,7 +220,7 @@ func TestAppSecretsTransportSkipsTheProxyInsideASession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		transport, ok := client.httpClient.Transport.(*http.Transport)
+		transport, ok := devicekey.Unwrap(client.httpClient.Transport).(*http.Transport)
 		if !ok || (transport.Proxy == nil) != (enabled == "1") || client.httpClient.CheckRedirect == nil {
 			t.Fatalf("PHASE_AI_ENABLED=%q: proxy set=%t", enabled, ok && transport.Proxy != nil)
 		}

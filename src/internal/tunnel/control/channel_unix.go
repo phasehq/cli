@@ -39,7 +39,8 @@ func NewChannel() (helperEnd net.Conn, engineEnd *os.File, err error) {
 }
 
 // SendChannel answers an engine that asked to attach with its end of a channel. The
-// caller closes engineEnd afterwards: the engine has its own copy by then.
+// caller closes engineEnd once the engine has spoken on the channel: it has its own
+// copy by then, and macOS can shut a socket that is closed while still on its way.
 func (c *Conn) SendChannel(engineEnd *os.File) error {
 	unixConn, ok := c.conn.(interface {
 		WriteMsgUnix(b, oob []byte, addr *net.UnixAddr) (n, oobn int, err error)

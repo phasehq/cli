@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -24,6 +25,7 @@ func readSettingsFile(t *testing.T, path string) map[string]any {
 func TestClaudeSettingsPathFollowsClaudeConfigDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	if path, err := claudeSettingsPath(); err != nil || path != filepath.Join(home, ".claude", "settings.json") {
 		t.Fatalf("default path: %q, %v", path, err)
@@ -47,7 +49,8 @@ func TestEnableWritesTheCAVariableIntoClaudeCodesSettings(t *testing.T) {
 	if env := settings["env"].(map[string]any); env["NODE_EXTRA_CA_CERTS"] != bundle || len(settings) != 1 {
 		t.Fatalf("settings after the first write: %v", settings)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+	// Windows keeps no owner-only mode to check.
+	if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("a new settings file is private: %v %v", info, err)
 	}
 
@@ -93,7 +96,7 @@ func TestEnableKeepsEverythingElseInClaudeCodesSettings(t *testing.T) {
 	if hook := settings["hooks"].(map[string]any)["SessionStart"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any); hook["timeout"] != float64(45) {
 		t.Fatalf("the hook's timeout changed: %v", hook)
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o644 {
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
 		t.Fatalf("an existing file's mode changed to %v", info.Mode().Perm())
 	}
 }

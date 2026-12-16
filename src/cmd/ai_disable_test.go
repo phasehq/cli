@@ -21,6 +21,8 @@ func isolateAISetup(t *testing.T) (string, string) {
 	for _, marker := range []string{"CLAUDECODE", "CURSOR_AGENT", "CODEX", "OPENCODE", "AGENT"} {
 		t.Setenv(marker, "")
 	}
+	// The tests may themselves be run from an AI tool; these commands are tried as a person.
+	startedByForTest(t, "")
 	withHookRuntimeDirectory(t)
 	originalAIConfig := config.AIConfigPath
 	config.AIConfigPath = filepath.Join(t.TempDir(), "ai.json")
@@ -188,4 +190,13 @@ func TestAIDisableWaitsForTheSetupLock(t *testing.T) {
 	if after, err := os.ReadFile(config.AIConfigPath); err != nil || string(after) != string(before) {
 		t.Fatalf("disable wrote ai.json while another setup held the lock: %s, %v", after, err)
 	}
+}
+
+// startedByForTest makes commands see tool as the AI tool that started them,
+// or a person when it is empty.
+func startedByForTest(t *testing.T, tool string) {
+	t.Helper()
+	original := aiToolStartedThis
+	aiToolStartedThis = func() string { return tool }
+	t.Cleanup(func() { aiToolStartedThis = original })
 }

@@ -68,7 +68,7 @@ func TestEnableTrustsTheVerifiedCertificateNotTheFile(t *testing.T) {
 	if err := cmd.Flags().Set("trust-ca", "true"); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareAIEnableCA(cmd); err != nil {
+	if err := prepareAIEnableCA(cmd, false); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(trusted, verified) {

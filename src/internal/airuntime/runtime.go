@@ -21,7 +21,7 @@ var ErrProxyEngineNotReady = errors.New("the Phase AI proxy engine is not availa
 
 var (
 	ErrSessionReprovisionRequired = errors.New("the Phase AI session must be re-provisioned")
-	ErrAuthenticationRequired     = errors.New("Phase login is invalid or no longer active; authenticate with a current token using phase auth --mode token")
+	ErrAuthenticationRequired     = errors.New("Phase login is invalid or no longer active; log in again with phase auth")
 	// ErrAccessRevoked ends a running proxy for good: the Console answered a
 	// config fetch with HTTP 401 or the code agent_access_revoked. Nothing
 	// retries it; a person has to restore the access or sign in again.
@@ -33,10 +33,16 @@ var (
 const AccessRevokedCode = "agent_access_revoked"
 
 // AccessRevoked reports whether the Console's answer says this caller's
-// access is gone: HTTP 401, or the code agent_access_revoked.
+// access is gone: HTTP 401, or the code agent_access_revoked. A 401 that
+// refuses only the request's device proof is not one: the token is still
+// there, and a retry, a corrected clock or a new login on this device cures
+// it, so it is handled like any other failed call.
 func AccessRevoked(err error) bool {
 	var apiErr *agentapi.Error
 	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.DeviceProofRejected {
 		return false
 	}
 	return apiErr.StatusCode == http.StatusUnauthorized || apiErr.Code == AccessRevokedCode

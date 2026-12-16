@@ -9,9 +9,10 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.32.7
 	github.com/klauspost/compress v1.18.0
 	github.com/manifoldco/promptui v0.9.0
-	github.com/phasehq/golang-sdk/v2 v2.4.1
+	github.com/phasehq/golang-sdk/v2 v2.5.0
 	github.com/refraction-networking/utls v1.8.2
 	github.com/spf13/cobra v1.8.0
+	github.com/vishvananda/netlink v1.3.1
 	github.com/zalando/go-keyring v0.2.6
 	golang.org/x/crypto v0.54.0
 	golang.org/x/net v0.57.0
@@ -51,7 +52,6 @@ require (
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
 	github.com/spf13/pflag v1.0.5 // indirect
-	github.com/vishvananda/netlink v1.3.1 // indirect
 	github.com/vishvananda/netns v0.0.5 // indirect
 	golang.org/x/text v0.40.0 // indirect
 	golang.org/x/time v0.7.0 // indirect

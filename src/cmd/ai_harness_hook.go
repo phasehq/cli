@@ -114,7 +114,7 @@ func harnessFailureMessage(name string) string {
 
 func harnessRuntimeFailureMessage(name string, err error) string {
 	if errors.Is(err, errRuntimeAuthenticationRequired) || errors.Is(err, airuntime.ErrAuthenticationRequired) {
-		return "Phase authentication is invalid or no longer active for this " + name + " session. The human must authenticate with a current token using phase auth --mode token. Only this explicit Phase call was blocked; ordinary ambient tools remain available. After authentication, retry the same explicit Phase call."
+		return "Phase authentication is invalid or no longer active for this " + name + " session. Log in again with phase auth, and give the human the link it prints to approve in a browser. Only this explicit Phase call was blocked; ordinary ambient tools remain available. After authentication, retry the same explicit Phase call."
 	}
 	return harnessFailureMessage(name)
 }

@@ -566,6 +566,9 @@ func runDown(cmd *cobra.Command, _ []string) error {
 	if !helper.Supported() {
 		return errors.New(unsupportedHere)
 	}
+	if tool := aiToolStartedThis(); tool != "" {
+		return errPersonOnly("phase down", "stops Phase reading "+upWords.machine+"'s model traffic", tool)
+	}
 	directory, err := tunnelStateDirectory()
 	if err != nil {
 		return err

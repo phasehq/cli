@@ -381,7 +381,7 @@ func TestInspectHookRuntimeAndStatusLines(t *testing.T) {
 	if err := writeOwnerOnlyJSON(hookRuntimeFailurePath(directory, "generation-one"), hookRuntimeFailure{Generation: "generation-one", Reason: "authentication"}); err != nil {
 		t.Fatal(err)
 	}
-	if line := runtimeStatusLine(inspectHookRuntime(directory)); !strings.Contains(line, "phase auth --mode token") {
+	if line := runtimeStatusLine(inspectHookRuntime(directory)); !strings.Contains(line, "run phase auth and give the human the link") {
 		t.Fatalf("authentication failure status = %q", line)
 	}
 	if err := writeOwnerOnlyJSON(filepath.Join(directory, hookRuntimeLockFile), hookRuntimeLock{

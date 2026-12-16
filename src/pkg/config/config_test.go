@@ -55,6 +55,11 @@ func TestGetDefaultUserHost_PHASEHOSTOverridesServiceToken(t *testing.T) {
 	if host != "https://override.example.com" {
 		t.Fatalf("got %s, want PHASE_HOST to win over service token", host)
 	}
+	// A trailing slash would double the one each request's path starts with.
+	t.Setenv("PHASE_HOST", "https://override.example.com/")
+	if host, err := GetDefaultUserHost(); err != nil || host != "https://override.example.com" {
+		t.Fatalf("got %s (%v), want the host without its trailing slash", host, err)
+	}
 }
 
 // A saved login is only sent to the host it was saved with, so an override

@@ -12,11 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/phasehq/cli/internal/devicekey"
 	"github.com/phasehq/golang-sdk/v2/phase/network"
 )
 
@@ -68,7 +70,7 @@ func TestClientBypassesDataPlaneProxyInsideManagedChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, ok := client.httpClient.Transport.(*http.Transport)
+	transport, ok := devicekey.Unwrap(client.httpClient.Transport).(*http.Transport)
 	if !ok || transport.Proxy != nil {
 		t.Fatal("Agent control-plane client would send durable auth through the data-plane proxy")
 	}
@@ -1035,5 +1037,82 @@ func TestConnectionAgentEnvironmentRedactsItsDecoys(t *testing.T) {
 	}
 	if strings.Contains(formatted, decoy) || bytes.Contains(encoded, []byte(decoy)) {
 		t.Fatalf("Agent environment leaked a decoy: %s %s", formatted, encoded)
+	}
+}
+
+// A 401 that names the DPoP scheme is about this request's device proof, not
+// the token: it is marked, and it keeps the Console's sentence, which says
+// what to do. Any other 401 is left exactly as it was.
+func TestAPIErrorMarksARefusedDeviceProof(t *testing.T) {
+	const sentence = `This token is pinned to the device "Lab Mac" and only works with the Phase CLI on that device. Run "phase auth" on this machine to log in again.`
+	body := []byte(`{"detail":` + strconv.Quote(sentence) + `,"error":` + strconv.Quote(sentence) + `}`)
+
+	for name, challenge := range map[string]string{
+		"as the Console sends it": `DPoP error="invalid_dpop_proof"`,
+		"another case":            `dpop error="invalid_dpop_proof"`,
+		"the scheme alone":        `DPoP`,
+	} {
+		headers := http.Header{}
+		headers.Set("WWW-Authenticate", challenge)
+		var apiErr *Error
+		if err := decodeAPIError(http.StatusUnauthorized, body, headers); !errors.As(err, &apiErr) {
+			t.Fatalf("%s: not an API error: %v", name, err)
+		}
+		if !apiErr.DeviceProofRejected || apiErr.StatusCode != http.StatusUnauthorized || apiErr.Message != sentence {
+			t.Errorf("%s: got %+v", name, apiErr)
+		}
+	}
+
+	for name, test := range map[string]struct {
+		status    int
+		challenge string
+	}{
+		"a token that is gone":            {http.StatusUnauthorized, "Bearer"},
+		"no challenge":                    {http.StatusUnauthorized, ""},
+		"a scheme that only starts so":    {http.StatusUnauthorized, "DPoPish x"},
+		"the scheme under another status": {http.StatusForbidden, `DPoP error="invalid_dpop_proof"`},
+	} {
+		headers := http.Header{}
+		if test.challenge != "" {
+			headers.Set("WWW-Authenticate", test.challenge)
+		}
+		var apiErr *Error
+		if err := decodeAPIError(test.status, body, headers); !errors.As(err, &apiErr) {
+			t.Fatalf("%s: not an API error: %v", name, err)
+		}
+		if apiErr.DeviceProofRejected {
+			t.Errorf("%s: marked as a refused device proof", name)
+		}
+		if strings.Contains(apiErr.Message, "pinned") {
+			t.Errorf("%s: kept the body's text: %q", name, apiErr.Message)
+		}
+	}
+
+	// The Agent endpoints and the secrets endpoints word the same refusal in
+	// their own shapes, and the sentence is read from each.
+	challenged := http.Header{}
+	challenged.Set("WWW-Authenticate", `DPoP error="invalid_dpop_proof"`)
+	for name, shaped := range map[string]string{
+		"the Agent error envelope": `{"error":{"code":"device_proof_rejected","message":` + strconv.Quote(sentence) + `,"retryable":false,"details":{}}}`,
+		"the secrets endpoints":    `{"error":` + strconv.Quote(sentence) + `,"code":"device_proof_rejected"}`,
+	} {
+		var apiErr *Error
+		if err := decodeAPIError(http.StatusUnauthorized, []byte(shaped), challenged); !errors.As(err, &apiErr) {
+			t.Fatalf("%s: not an API error: %v", name, err)
+		}
+		if !apiErr.DeviceProofRejected || apiErr.Message != sentence {
+			t.Errorf("%s: got %+v", name, apiErr)
+		}
+	}
+
+	// A refusal with no readable sentence still says what to do.
+	headers := http.Header{}
+	headers.Set("WWW-Authenticate", `DPoP error="invalid_dpop_proof"`)
+	var apiErr *Error
+	if err := decodeAPIError(http.StatusUnauthorized, []byte("not json"), headers); !errors.As(err, &apiErr) {
+		t.Fatalf("not an API error: %v", err)
+	}
+	if !apiErr.DeviceProofRejected || !strings.Contains(apiErr.Message, "phase auth") {
+		t.Errorf("got %+v", apiErr)
 	}
 }
