@@ -87,8 +87,9 @@ type Client struct {
 	userAgent     string
 	requestClient *sdkagents.Client
 	// agentKey is set only for an Agent token: it is what lets this client
-	// open sealed Connection material. wrappedKeyShare is the server's half,
-	// taken from the latest config payload that carried one.
+	// open what is sealed to the Agent's key. wrappedKeyShare is the server's
+	// half, taken from the latest config payload or access listing that
+	// carried one.
 	agentKey        *agentKeyShares
 	keyMu           sync.RWMutex
 	wrappedKeyShare SensitiveString
@@ -256,7 +257,7 @@ func (c *Client) endpoint(segments ...string) string {
 }
 
 func (c *Client) do(ctx context.Context, method, endpoint string, requestBody, responseBody any) error {
-	_, err := c.doRequest(ctx, method, endpoint, requestBody, responseBody, decodeAPIError)
+	_, err := c.doRequest(ctx, method, endpoint, nil, requestBody, responseBody, decodeAPIError)
 	return err
 }
 
@@ -264,7 +265,7 @@ func (c *Client) do(ctx context.Context, method, endpoint string, requestBody, r
 // through: the token in the Authorization header and nothing else to say who
 // is calling, no redirects, the response cap and bounded errors. decodeError
 // turns a non-2xx body into an error that never carries the body itself.
-func (c *Client) doRequest(ctx context.Context, method, endpoint string, requestBody, responseBody any,
+func (c *Client) doRequest(ctx context.Context, method, endpoint string, headers http.Header, requestBody, responseBody any,
 	decodeError func(int, []byte, http.Header) error) (int, error) {
 	var body io.Reader
 	var requestPayload []byte
@@ -280,6 +281,9 @@ func (c *Client) doRequest(ctx context.Context, method, endpoint string, request
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return 0, fmt.Errorf("create Agent request: %w", err)
+	}
+	for name, values := range headers {
+		req.Header[name] = values
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", c.authorization)

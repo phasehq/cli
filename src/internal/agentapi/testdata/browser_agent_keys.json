@@ -1,0 +1,40 @@
+{
+  "madeWith": "frontend/utils/crypto/agents.ts (libsodium in the browser code)",
+  "agentKeyring": {
+    "publicKey": "fb0a61c6deb15a37806ad99568e5a16eacb8abcb1f4ba4ec6f42267a44999b8d",
+    "privateKey": "53cfbe40e888ca8ba8c9bbeaea34f4a6f3201f3654ee7920b5a1d68f37622bb8fb0a61c6deb15a37806ad99568e5a16eacb8abcb1f4ba4ec6f42267a44999b8d"
+  },
+  "member": {
+    "publicKey": "96c5069746dfdbce30138fd2403e84d8bf5c7250c51478123a7172f3cd81daf6",
+    "privateKey": "6906b9e54c0f18fb97d105b842cef7bc9cb2daed8749aa5e29483423ad3068f096c5069746dfdbce30138fd2403e84d8bf5c7250c51478123a7172f3cd81daf6"
+  },
+  "memberCopy": "ph:v1:fb42c5e215c728fd86f660bdff27338553b0c2ca11bf28d4acfd55734a85407f:Y3qTp84pdNIWXW2t7AN3TXaXaH0yx0RSC8gEUmRt3XngQRzpncPx6FxDyFG5GCgwtgGVXWkF9fXo2BgqHQSa3W0Csen2ApgxYC+cuOPh4Vqvlos+lVuSP0M+owv443yBGwaSNKH7wrQ+RBk+t4g/zofYxuvK9ayc6H7Afq34t8ASc9+l/S1f7QI0nso5nw3zaiWkDqMEnzXqn6MB2/C8y5/k4F4lqrS1A+Px3cREe52e7kXYdbdDwO1kJrIiM7gq6tImxvWQ2bH3wcDTBKdO4cQjXNQNKO0JellZQwBIFNWwQGdnu5Nrq/+JW/v3268Zqq8UlGD4oil8mw3FQ/ND5i7QxJgyJRiI",
+  "server": {
+    "publicKey": "35965b551b36c623a4eb033d1f51e71449f6974f5e7ea6ba3adf73dec2981451",
+    "privateKey": "10f78261cb106966e9835bcc8c12d7a8f14b57c8a9471f11c824265f7066718a"
+  },
+  "serverCopy": "ph:v1:2a51457597fc91f0fd386bf59b9e2f386f7ab0df05a15a439b96a2949e445f74:GxMdo+nuXBFGc6+6AgGUscFYIjZurIA2DA0Uc+xaWOaNj/yLqEve5wWJPNbfaajbvMlDvd5LoFuR3M/blFlRR5ZpcrUbrUcHdGHReqJIjj71uEPliEHsocof4PZeyKji4Az1vXOOllx9Ps6Lut0mJ3HEqkO9wsz8Oo0bhH6sGRrwlaBIvjyJWhAxCKw3Tmvm8ee9HNv1O4CyVLIh9fPYEd8Q/ISgE7Xqz0z5r4WpQIgIRVLRXXKRr6n4Mqn4a5gcFe3FvRfohBc2VrH3bk+S+KnDTorIP3BD2FWbNEKNTPbYa6NNtJvrzouMg57nKCusQShJGF0Y81JU0eo09wcxRqMvBvrhDLS7",
+  "workflowId": "8b3f0c8e-6f0a-4d3e-9a55-2f7f5f0f6a11",
+  "token": "pss_agent:v1:f6f57bbdca1481af1df54a357c33fbee98a4c762fa5c07219dbcedbb9cc57fb0:8132f85f90d22b05a2e22990fd053aa3f3f271ecce65a75452584b88e2262632:cfa9dfccfcf14d84617227c6a734ec3cd40c23455ed838f9245d1835613c81bb:ba8b5c2bafe0bfd95353791774b3560ee92eafd683a4a5b4815b5379713ff0d5",
+  "tokenMaterial": {
+    "tokenDigest": "530c93c18befd1c451bf70456cec6590aedc65675372ef791a8bff8a8ffbd744",
+    "identityKey": "8132f85f90d22b05a2e22990fd053aa3f3f271ecce65a75452584b88e2262632",
+    "wrappedKeyShare": "a6f2cdc23a68d67f831590cdc1363d3153da8da82ee50f37dade3eefb4c472c86611bb6b865656f24e59ec1f355e0b0cce430eb2dd4ba92a0902269e66b09fee317395afd6d34498f1676281dc0cd2c6d9c301d13ce04be2b7292adb30ced3c3c4faf3e4a1a172c1",
+    "signature": "5a9c06a1f58377d0204b063146a6b356164abc730724d3cf405990e62d2dc9afc4547633e9b9ff676757171ad555fdeafc2036af116dc71198c58083e9d83c0c"
+  },
+  "environment": {
+    "seed": "ff1deee62902b2efacc5bbf7031fbb0632eb1abb971939234ddaac185ef5f4fe",
+    "salt": "8380fd740b950d553be3433503d7604e61acd4ffc0648bc5a0708ca5275f3980",
+    "publicKey": "c3a4f8a2922d2a490ed82f54227efe0362404d7eb242258f2464255ffc2e9b52",
+    "identityKey": "c3a4f8a2922d2a490ed82f54227efe0362404d7eb242258f2464255ffc2e9b52",
+    "wrappedSeed": "ph:v1:156298e02af41ad224bbfe0a730e6379ea2e4eea5afb01bf6fc4b652dbf42138:hSpbmEOnq9huSZ+yuSYr+jfyQi5rfk30bc7IDHzuR2kSbPbpphBKomNp27nfI9RHaMrDxcMXgm+oPj35ol1IMYynemuKMssCsnUNPTJRmloJUhdFXjoAACqaOorh0xTjPotepigYT+U=",
+    "wrappedSalt": "ph:v1:d7c0b738cdb13c10b5567dfb0aea3fd8c5d00a62a8c6bc5802525b2a253f221a:0O1lV8DVjfcOC9JEviiOW1EQLMvcGFjsN2CPBd1uBgbNKie2jPEi2ZqBZVlyd2Cb9QkJiL4r/fbeTX1T5cMr7POIIoU3FN+OKWWv755HiYdit5DQDN4FyW8r2yhA0rd2zP5pQshO7Mk="
+  },
+  "secret": {
+    "key": "DATABASE_PASSWORD",
+    "value": "correct horse battery staple",
+    "keyDigest": "663c10fe64a03a9e0366e399cd089c1b90f43a043a65ad98e06a5261ef9dd75b",
+    "encryptedKey": "ph:v1:023f0a7ec70a64ecf45c9dce1da93e4dffdc0997f9e8f3574c7e214d0e1bb20e:La/qN5TjUmA66pu9wjqb+GWyy4yGyirpLZ62PycW89xt2dF3830ujO8JdrwAEpdV9e4xu/5vDrjH",
+    "encryptedValue": "ph:v1:4091f504304a50e78071ad57a7d1ee453c212dd9536bef7609c5ff4a395bf36f:lZ7vh/VLfsEPDfccHnash0SMXTT3O/oFaccoXpWWRgZ3aJD4EH0tg/xhqlsR7pHK0gtzCybbP9naMlnImP0IhlzN19Q="
+  }
+}

@@ -53,10 +53,44 @@ type ExpiredAppConnection struct {
 	ExpiredAt      time.Time `json:"expiredAt"`
 }
 
+// Who decrypts an app's secrets.
+const (
+	AppEncryptionSSE = "SSE"
+	AppEncryptionE2E = "E2E"
+)
+
+// ListedAppEnvironment is an environment in the access listing.
+type ListedAppEnvironment struct {
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	EnvType     string          `json:"envType"`
+	IdentityKey string          `json:"identityKey,omitempty"`
+	WrappedSalt SensitiveString `json:"wrappedSalt,omitempty"`
+	WrappedSeed SensitiveString `json:"wrappedSeed,omitempty"`
+}
+
+// ListedAppConnection is one app Connection in the access listing.
+type ListedAppConnection struct {
+	ConnectionID   string                 `json:"connectionId"`
+	ConnectionName string                 `json:"connectionName"`
+	GrantID        string                 `json:"grantId"`
+	App            AppRef                 `json:"app"`
+	Encryption     string                 `json:"encryption"`
+	Environments   []ListedAppEnvironment `json:"environments"`
+	Access         AppAccess              `json:"access"`
+	GrantExpiresAt *time.Time             `json:"grantExpiresAt"`
+}
+
+// AgentKeyShare is the server's wrapped share of the Agent's key.
+type AgentKeyShare struct {
+	WrappedKeyShare SensitiveString `json:"wrappedKeyShare"`
+}
+
 // AppAccessResponse is GET /service/public/v1/agents/app-access/.
 type AppAccessResponse struct {
 	SchemaVersion int                    `json:"schemaVersion"`
-	Apps          []AppConnection        `json:"apps"`
+	AgentKey      *AgentKeyShare         `json:"agentKey,omitempty"`
+	Apps          []ListedAppConnection  `json:"apps"`
 	Expired       []ExpiredAppConnection `json:"expired"`
 }
 

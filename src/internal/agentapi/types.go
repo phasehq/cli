@@ -738,6 +738,9 @@ const CustomHTTPServiceType = sdkagents.CustomHTTPServiceType
 // PhaseAppServiceType is the service type of an app Connection.
 const PhaseAppServiceType = sdkagents.PhaseAppServiceType
 
+// AppEncryptionSSE marks an app whose secrets the Console decrypts.
+const AppEncryptionSSE = sdkagents.AppEncryptionSSE
+
 type AppConnection = sdkagents.AppConnection
 type AppAccessResponse = sdkagents.AppAccessResponse
 type AppRef = sdkagents.AppRef

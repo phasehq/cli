@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/phasehq/cli/internal/agentapi/e2etest"
 	"github.com/phasehq/cli/internal/agentapi/providerrulestest"
 	"github.com/phasehq/cli/pkg/ai"
 	"github.com/phasehq/cli/pkg/config"
@@ -58,8 +59,9 @@ type consoleCall struct {
 	body   string
 }
 
-// fakeAgentConsole implements the app access listing and the public secrets
-// API as the contract describes them for an Agent caller.
+// fakeAgentConsole implements the app access listing and the two secrets APIs
+// as the contract describes them for an Agent caller: the public one, in the
+// clear, for server-side encrypted apps and the end-to-end one for the others.
 type fakeAgentConsole struct {
 	t      *testing.T
 	server *httptest.Server
@@ -73,6 +75,10 @@ type fakeAgentConsole struct {
 	fail func(r *http.Request) (int, string, http.Header)
 	// appAccess, when set, replaces the app-access listing.
 	appAccess string
+	// lookup is the token the Console knows.
+	lookup string
+	// encrypted holds the end-to-end encrypted environments, as ciphertext.
+	encrypted *e2etest.Console
 }
 
 func newFakeAgentConsole(t *testing.T) *fakeAgentConsole {
@@ -86,7 +92,7 @@ func newFakeAgentConsole(t *testing.T) *fakeAgentConsole {
 			{ID: "s-nested", Key: "NESTED_KEY", Value: "nested-value", Path: "/backend", Tags: []string{}, Type: "config"},
 		},
 		"app-orders/staging": {},
-	}}
+	}, lookup: agentTestLookup, encrypted: &e2etest.Console{}}
 	console.server = httptest.NewServer(http.HandlerFunc(console.serve))
 	t.Cleanup(console.server.Close)
 	return console
@@ -98,12 +104,13 @@ func (c *fakeAgentConsole) serve(w http.ResponseWriter, r *http.Request) {
 	defer c.mu.Unlock()
 	c.calls = append(c.calls, consoleCall{method: r.Method, path: r.URL.Path, query: r.URL.Query(), body: string(body)})
 	w.Header().Set("Content-Type", "application/json")
-	if !strings.HasPrefix(r.URL.Path, "/service/public/") {
+	const endToEndAPI = "/service/secrets/"
+	if !strings.HasPrefix(r.URL.Path, "/service/public/") && r.URL.Path != endToEndAPI {
 		c.t.Errorf("an Agent login called %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	if r.Header.Get("Authorization") != "Bearer Agent "+agentTestLookup {
+	if r.Header.Get("Authorization") != "Bearer Agent "+c.lookup {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"The Agent token is not valid.","code":"invalid_token"}`))
 		return
@@ -114,7 +121,7 @@ func (c *fakeAgentConsole) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"schemaVersion":1,"apps":[{"connectionId":"connection-orders","connectionName":"orders-service secrets","grantId":"grant-orders",` +
-			`"app":{"id":"app-orders","name":"orders-service"},"environments":[{"id":"env-dev","name":"Development","envType":"dev"},{"id":"env-staging","name":"Staging","envType":"staging"}],` +
+			`"app":{"id":"app-orders","name":"orders-service"},"encryption":"SSE","environments":[{"id":"env-dev","name":"Development","envType":"dev"},{"id":"env-staging","name":"Staging","envType":"staging"}],` +
 			`"access":{"read":{"effect":"allow"},"create":{"effect":"allow"},"update":{"effect":"allow"},"delete":{"effect":"allow"}},"grantExpiresAt":null}],"expired":[]}`))
 		return
 	}
@@ -124,7 +131,7 @@ func (c *fakeAgentConsole) serve(w http.ResponseWriter, r *http.Request) {
 			`"workflow":{"id":"workflow-orders","name":"orders"},"organization":{"id":"org-orders","name":"an organisation"}}`))
 		return
 	}
-	if r.URL.Path != "/service/public/v1/secrets/" {
+	if r.URL.Path != "/service/public/v1/secrets/" && r.URL.Path != endToEndAPI {
 		c.t.Errorf("unexpected Console route %s", r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -140,6 +147,23 @@ func (c *fakeAgentConsole) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	query := r.URL.Query()
+	// Each API serves its own kind of app and refuses the other's.
+	_, plain := c.environments[query.Get("app_id")+"/"+strings.ToLower(query.Get("env"))]
+	if r.URL.Path == endToEndAPI {
+		if plain {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"These secrets are server-side encrypted, so they are read and written through the public secrets API.","code":"agent_environment_key_missing"}`))
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		c.encrypted.ServeHTTP(w, r)
+		return
+	}
+	if c.encrypted.Has(query.Get("app_id"), query.Get("env")) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"This app does not have server-side encryption enabled, which Agent access needs. A member can enable it in the app's settings.","code":"sse_required"}`))
+		return
+	}
 	for _, refused := range []string{"dynamic", "lease", "lease_ttl", "include_dynamic"} {
 		if query.Has(refused) {
 			w.WriteHeader(http.StatusForbidden)
@@ -238,9 +262,18 @@ func (c *fakeAgentConsole) takeCalls() []consoleCall {
 }
 
 func secretsCalls(calls []consoleCall) []consoleCall {
+	return callsTo(calls, "/service/public/v1/secrets/")
+}
+
+// encryptedCalls are the calls to the end-to-end secrets API.
+func encryptedCalls(calls []consoleCall) []consoleCall {
+	return callsTo(calls, "/service/secrets/")
+}
+
+func callsTo(calls []consoleCall, path string) []consoleCall {
 	var result []consoleCall
 	for _, call := range calls {
-		if call.path == "/service/public/v1/secrets/" {
+		if call.path == path {
 			result = append(result, call)
 		}
 	}
@@ -672,12 +705,23 @@ func TestAgentSecretsOutsideTheGrantedApps(t *testing.T) {
 	console := newFakeAgentConsole(t)
 	isolateAgentCommand(t, console.server.URL)
 
+	// An app that is not listed may be end-to-end encrypted: it is asked for
+	// on the API that takes no plaintext, and a write for it carries no secret.
 	_, _, err := runPhaseCommand(t, "", "secrets", "list", "--app-id", "app-unknown", "--env", "production")
 	if err == nil || !strings.Contains(err.Error(), `"appId":"app-unknown"`) {
 		t.Fatalf("unknown app ID: %v", err)
 	}
-	if calls := secretsCalls(console.takeCalls()); len(calls) != 1 || calls[0].query.Get("app_id") != "app-unknown" || calls[0].query.Get("env") != "production" {
+	calls := console.takeCalls()
+	if sealed := encryptedCalls(calls); len(secretsCalls(calls)) != 0 || len(sealed) != 1 || sealed[0].query.Get("app_id") != "app-unknown" || sealed[0].query.Get("env") != "production" {
 		t.Fatalf("unknown app ID calls = %+v", calls)
+	}
+	_, _, err = runPhaseCommand(t, "", "secrets", "create", "X", "--app-id", "app-unknown", "--env", "production", "--random", "hex")
+	if err == nil || !strings.Contains(err.Error(), `"appId":"app-unknown"`) || !strings.Contains(err.Error(), `"access":"read_write"`) {
+		t.Fatalf("create in an unknown app ID: %v", err)
+	}
+	calls = console.takeCalls()
+	if sealed := encryptedCalls(calls); len(secretsCalls(calls)) != 0 || len(sealed) != 1 || sealed[0].method != "POST" || sealed[0].body != `{"secrets":[]}` {
+		t.Fatalf("create in an unknown app ID calls = %+v", calls)
 	}
 	_, _, err = runPhaseCommand(t, "", "secrets", "get", "API_KEY", "--app-id", "app-orders", "--env", "production")
 	if err == nil || !strings.Contains(err.Error(), `"environments":["production"]`) {
@@ -1043,7 +1087,7 @@ func TestAgentAppNameResolvesAnExpiredGrant(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Access to billing secrets ended.") || !strings.Contains(err.Error(), `"type":"agent_grant.renew"`) {
 		t.Fatalf("expired app by name: %v", err)
 	}
-	if calls := secretsCalls(console.takeCalls()); len(calls) != 1 || calls[0].query.Get("app_id") != "app-billing" {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) != 1 || calls[0].query.Get("app_id") != "app-billing" {
 		t.Fatalf("expired app by name calls = %+v", calls)
 	}
 }
