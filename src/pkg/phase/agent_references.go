@@ -2,8 +2,10 @@ package phase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -17,7 +19,20 @@ const (
 	maxReferenceDepth   = 25
 	maxReferenceLookups = 10000
 	maxReferenceReads   = 100
+	maxReferenceBytes   = 16 << 20
 )
+
+var errReferencesStopped = errors.New("references were not resolved")
+
+func referencesStopped(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", errReferencesStopped, fmt.Sprintf(format, args...))
+}
+
+func unreadable(err error) bool {
+	var refusal *agentapi.AppSecretsError
+	return errors.As(err, &refusal) && refusal.StatusCode >= 400 && refusal.StatusCode < 500 &&
+		refusal.StatusCode != http.StatusTooManyRequests
+}
 
 type referenceResolver struct {
 	backend *AgentBackend
@@ -27,8 +42,10 @@ type referenceResolver struct {
 	whole   string
 	results []sdk.SecretResult
 	held    map[string]int
+	done    map[int]bool
 	read    map[string]*referencedEnvironment
 	lookups int
+	bytes   int
 }
 
 type referencedEnvironment struct {
@@ -79,7 +96,7 @@ func parseReference(reference, env string) (app string, crossApp bool, envName, 
 func (b *AgentBackend) resolveReferences(ctx context.Context, target agentTarget, results []sdk.SecretResult, whole string, strict bool) error {
 	resolver := &referenceResolver{
 		backend: b, strict: strict, origin: environmentID(target), whole: whole, results: results,
-		held: make(map[string]int, len(results)), read: map[string]*referencedEnvironment{},
+		held: make(map[string]int, len(results)), done: map[int]bool{}, read: map[string]*referencedEnvironment{},
 	}
 	for index, result := range results {
 		resolver.held[referenceKey(normalizeReferencePath(result.Path), result.Key)] = index
@@ -93,12 +110,13 @@ func (b *AgentBackend) resolveReferences(ctx context.Context, target agentTarget
 		}
 		resolved, err := resolver.resolve(ctx, results[index].Value, target, nil)
 		if err != nil {
-			if strict {
+			if strict || errors.Is(err, errReferencesStopped) {
 				return fmt.Errorf("failed to resolve references in key %s: %w", results[index].Key, err)
 			}
 			continue
 		}
 		results[index].Value = resolved
+		resolver.done[index] = true
 	}
 	return nil
 }
@@ -114,6 +132,9 @@ func (r *referenceResolver) resolve(ctx context.Context, value string, current a
 		if !found {
 			replacement = value[match[0]:match[1]]
 		}
+		if r.bytes += len(replacement); r.bytes > maxReferenceBytes {
+			return "", referencesStopped("one call resolves at most %d MiB of referenced values", maxReferenceBytes>>20)
+		}
 		resolved.WriteString(value[end:match[0]])
 		resolved.WriteString(replacement)
 		end = match[1]
@@ -126,7 +147,7 @@ func (r *referenceResolver) lookup(ctx context.Context, reference string, curren
 	r.lookups++
 	switch {
 	case r.lookups > maxReferenceLookups:
-		return r.left(fmt.Errorf("reference ${%s} was not followed: one call resolves at most %d references", reference, maxReferenceLookups))
+		return "", false, referencesStopped("one call resolves at most %d references", maxReferenceLookups)
 	case len(visited)+1 >= maxReferenceDepth:
 		return r.left(fmt.Errorf("reference ${%s} was not followed: a chain of references holds at most %d secrets", reference, maxReferenceDepth))
 	}
@@ -149,13 +170,21 @@ func (r *referenceResolver) lookup(ctx context.Context, reference string, curren
 	}
 	value, found := "", false
 	if index, held := r.held[referenceKey(path, key)]; held && id == r.origin {
+		if r.done[index] {
+			return r.results[index].Value, true, nil
+		}
 		value, found = r.results[index].Value, true
 	} else if id != r.origin || (r.whole != "*" && r.whole != path) {
 		if !r.strict && !target.readable() {
 			return "", false, nil
 		}
 		environment := r.environment(ctx, target, id, path)
-		if environment.err != nil {
+		switch {
+		case errors.Is(environment.err, errReferencesStopped):
+			return "", false, environment.err
+		case environment.err != nil && !r.strict && !unreadable(environment.err):
+			return "", false, referencesStopped("app %q env %q could not be read: %v", target.appLabel, target.envLabel, environment.err)
+		case environment.err != nil:
 			return r.unread(environment.err, target.appLabel, target.envLabel)
 		}
 		value, found = environment.values[referenceKey(path, key)]
@@ -194,7 +223,7 @@ func (r *referenceResolver) environment(ctx context.Context, target agentTarget,
 		return known
 	}
 	if len(r.read) >= maxReferenceReads {
-		return &referencedEnvironment{err: fmt.Errorf("one call reads at most %d referenced paths", maxReferenceReads)}
+		return &referencedEnvironment{err: referencesStopped("one call reads at most %d referenced paths", maxReferenceReads)}
 	}
 	secrets, err := r.backend.list(ctx, target, agentapi.AppSecretsQuery{AppID: target.appID, Env: target.env, Path: path, Raw: true})
 	environment := &referencedEnvironment{values: make(map[string]string, len(secrets)), err: agentError(err)}

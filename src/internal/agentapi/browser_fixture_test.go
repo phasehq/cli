@@ -1,6 +1,8 @@
 package agentapi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"testing"
@@ -14,6 +16,9 @@ func TestBrowserMadeTokenOpensABrowserWrappedEnvironmentKey(t *testing.T) {
 	raw, err := os.ReadFile("testdata/browser_agent_keys.json")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != "d4901034f94f45c20955c672e449b4c15272807aa0f8d73426e9b518fda8d194" {
+		t.Fatal("testdata/browser_agent_keys.json is not the file the Console's tests open")
 	}
 	var fixture struct {
 		Token         string `json:"token"`

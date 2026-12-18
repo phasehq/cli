@@ -2,13 +2,18 @@ package phase
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/phasehq/cli/internal/agentapi"
 	sdk "github.com/phasehq/golang-sdk/v2/phase"
 	"github.com/phasehq/golang-sdk/v2/phase/crypto"
 )
+
+var environmentSalt = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 type environmentKey struct {
 	publicKey, salt, privateKey string
@@ -26,6 +31,9 @@ func (b *AgentBackend) openKey(target agentTarget) (environmentKey, error) {
 	salt, err := b.client.OpenSealed(listed.WrappedSalt)
 	if err != nil {
 		return environmentKey{}, fmt.Errorf(unopened, target.appLabel, target.envLabel, err)
+	}
+	if !environmentSalt.MatchString(salt) {
+		return environmentKey{}, fmt.Errorf(unopened, target.appLabel, target.envLabel, errors.New("it is not an environment salt"))
 	}
 	key := environmentKey{publicKey: listed.IdentityKey, salt: salt}
 	if listed.WrappedSeed == "" {
@@ -117,7 +125,41 @@ func (b *AgentBackend) listEncrypted(ctx context.Context, target agentTarget, pa
 	return secrets, nil
 }
 
+const maxWrittenReferences = 100
+
+func (b *AgentBackend) checkWrittenReferences(target agentTarget, value string) error {
+	refuse := func(status int, code, message string) error {
+		return &AgentRefusal{&agentapi.AppSecretsError{StatusCode: status, Code: code, Message: message}}
+	}
+	references := map[string]bool{}
+	for _, match := range secretReference.FindAllStringSubmatch(value, -1) {
+		references[match[1]] = true
+	}
+	if len(references) > maxWrittenReferences {
+		return refuse(http.StatusBadRequest, "agent_too_many_references",
+			fmt.Sprintf("A value can hold at most %d different secret references.", maxWrittenReferences))
+	}
+	for reference := range references {
+		appName, crossApp, envName, _, _, err := parseReference(reference, target.env)
+		appID := target.appID
+		if crossApp {
+			appID = ""
+		}
+		referenced, lookupErr := b.target(appName, envName, appID, "read")
+		if err != nil || lookupErr != nil || !referenced.readable() {
+			return refuse(http.StatusForbidden, "agent_reference_not_readable",
+				"A value refers to a secret in an environment this Agent cannot read.")
+		}
+	}
+	return nil
+}
+
 func (b *AgentBackend) createEncrypted(target agentTarget, opts sdk.CreateOptions) error {
+	for _, pair := range opts.KeyValuePairs {
+		if err := b.checkWrittenReferences(target, pair.Value); err != nil {
+			return err
+		}
+	}
 	key, err := b.openKey(target)
 	if err != nil {
 		return err
@@ -152,6 +194,9 @@ func (b *AgentBackend) createEncrypted(target agentTarget, opts sdk.CreateOption
 }
 
 func (b *AgentBackend) updateEncrypted(target agentTarget, opts sdk.UpdateOptions) error {
+	if err := b.checkWrittenReferences(target, opts.Value); err != nil {
+		return err
+	}
 	key, err := b.openKey(target)
 	if err != nil {
 		return err

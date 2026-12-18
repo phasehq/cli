@@ -1,10 +1,13 @@
 package phase
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/agentapi/e2etest"
 	sdk "github.com/phasehq/golang-sdk/v2/phase"
 )
@@ -214,8 +217,7 @@ func TestParseReferenceReadsTheSDKsGrammar(t *testing.T) {
 	}
 }
 
-// What one read spends on references is bounded: a reference past a limit is
-// left as written, and is an error only when asked.
+// What one read spends on references is bounded.
 func TestAgentReferenceResolutionIsBounded(t *testing.T) {
 	console := newEncryptedConsole(t)
 	development := e2etest.NewEnvironment()
@@ -238,13 +240,10 @@ func TestAgentReferenceResolutionIsBounded(t *testing.T) {
 		twice := strings.Repeat(fmt.Sprintf("${DOUBLE_%d}", level-1), 2)
 		stored = append(stored, development.Secret("", "/", fmt.Sprintf("DOUBLE_%d", level), twice, "secret"))
 	}
-	wide, unread := "", ""
+	wide := ""
 	for index := 0; index < maxReferenceReads+50; index++ {
 		stored = append(stored, development.Secret("", fmt.Sprintf("/p%d", index), "K", "v", "config"))
 		wide += fmt.Sprintf("${p%d/K}", index)
-		if index >= maxReferenceReads {
-			unread += fmt.Sprintf("${p%d/K}", index)
-		}
 	}
 	stored = append(stored, development.Secret("s-wide", "/", "WIDE", wide, "secret"))
 	for index := range stored {
@@ -272,25 +271,143 @@ func TestAgentReferenceResolutionIsBounded(t *testing.T) {
 		t.Fatalf("a chain one secret too long, when asked: %v", err)
 	}
 
-	if value, err := read("MANY", false); err != nil || value != strings.Repeat("db", maxReferenceLookups)+strings.Repeat("${HOST}", 50) {
-		t.Fatalf("more references than one read resolves = %d bytes, %v", len(value), err)
-	}
-	if _, err := read("MANY", true); err == nil || !strings.Contains(err.Error(), "one call resolves at most 10000 references") {
-		t.Fatalf("more references than one read resolves, when asked: %v", err)
-	}
-	// References that double at each of 20 levels would resolve to a million values.
-	if value, err := read("DOUBLE_20", false); err != nil || strings.Count(value, "x") > maxReferenceLookups || len(value) > 1<<18 {
-		t.Fatalf("doubling references = %d bytes, %v", len(value), err)
+	for _, key := range []string{"MANY", "DOUBLE_20"} {
+		if _, err := read(key, false); err == nil || !strings.Contains(err.Error(), "one call resolves at most 10000 references") {
+			t.Fatalf("%s: more references than one read resolves: %v", key, err)
+		}
 	}
 
 	console.vault.TakeCalls()
-	if value, err := read("WIDE", false); err != nil || value != strings.Repeat("v", maxReferenceReads)+unread {
-		t.Fatalf("more paths than one read reads = %q, %v", value, err)
+	if _, err := read("WIDE", false); err == nil || !strings.Contains(err.Error(), "one call reads at most 100 referenced paths") {
+		t.Fatalf("more paths than one read reads: %v", err)
 	}
 	if calls := console.vault.TakeCalls(); len(calls) != 1+maxReferenceReads {
 		t.Fatalf("%d calls for one read", len(calls))
 	}
-	if _, err := read("WIDE", true); err == nil || !strings.Contains(err.Error(), "one call reads at most 100 referenced paths") {
-		t.Fatalf("more paths than one read reads, when asked: %v", err)
+}
+
+func wholeEnvironment(t *testing.T, values ...string) (*encryptedConsole, func() ([]sdk.SecretResult, error)) {
+	t.Helper()
+	console := newEncryptedConsole(t)
+	development, staging := e2etest.NewEnvironment(), e2etest.NewEnvironment()
+	console.apps = []map[string]any{listedApp("app-orders", "orders", "E2E",
+		console.environment("Development", &development, true), console.environment("Staging", &staging, true))}
+	var stored []e2etest.Secret
+	for index := 0; index < len(values); index += 2 {
+		stored = append(stored, development.Secret(fmt.Sprintf("s-%d", index), "/", values[index], values[index+1], "secret"))
+	}
+	console.vault.Add("app-orders", "Development", stored...)
+	console.vault.Add("app-orders", "Staging", staging.Secret("t-url", "/", "URL", "https://staging.internal", "config"))
+	backend := console.backend()
+	return console, func() ([]sdk.SecretResult, error) {
+		return backend.Get(sdk.GetOptions{AppID: "app-orders", Path: "/"})
+	}
+}
+
+func TestAgentNeverReadsAResolvedValueAsAReference(t *testing.T) {
+	console, read := wholeEnvironment(t,
+		"API_KEY", "live-value-0123456789",
+		"ZZ_OPEN", "${",
+		"ZZ_W", "${ZZ_OPEN}${API_KEY}/K}",
+		"ZZ_Z", "${ZZ_W}",
+		"ZZ_Y", "${ZZ_OPEN}staging.${API_KEY}}",
+		"ZZ_X", "${ZZ_Y}",
+	)
+	secrets, err := read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{}
+	for _, secret := range secrets {
+		values[secret.Key] = secret.Value
+	}
+	if values["ZZ_Z"] != "${live-value-0123456789/K}" || values["ZZ_X"] != "${staging.live-value-0123456789}" {
+		t.Fatalf("resolved values = %q, %q", values["ZZ_Z"], values["ZZ_X"])
+	}
+	for _, call := range console.vault.TakeCalls() {
+		if sent := call.Path + call.Query.Encode() + fmt.Sprint(call.Header) + call.Body; strings.Contains(sent, "live-value") {
+			t.Fatalf("a value was sent to the Console: %s %s", call.Method, call.Path)
+		}
+	}
+}
+
+func TestAgentReferenceLimitsFailAWholeRead(t *testing.T) {
+	_, read := wholeEnvironment(t,
+		"HOST", "db",
+		"BANNER", strings.Repeat("${HOST}", maxReferenceLookups+1),
+		"DSN", "postgres://${HOST}/app",
+	)
+	if _, err := read(); err == nil || !strings.Contains(err.Error(), "one call resolves at most 10000 references") {
+		t.Fatalf("a read past the lookup limit: %v", err)
+	}
+
+	doubling := []string{"D_0", strings.Repeat("x", 1<<10)}
+	for level := 1; level <= 16; level++ {
+		doubling = append(doubling, fmt.Sprintf("D_%d", level), strings.Repeat(fmt.Sprintf("${D_%d}", level-1), 2))
+	}
+	_, read = wholeEnvironment(t, doubling...)
+	if _, err := read(); err == nil || !strings.Contains(err.Error(), "one call resolves at most 16 MiB of referenced values") {
+		t.Fatalf("a read past the size limit: %v", err)
+	}
+}
+
+func TestAgentReferenceToAnEnvironmentThatFailsIsAnError(t *testing.T) {
+	console, read := wholeEnvironment(t, "STAGING_URL", "${staging.URL}")
+	if secrets, err := read(); err != nil || secrets[0].Value != "https://staging.internal" {
+		t.Fatalf("a reference that resolves: %v, %v", secrets, err)
+	}
+	for status, fails := range map[int]bool{http.StatusInternalServerError: true, http.StatusTooManyRequests: true, http.StatusForbidden: false} {
+		console.vault.Refuse = func(r *http.Request) (int, string) {
+			if strings.EqualFold(r.URL.Query().Get("env"), "staging") {
+				return status, `{"error":"no"}`
+			}
+			return 0, ""
+		}
+		secrets, err := read()
+		switch {
+		case fails && (err == nil || !strings.Contains(err.Error(), "could not be read")):
+			t.Fatalf("%d: %v", status, err)
+		case !fails && (err != nil || secrets[0].Value != "${staging.URL}"):
+			t.Fatalf("%d: %v, %v", status, secrets, err)
+		}
+	}
+}
+
+func TestAgentDoesNotWriteAReferenceItCannotRead(t *testing.T) {
+	console := referenceConsole(t)
+	backend := console.backend()
+	create := func(value string) error {
+		return backend.Create(sdk.CreateOptions{AppID: "app-orders", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: value}}})
+	}
+	update := func(value string) error {
+		return backend.Update(sdk.UpdateOptions{AppID: "app-orders", Key: "PLAIN", Value: value})
+	}
+	many := ""
+	for index := 0; index <= maxWrittenReferences; index++ {
+		many += fmt.Sprintf("${K_%d}", index)
+	}
+	for value, code := range map[string]string{
+		"${preview.KEY}":            "agent_reference_not_readable",
+		"${production.KEY}":         "agent_reference_not_readable",
+		"x${nowhere::dev.KEY}":      "agent_reference_not_readable",
+		"${billing::KEY}":           "agent_reference_not_readable",
+		"${HOST}-${production.KEY}": "agent_reference_not_readable",
+		many:                        "agent_too_many_references",
+	} {
+		console.vault.TakeCalls()
+		for name, write := range map[string]func(string) error{"create": create, "update": update} {
+			var refusal *agentapi.AppSecretsError
+			if err := write(value); !errors.As(err, &refusal) || refusal.Code != code {
+				t.Fatalf("%s %.40q: %v", name, value, err)
+			}
+		}
+		if calls := console.vault.TakeCalls(); len(calls) != 0 {
+			t.Fatalf("%.40q: %d calls were made", value, len(calls))
+		}
+	}
+	for _, value := range []string{"${HOST}", "${staging.URL}/${backend/DEEP}", "${billing::development.API_KEY}", "${legacy::Development.TOKEN}", "plain"} {
+		if err := update(value); err != nil {
+			t.Fatalf("update %q: %v", value, err)
+		}
 	}
 }

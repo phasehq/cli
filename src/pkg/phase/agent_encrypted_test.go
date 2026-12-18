@@ -223,8 +223,7 @@ func TestAgentReadsAndWritesAnEndToEndEncryptedApp(t *testing.T) {
 	}
 }
 
-// What stops a key from being used stops the call before anything is sent:
-// nothing is encrypted to, or read with, a key that did not check out.
+// A key the Agent holds that does not check out stops the call before anything is sent.
 func TestAgentEnvironmentKeyIsCheckedBeforeItIsUsed(t *testing.T) {
 	development, other := e2etest.NewEnvironment(), e2etest.NewEnvironment()
 	stranger := e2etest.NewAgentKey()
@@ -247,6 +246,12 @@ func TestAgentEnvironmentKeyIsCheckedBeforeItIsUsed(t *testing.T) {
 		"the salt is sealed to another Agent": {func(_ *encryptedConsole, listed map[string]any) {
 			listed["wrappedSalt"] = e2etest.Seal(development.Salt, stranger.PublicKey)
 		}, "could not be opened: the value is not sealed to this Agent's key"},
+		"the salt is empty": {func(console *encryptedConsole, listed map[string]any) {
+			listed["wrappedSalt"] = e2etest.Seal("", console.agent.PublicKey)
+		}, "could not be opened: it is not an environment salt"},
+		"the salt is not a salt": {func(console *encryptedConsole, listed map[string]any) {
+			listed["wrappedSalt"] = e2etest.Seal("not-a-salt", console.agent.PublicKey)
+		}, "could not be opened: it is not an environment salt"},
 		"the listing carries no key share": {func(console *encryptedConsole, _ map[string]any) {
 			console.share = ""
 		}, "could not be opened: the Agent's key could not be rebuilt from this token"},
