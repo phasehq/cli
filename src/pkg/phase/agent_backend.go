@@ -31,6 +31,10 @@ type AgentBackend struct {
 	userData *misc.AppKeyResponse
 	// expired are the app grants whose time limit passed, from the same read.
 	expired []agentapi.ExpiredAppConnection
+	// legacyConsole is set when the listing carries neither an agentKey nor an
+	// app's encryption: such a Console serves Agents only through the
+	// server-side API, so every app goes there.
+	legacyConsole bool
 	// secretIDs maps what Get returned to each secret's Phase id, for leak
 	// protection's placeholders.
 	idMu      sync.Mutex
@@ -52,7 +56,8 @@ func (b *AgentBackend) SecretID(result sdk.SecretResult) string {
 type agentTarget struct {
 	appID, env         string
 	appLabel, envLabel string
-	// sse is true only for an app listed as "SSE".
+	// sse is true for an app listed as "SSE", and for every app when the
+	// Console predates end-to-end encrypted apps for Agents.
 	sse bool
 	key misc.EnvironmentKey
 }
@@ -106,6 +111,11 @@ func (b *AgentBackend) UserData() (*misc.AppKeyResponse, error) {
 	}
 	data := &misc.AppKeyResponse{Apps: []misc.App{}}
 	b.expired = access.Expired
+	marked := false
+	for _, connection := range access.Apps {
+		marked = marked || connection.Encryption != ""
+	}
+	b.legacyConsole = !marked && !b.client.ServesEncryptedApps()
 	appIndex := map[string]int{}
 	for _, connection := range access.Apps {
 		index, known := appIndex[connection.App.ID]
@@ -170,12 +180,12 @@ func (b *AgentBackend) target(appName, envName, appID, access string) (agentTarg
 	}
 	if app == nil {
 		if appID != "" {
-			return agentTarget{appID: appID, env: envName, appLabel: appID, envLabel: envName}, nil
+			return agentTarget{appID: appID, env: envName, appLabel: appID, envLabel: envName, sse: b.legacyConsole}, nil
 		}
 		// An expired grant is still addressed by its app ID, so the Agent gets
 		// the Console's refusal and its renew request.
 		if expired, ok := b.expiredApp(appName); ok {
-			return agentTarget{appID: expired.App.ID, env: envName, appLabel: expired.App.Name, envLabel: envName}, nil
+			return agentTarget{appID: expired.App.ID, env: envName, appLabel: expired.App.Name, envLabel: envName, sse: b.legacyConsole}, nil
 		}
 		return agentTarget{}, &AgentRefusal{&agentapi.AppSecretsError{
 			Code: "agent_grant_missing",
@@ -187,7 +197,7 @@ func (b *AgentBackend) target(appName, envName, appID, access string) (agentTarg
 	}
 	target := agentTarget{
 		appID: app.ID, env: envName, appLabel: app.Name, envLabel: envName,
-		sse: app.Encryption == agentapi.AppEncryptionSSE,
+		sse: b.legacyConsole || app.Encryption == agentapi.AppEncryptionSSE,
 	}
 	for _, key := range app.EnvironmentKeys {
 		if nameMatches(key.Environment.Name, envName) {

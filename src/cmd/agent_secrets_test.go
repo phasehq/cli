@@ -1071,7 +1071,7 @@ func TestAIStatusListsAppConnections(t *testing.T) {
 	}
 }
 
-const expiredBillingAccess = `{"schemaVersion":1,"apps":[],"expired":[{"connectionId":"connection-billing","connectionName":"billing secrets",` +
+const expiredBillingAccess = `{"schemaVersion":1,"agentKey":{"wrappedKeyShare":"share"},"apps":[],"expired":[{"connectionId":"connection-billing","connectionName":"billing secrets",` +
 	`"app":{"id":"app-billing","name":"billing"},"expiredAt":"2026-11-01T00:00:00Z"}]}`
 
 // A name that matches only an expired grant is sent by app ID, so the Agent

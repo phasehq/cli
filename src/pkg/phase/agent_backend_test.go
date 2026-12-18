@@ -133,3 +133,54 @@ func TestActiveLoginIsAgent(t *testing.T) {
 		t.Fatalf("offline Agent backend: %v", err)
 	}
 }
+
+// A current Console says per app who decrypts it, and an app it does not list
+// goes to the end-to-end endpoint. A Console whose listing carries neither an
+// agentKey nor an app's encryption predates end-to-end encrypted apps for
+// Agents, so everything goes to the server-side API, as it did before.
+func TestAgentTargetRoutesByWhatTheConsoleSupports(t *testing.T) {
+	listing := func(agentKey bool, marked bool) string {
+		mark := func(value string) string {
+			if !marked {
+				return ""
+			}
+			return `"encryption":"` + value + `",`
+		}
+		key := ""
+		if agentKey {
+			key = `"agentKey":{"wrappedKeyShare":"share"},`
+		}
+		return `{"schemaVersion":1,` + key + `"apps":[` +
+			`{"connectionId":"c1","connectionName":"one","grantId":"g1","app":{"id":"app-sse","name":"shop"},` + mark("SSE") + `"environments":[{"id":"e1","name":"Development","envType":"dev"}],"access":{},"grantExpiresAt":null},` +
+			`{"connectionId":"c2","connectionName":"two","grantId":"g2","app":{"id":"app-e2e","name":"orders"},` + mark("E2E") + `"environments":[{"id":"e2","name":"Development","envType":"dev"}],"access":{},"grantExpiresAt":null},` +
+			`{"connectionId":"c3","connectionName":"three","grantId":"g3","app":{"id":"app-unmarked","name":"billing"},"environments":[{"id":"e3","name":"Development","envType":"dev"}],"access":{},"grantExpiresAt":null}` +
+			`],"expired":[{"connectionId":"c4","connectionName":"four","grantId":"g4","app":{"id":"app-old","name":"archive"},"expiredAt":"2026-01-01T00:00:00Z"}]}`
+	}
+	current := map[string]bool{"app-sse": true, "app-e2e": false, "app-unmarked": false, "app-unlisted": false, "archive": false}
+	cases := []struct {
+		name    string
+		listing string
+		want    map[string]bool
+	}{
+		{"current Console", listing(true, true), current},
+		{"current Console, no key share listed", listing(false, true), current},
+		{"older Console", listing(false, false),
+			map[string]bool{"app-sse": true, "app-e2e": true, "app-unmarked": true, "app-unlisted": true, "archive": true}},
+	}
+	for _, c := range cases {
+		backend := agentBackendForTest(t, c.listing)
+		for selector, wantSSE := range c.want {
+			appID, appName := selector, ""
+			if selector == "archive" {
+				appID, appName = "", selector
+			}
+			target, err := backend.target(appName, "Development", appID, "read")
+			if err != nil {
+				t.Fatalf("%s, %s: %v", c.name, selector, err)
+			}
+			if target.sse != wantSSE {
+				t.Fatalf("%s, %s: sse = %t, want %t", c.name, selector, target.sse, wantSSE)
+			}
+		}
+	}
+}
