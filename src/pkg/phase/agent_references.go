@@ -44,8 +44,15 @@ type referenceResolver struct {
 	held    map[string]int
 	done    map[int]bool
 	read    map[string]*referencedEnvironment
-	lookups int
-	bytes   int
+	// followed is what each reference gave, by environment, path and key, at
+	// each depth: a deeper visit reaches the depth limit sooner.
+	followed map[string]map[int]followedReference
+	bytes    int
+}
+
+type followedReference struct {
+	value string
+	found bool
 }
 
 type referencedEnvironment struct {
@@ -65,13 +72,10 @@ func normalizeReferencePath(path string) string {
 	return "/" + strings.Join(strings.FieldsFunc(path, func(r rune) bool { return r == '/' }), "/")
 }
 
-// readable: the environment is listed and a grant allows reading it now. An
-// end-to-end encrypted environment must also come with its seed.
+// readable: the environment is listed, a grant allows reading it now, and the
+// Agent holds its seed.
 func (t agentTarget) readable() bool {
-	if !t.canRead || t.key.Environment.Name == "" {
-		return false
-	}
-	return t.sse || t.key.WrappedSeed != ""
+	return t.canRead && t.key.Environment.Name != "" && t.key.WrappedSeed != ""
 }
 
 // parseReference reads [app::][env.][path/]KEY.
@@ -99,6 +103,7 @@ func (b *AgentBackend) resolveReferences(ctx context.Context, target agentTarget
 	resolver := &referenceResolver{
 		backend: b, strict: strict, origin: environmentID(target), whole: whole, results: results,
 		held: make(map[string]int, len(results)), done: map[int]bool{}, read: map[string]*referencedEnvironment{},
+		followed: map[string]map[int]followedReference{},
 	}
 	for index, result := range results {
 		resolver.held[referenceKey(normalizeReferencePath(result.Path), result.Key)] = index
@@ -146,11 +151,7 @@ func (r *referenceResolver) resolve(ctx context.Context, value string, current a
 }
 
 func (r *referenceResolver) lookup(ctx context.Context, reference string, current agentTarget, visited map[string]bool) (string, bool, error) {
-	r.lookups++
-	switch {
-	case r.lookups > maxReferenceLookups:
-		return "", false, referencesStopped("one call resolves at most %d references", maxReferenceLookups)
-	case len(visited)+1 >= maxReferenceDepth:
+	if len(visited)+1 >= maxReferenceDepth {
 		return r.left(fmt.Errorf("reference ${%s} was not followed: a chain of references holds at most %d secrets", reference, maxReferenceDepth))
 	}
 	appName, crossApp, envName, path, key, err := parseReference(reference, current.env)
@@ -170,6 +171,25 @@ func (r *referenceResolver) lookup(ctx context.Context, reference string, curren
 	if visited[canonical] {
 		return "", false, fmt.Errorf("circular reference detected: ${%s}", reference)
 	}
+	depths, seen := r.followed[canonical]
+	if !seen {
+		if len(r.followed) >= maxReferenceLookups {
+			return "", false, referencesStopped("one call resolves at most %d references", maxReferenceLookups)
+		}
+		depths = map[int]followedReference{}
+		r.followed[canonical] = depths
+	}
+	if known, ok := depths[len(visited)]; ok {
+		return known.value, known.found, nil
+	}
+	value, found, err := r.follow(ctx, reference, target, id, canonical, path, key, visited)
+	if err == nil {
+		depths[len(visited)] = followedReference{value, found}
+	}
+	return value, found, err
+}
+
+func (r *referenceResolver) follow(ctx context.Context, reference string, target agentTarget, id, canonical, path, key string, visited map[string]bool) (string, bool, error) {
 	value, found := "", false
 	if index, held := r.held[referenceKey(path, key)]; held && id == r.origin {
 		if r.done[index] {
@@ -201,6 +221,7 @@ func (r *referenceResolver) lookup(ctx context.Context, reference string, curren
 			nested = map[string]bool{}
 		}
 		nested[canonical] = true
+		var err error
 		if value, err = r.resolve(ctx, value, target, nested); err != nil {
 			return "", false, err
 		}

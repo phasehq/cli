@@ -14,18 +14,20 @@ import (
 
 // referenceConsole holds an end-to-end encrypted app with two environments the
 // Workflow may read, one it may only write and one it was not granted, a
-// second end-to-end encrypted app and a server-side encrypted one. Its secrets
-// refer to each other.
+// second end-to-end encrypted app, a server-side encrypted one with an
+// environment it may read and one listed without a key, and a server-side
+// encrypted one whose grant blocks reads. Its secrets refer to each other.
 func referenceConsole(t *testing.T) *encryptedConsole {
 	t.Helper()
 	console := newEncryptedConsole(t)
 	development, staging, billing, preview := e2etest.NewEnvironment(), e2etest.NewEnvironment(), e2etest.NewEnvironment(), e2etest.NewEnvironment()
+	platform, shop := e2etest.NewEnvironment(), e2etest.NewEnvironment()
 	console.apps = []map[string]any{
 		listedApp("app-orders", "orders", "E2E", console.environment("Development", &development, true), console.environment("Staging", &staging, true),
 			console.environment("Preview", &preview, false)),
 		listedApp("app-billing", "billing", "E2E", console.environment("Development", &billing, true)),
-		listedApp("app-legacy", "legacy", "SSE", console.environment("Development", nil, false)),
-		listedAppWithAccess("app-shop", "shop", "SSE", "block", console.environment("Production", nil, false)),
+		listedApp("app-platform", "platform", "SSE", console.environment("Development", &platform, true), console.environment("Staging", nil, false)),
+		listedAppWithAccess("app-shop", "shop", "SSE", "block", console.environment("Production", &shop, false)),
 	}
 	console.vault.Add("app-orders", "Development",
 		development.Secret("s-host", "/", "HOST", "db.internal", "config"),
@@ -36,7 +38,9 @@ func referenceConsole(t *testing.T) *encryptedConsole {
 		development.Secret("s-staging-host", "/", "STAGING_HOST", "${staging.HOST}", "secret"),
 		development.Secret("s-nested", "/", "NESTED", "${Staging.CHAIN}", "secret"),
 		development.Secret("s-billing", "/", "BILLING", "key=${billing::development.API_KEY}", "secret"),
-		development.Secret("s-legacy", "/", "LEGACY", "${legacy::Development.CHAIN}", "secret"),
+		development.Secret("s-platform", "/", "PLATFORM", "${platform::Development.CHAIN}", "secret"),
+		development.Secret("s-platform-keyless", "/", "PLATFORM_KEYLESS", "${platform::Staging.TOKEN}", "secret"),
+		development.Secret("s-shop", "/", "SHOP", "${shop::Production.STRIPE_KEY}", "secret"),
 		development.Secret("s-folder", "/", "FOLDER", "${backend/DEEP}", "secret"),
 		development.Secret("s-cycle-a", "/", "CYCLE_A", "${CYCLE_B}", "secret"),
 		development.Secret("s-cycle-b", "/", "CYCLE_B", "x${CYCLE_A}", "secret"),
@@ -60,10 +64,12 @@ func referenceConsole(t *testing.T) *encryptedConsole {
 		staging.Secret("t-deep", "/backend", "DEEP", "staging-deep-value", "secret"),
 	)
 	console.vault.Add("app-billing", "Development", billing.Secret("b-api", "/", "API_KEY", "billing-api-value", "secret"))
-	console.plain["app-legacy/development"] = []map[string]any{
-		{"id": "l-token", "key": "TOKEN", "value": "legacy-token-value", "path": "/", "tags": []string{}, "type": "secret"},
-		{"id": "l-chain", "key": "CHAIN", "value": "${TOKEN}-suffix", "path": "/", "tags": []string{}, "type": "secret"},
-	}
+	console.vault.Add("app-platform", "Development",
+		platform.Secret("l-token", "/", "TOKEN", "platform-token-value", "secret"),
+		platform.Secret("l-chain", "/", "CHAIN", "${TOKEN}-suffix", "secret"),
+	)
+	console.vault.Add("app-platform", "Staging")
+	console.vault.Add("app-shop", "Production", shop.Secret("p-stripe", "/", "STRIPE_KEY", "stripe-live-value", "secret"))
 	return console
 }
 
@@ -80,25 +86,27 @@ func TestAgentResolvesReferencesOfAnEndToEndEncryptedApp(t *testing.T) {
 		got[secret.Key] = secret
 	}
 	for key, want := range map[string]string{
-		"DSN":           "postgres://p4ss-live-value@db.internal/app",
-		"STAGING_URL":   "https://staging.internal",
-		"STAGING_HOST":  "staging-db.internal",
-		"NESTED":        "https://staging.internal/staging-deep-value",
-		"BILLING":       "key=billing-api-value",
-		"LEGACY":        "legacy-token-value-suffix",
-		"FOLDER":        "dev-deep-value",
-		"CYCLE_A":       "${CYCLE_B}",
-		"CYCLE_B":       "x${CYCLE_A}",
-		"MISSING":       "${NOPE}|${staging.NOPE}",
-		"FORBIDDEN":     "${production.KEY}",
-		"FORBIDDEN_TOO": "${production.OTHER}",
-		"WRITE_ONLY":    "${preview.KEY}",
-		"SLASHES":       "dev-api-token|db.internal",
-		"MIXED_CASE":    "p4ss-live-value",
-		"SPACED":        "db.internal",
-		"UNKNOWN_APP":   "${nowhere::dev.KEY}",
-		"INVALID":       "${billing::KEY}",
-		"PLAIN":         "no references",
+		"DSN":              "postgres://p4ss-live-value@db.internal/app",
+		"STAGING_URL":      "https://staging.internal",
+		"STAGING_HOST":     "staging-db.internal",
+		"NESTED":           "https://staging.internal/staging-deep-value",
+		"BILLING":          "key=billing-api-value",
+		"PLATFORM":         "platform-token-value-suffix",
+		"PLATFORM_KEYLESS": "${platform::Staging.TOKEN}",
+		"SHOP":             "${shop::Production.STRIPE_KEY}",
+		"FOLDER":           "dev-deep-value",
+		"CYCLE_A":          "${CYCLE_B}",
+		"CYCLE_B":          "x${CYCLE_A}",
+		"MISSING":          "${NOPE}|${staging.NOPE}",
+		"FORBIDDEN":        "${production.KEY}",
+		"FORBIDDEN_TOO":    "${production.OTHER}",
+		"WRITE_ONLY":       "${preview.KEY}",
+		"SLASHES":          "dev-api-token|db.internal",
+		"MIXED_CASE":       "p4ss-live-value",
+		"SPACED":           "db.internal",
+		"UNKNOWN_APP":      "${nowhere::dev.KEY}",
+		"INVALID":          "${billing::KEY}",
+		"PLAIN":            "no references",
 	} {
 		if got[key].Value != want {
 			t.Fatalf("%s = %q, want %q", key, got[key].Value, want)
@@ -114,8 +122,9 @@ func TestAgentResolvesReferencesOfAnEndToEndEncryptedApp(t *testing.T) {
 
 	// Each path a reference names is read once, and what the command read is
 	// not read again. An environment the listing gives this Workflow no way
-	// to read is not asked for: neither one it was not granted nor one it may
-	// only write.
+	// to read is not asked for: one it was not granted, one it may only
+	// write, one whose grant blocks reads, and one it holds no key for. A
+	// server-side encrypted app is read the same way.
 	reads := map[string]int{}
 	for _, call := range console.vault.TakeCalls() {
 		if call.Method != "GET" || call.Header.Get("KeyDigest") != "" {
@@ -126,7 +135,7 @@ func TestAgentResolvesReferencesOfAnEndToEndEncryptedApp(t *testing.T) {
 	want := map[string]int{
 		"app-orders/development/": 1, "app-orders/development/backend": 1, "app-orders/development/backend/api": 1,
 		"app-orders/staging/": 1, "app-orders/staging/backend": 1,
-		"app-billing/development/": 1,
+		"app-billing/development/": 1, "app-platform/development/": 1,
 	}
 	if len(reads) != len(want) {
 		t.Fatalf("reads = %v", reads)
@@ -136,8 +145,7 @@ func TestAgentResolvesReferencesOfAnEndToEndEncryptedApp(t *testing.T) {
 			t.Fatalf("reads = %v", reads)
 		}
 	}
-	// A server-side encrypted environment is read as stored, where it always was.
-	if plain := console.takePlainCalls(); len(plain) != 1 || plain[0] != "GET app_id=app-legacy&env=Development&path=%2F&raw=true" {
+	if plain := console.takePlainCalls(); len(plain) != 0 {
 		t.Fatalf("plaintext calls = %v", plain)
 	}
 
@@ -163,12 +171,14 @@ func TestAgentReferenceFailuresAreErrorsWhenAsked(t *testing.T) {
 	console := referenceConsole(t)
 	backend := console.backend()
 	for key, want := range map[string]string{
-		"CYCLE_A":     "failed to resolve references in key CYCLE_A: circular reference detected: ${CYCLE_B}",
-		"MISSING":     `failed to resolve references in key MISSING: reference ${NOPE} could not be resolved: key "NOPE" not found in app "orders" env "Development" path "/"`,
-		"FORBIDDEN":   `failed to resolve references in key FORBIDDEN: failed to fetch referenced secrets for app "orders" env "production": This Workflow has no access`,
-		"WRITE_ONLY":  `failed to resolve references in key WRITE_ONLY: failed to fetch referenced secrets for app "orders" env "Preview": This Workflow may write the secrets of orders (Preview) but not read them`,
-		"UNKNOWN_APP": `failed to resolve references in key UNKNOWN_APP: failed to fetch referenced secrets for app "nowhere" env "dev": No app named "nowhere"`,
-		"INVALID":     "failed to resolve references in key INVALID: failed to resolve reference ${billing::KEY}: invalid reference 'billing::KEY': cross-app references must specify an environment",
+		"CYCLE_A":          "failed to resolve references in key CYCLE_A: circular reference detected: ${CYCLE_B}",
+		"MISSING":          `failed to resolve references in key MISSING: reference ${NOPE} could not be resolved: key "NOPE" not found in app "orders" env "Development" path "/"`,
+		"FORBIDDEN":        `failed to resolve references in key FORBIDDEN: failed to fetch referenced secrets for app "orders" env "production": This Workflow has no access`,
+		"WRITE_ONLY":       `failed to resolve references in key WRITE_ONLY: failed to fetch referenced secrets for app "orders" env "Preview": This Workflow may write the secrets of orders (Preview) but not read them`,
+		"UNKNOWN_APP":      `failed to resolve references in key UNKNOWN_APP: failed to fetch referenced secrets for app "nowhere" env "dev": No app named "nowhere"`,
+		"SHOP":             `failed to resolve references in key SHOP: failed to fetch referenced secrets for app "shop" env "Production": This Workflow may write the secrets of shop (Production) but not read them`,
+		"PLATFORM_KEYLESS": `failed to resolve references in key PLATFORM_KEYLESS: failed to fetch referenced secrets for app "platform" env "Staging": This Agent holds no key for the secrets of platform (Staging)`,
+		"INVALID":          "failed to resolve references in key INVALID: failed to resolve reference ${billing::KEY}: invalid reference 'billing::KEY': cross-app references must specify an environment",
 	} {
 		secrets, err := backend.Get(sdk.GetOptions{AppID: "app-orders", Keys: []string{key}, FailOnReferenceResolutionError: true})
 		if err == nil || !strings.HasPrefix(err.Error(), want) || secrets != nil {
@@ -225,7 +235,8 @@ func TestAgentReferenceResolutionIsBounded(t *testing.T) {
 	console.apps = []map[string]any{listedApp("app-orders", "orders", "E2E", console.environment("Development", &development, true))}
 	stored := []e2etest.Secret{
 		development.Secret("s-host", "/", "HOST", "db", "config"),
-		development.Secret("s-many", "/", "MANY", strings.Repeat("${HOST}", maxReferenceLookups+50), "secret"),
+		development.Secret("s-repeated", "/", "REPEATED", strings.Repeat("${HOST}", maxReferenceLookups+50), "secret"),
+		development.Secret("s-many", "/", "MANY", distinctReferences(maxReferenceLookups+50), "secret"),
 		development.Secret("s-double-0", "/", "DOUBLE_0", "x", "secret"),
 	}
 	chain := func(name string, below int) {
@@ -272,10 +283,15 @@ func TestAgentReferenceResolutionIsBounded(t *testing.T) {
 		t.Fatalf("a chain one secret too long, when asked: %v", err)
 	}
 
-	for _, key := range []string{"MANY", "DOUBLE_20"} {
-		if _, err := read(key, false); err == nil || !strings.Contains(err.Error(), "one call resolves at most 10000 references") {
-			t.Fatalf("%s: more references than one read resolves: %v", key, err)
-		}
+	if _, err := read("MANY", false); err == nil || !strings.Contains(err.Error(), "one call resolves at most 10000 references") {
+		t.Fatalf("more references than one read resolves: %v", err)
+	}
+	// A reference visited again is not followed again.
+	if value, err := read("REPEATED", false); err != nil || value != strings.Repeat("db", maxReferenceLookups+50) {
+		t.Fatalf("one reference held many times: %.40q, %v", value, err)
+	}
+	if value, err := read("DOUBLE_20", false); err != nil || value != strings.Repeat("x", 1<<20) {
+		t.Fatalf("references that double at each level: %.40q, %v", value, err)
 	}
 
 	console.vault.TakeCalls()
@@ -285,6 +301,14 @@ func TestAgentReferenceResolutionIsBounded(t *testing.T) {
 	if calls := console.vault.TakeCalls(); len(calls) != 1+maxReferenceReads {
 		t.Fatalf("%d calls for one read", len(calls))
 	}
+}
+
+func distinctReferences(count int) string {
+	var references strings.Builder
+	for index := 0; index < count; index++ {
+		fmt.Fprintf(&references, "${K_%d}", index)
+	}
+	return references.String()
 }
 
 func wholeEnvironment(t *testing.T, values ...string) (*encryptedConsole, func() ([]sdk.SecretResult, error)) {
@@ -335,7 +359,7 @@ func TestAgentNeverReadsAResolvedValueAsAReference(t *testing.T) {
 func TestAgentReferenceLimitsFailAWholeRead(t *testing.T) {
 	_, read := wholeEnvironment(t,
 		"HOST", "db",
-		"BANNER", strings.Repeat("${HOST}", maxReferenceLookups+1),
+		"BANNER", distinctReferences(maxReferenceLookups+1),
 		"DSN", "postgres://${HOST}/app",
 	)
 	if _, err := read(); err == nil || !strings.Contains(err.Error(), "one call resolves at most 10000 references") {
@@ -349,6 +373,40 @@ func TestAgentReferenceLimitsFailAWholeRead(t *testing.T) {
 	_, read = wholeEnvironment(t, doubling...)
 	if _, err := read(); err == nil || !strings.Contains(err.Error(), "one call resolves at most 16 MiB of referenced values") {
 		t.Fatalf("a read past the size limit: %v", err)
+	}
+}
+
+// A reference is followed once however many values hold it, so a server-side
+// encrypted app the Console resolved before reads here too, in any row order.
+func TestAgentFollowsASharedReferenceOnce(t *testing.T) {
+	console := newEncryptedConsole(t)
+	development, staging := e2etest.NewEnvironment(), e2etest.NewEnvironment()
+	console.apps = []map[string]any{listedApp("app-shop", "shop", "SSE",
+		console.environment("Development", &development, true), console.environment("Staging", &staging, true))}
+	var stored []e2etest.Secret
+	for index := 0; index < 2000; index++ {
+		stored = append(stored, development.Secret(fmt.Sprintf("s-svc-%d", index), "/", fmt.Sprintf("SVC_%d_URL", index), "${DSN}|${staging.DSN}", "secret"))
+	}
+	stored = append(stored,
+		development.Secret("s-dsn", "/", "DSN", "${HOST}:${PORT}/${DB}", "secret"),
+		development.Secret("s-host", "/", "HOST", "db", "config"),
+		development.Secret("s-port", "/", "PORT", "5432", "config"),
+		development.Secret("s-db", "/", "DB", "app", "config"))
+	console.vault.Add("app-shop", "Development", stored...)
+	console.vault.Add("app-shop", "Staging",
+		staging.Secret("t-dsn", "/", "DSN", "${HOST}:${PORT}/${DB}", "secret"),
+		staging.Secret("t-host", "/", "HOST", "staging-db", "config"),
+		staging.Secret("t-port", "/", "PORT", "5432", "config"),
+		staging.Secret("t-db", "/", "DB", "app", "config"))
+
+	secrets, err := console.backend().Get(sdk.GetOptions{AppID: "app-shop", Path: "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range secrets {
+		if strings.HasPrefix(secret.Key, "SVC_") && secret.Value != "db:5432/app|staging-db:5432/app" {
+			t.Fatalf("%s = %q", secret.Key, secret.Value)
+		}
 	}
 }
 
@@ -393,8 +451,10 @@ func TestAgentDoesNotWriteAReferenceItCannotRead(t *testing.T) {
 		"x${nowhere::dev.KEY}":      "agent_reference_not_readable",
 		"${billing::KEY}":           "agent_reference_not_readable",
 		"${HOST}-${production.KEY}": "agent_reference_not_readable",
-		// Listed, but its grant blocks reads: a server-side encrypted app.
+		// Server-side encrypted apps: listed, but its grant blocks reads, or
+		// listed without a key.
 		"${shop::Production.STRIPE_KEY}": "agent_reference_not_readable",
+		"${platform::Staging.TOKEN}":     "agent_reference_not_readable",
 		many:                             "agent_too_many_references",
 	} {
 		console.vault.TakeCalls()
@@ -408,9 +468,30 @@ func TestAgentDoesNotWriteAReferenceItCannotRead(t *testing.T) {
 			t.Fatalf("%.40q: %d calls were made", value, len(calls))
 		}
 	}
-	for _, value := range []string{"${HOST}", "${staging.URL}/${backend/DEEP}", "${billing::development.API_KEY}", "${legacy::Development.TOKEN}", "plain"} {
+	for _, value := range []string{"${HOST}", "${staging.URL}/${backend/DEEP}", "${billing::development.API_KEY}", "${platform::Development.TOKEN}", "plain"} {
 		if err := update(value); err != nil {
 			t.Fatalf("update %q: %v", value, err)
 		}
+	}
+	// A write to a server-side encrypted app is checked here as well.
+	console.vault.TakeCalls()
+	var refusal *agentapi.AppSecretsError
+	err := backend.Create(sdk.CreateOptions{AppID: "app-platform", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "${shop::Production.STRIPE_KEY}${orders::Staging.URL}"}}})
+	if !errors.As(err, &refusal) || refusal.Code != "agent_reference_not_readable" || len(console.vault.TakeCalls()) != 0 ||
+		refusal.Message != "A value refers to a secret in an environment this Agent cannot read." {
+		t.Fatalf("a write to a server-side encrypted app: %v", err)
+	}
+	// The Console cannot follow a reference into an end-to-end encrypted app to
+	// check it, even one this Agent may read.
+	err = backend.Create(sdk.CreateOptions{AppID: "app-platform", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "${CHAIN}/${orders::Staging.URL}"}}})
+	if !errors.As(err, &refusal) || refusal.Code != "agent_reference_not_readable" || len(console.vault.TakeCalls()) != 0 ||
+		refusal.Message != "A value in platform cannot refer to orders (Staging). The secrets of orders are end-to-end encrypted, so the Console cannot check this reference." {
+		t.Fatalf("a write to a server-side encrypted app: %v", err)
+	}
+	if err := backend.Create(sdk.CreateOptions{AppID: "app-platform", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "${CHAIN}/${platform::Development.TOKEN}"}}}); err != nil {
+		t.Fatalf("a write to a server-side encrypted app: %v", err)
+	}
+	if plain := console.takePlainCalls(); len(plain) != 0 {
+		t.Fatalf("plaintext calls = %v", plain)
 	}
 }

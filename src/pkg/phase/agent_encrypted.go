@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/phasehq/cli/internal/agentapi"
@@ -131,15 +132,18 @@ func (b *AgentBackend) checkWrittenReferences(target agentTarget, value string) 
 	refuse := func(status int, code, message string) error {
 		return &AgentRefusal{&agentapi.AppSecretsError{StatusCode: status, Code: code, Message: message}}
 	}
-	references := map[string]bool{}
+	// In the order written, as the Console checks them.
+	references := []string{}
 	for _, match := range secretReference.FindAllStringSubmatch(value, -1) {
-		references[match[1]] = true
+		if !slices.Contains(references, match[1]) {
+			references = append(references, match[1])
+		}
+		if len(references) > maxWrittenReferences {
+			return refuse(http.StatusBadRequest, "agent_too_many_references",
+				fmt.Sprintf("A value can hold at most %d different secret references.", maxWrittenReferences))
+		}
 	}
-	if len(references) > maxWrittenReferences {
-		return refuse(http.StatusBadRequest, "agent_too_many_references",
-			fmt.Sprintf("A value can hold at most %d different secret references.", maxWrittenReferences))
-	}
-	for reference := range references {
+	for _, reference := range references {
 		appName, crossApp, envName, _, _, err := parseReference(reference, target.env)
 		appID := target.appID
 		if crossApp {
@@ -149,6 +153,13 @@ func (b *AgentBackend) checkWrittenReferences(target agentTarget, value string) 
 		if err != nil || lookupErr != nil || !referenced.readable() {
 			return refuse(http.StatusForbidden, "agent_reference_not_readable",
 				"A value refers to a secret in an environment this Agent cannot read.")
+		}
+		// The Console checks a write to a server-side encrypted app by following
+		// each reference, which it cannot do in an end-to-end encrypted app.
+		if target.encryption == agentapi.AppEncryptionSSE && referenced.encryption == agentapi.AppEncryptionE2E {
+			return refuse(http.StatusForbidden, "agent_reference_not_readable",
+				fmt.Sprintf("A value in %s cannot refer to %s (%s). The secrets of %s are end-to-end encrypted, so the Console cannot check this reference.",
+					target.appLabel, referenced.appLabel, referenced.envLabel, referenced.appLabel))
 		}
 	}
 	return nil

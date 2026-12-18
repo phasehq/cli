@@ -14,11 +14,11 @@ import (
 	sdkagents "github.com/phasehq/cli/internal/agentsdk"
 )
 
-// App secrets are read and written with the Agent token: through the
-// Console's plaintext secrets API for a server-side encrypted app, and as
-// ciphertext through its end-to-end secrets API for any other. The Console
-// checks the Workflow's app Connections on every call, so expiry and
-// revocation take effect on the next one.
+// App secrets are read and written with the Agent token: as ciphertext
+// through the Console's end-to-end secrets API, or through its plaintext
+// secrets API when the Console predates end-to-end encrypted apps for Agents.
+// The Console checks the Workflow's app Connections on every call, so expiry
+// and revocation take effect on the next one.
 
 // maxRefusalRequestBytes bounds the ready-to-send request a refusal may carry.
 const maxRefusalRequestBytes = 16 << 10

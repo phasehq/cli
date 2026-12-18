@@ -18,8 +18,9 @@ import (
 )
 
 // encryptedConsole is a Console for an Agent login: the access listing, the
-// end-to-end secrets API keeping ciphertext, and the plaintext secrets API for
-// the server-side encrypted environments it was given.
+// end-to-end secrets API keeping ciphertext, and the plaintext secrets API,
+// which an older Console serves Agents through, for the environments it was
+// given.
 type encryptedConsole struct {
 	t     *testing.T
 	agent e2etest.AgentKey
@@ -27,8 +28,8 @@ type encryptedConsole struct {
 	// apps is the listing, and share the key share it carries.
 	apps  []map[string]any
 	share string
-	// plain holds the secrets of server-side encrypted environments, by
-	// "<app id>/<environment name in lower case>".
+	// plain holds what the plaintext API serves, by "<app id>/<environment
+	// name in lower case>".
 	plain map[string][]map[string]any
 
 	mu         sync.Mutex
@@ -343,14 +344,14 @@ func TestAgentWithoutTheSeedWritesAndDoesNotRead(t *testing.T) {
 }
 
 // Without a key for the environment a call still goes to the Console, which
-// decides it and says how to ask. It goes to the end-to-end API, with no
-// secret in it, unless the listing says the Console decrypts the app.
+// decides it and says how to ask. It goes to the end-to-end API with no secret
+// in it, whoever decrypts the app.
 func TestAgentWithoutAKeyStillAsksTheConsole(t *testing.T) {
 	console := newEncryptedConsole(t)
 	development := e2etest.NewEnvironment()
 	console.apps = []map[string]any{
 		listedApp("app-orders", "orders", "E2E", console.environment("Development", &development, true), console.environment("Staging", nil, false)),
-		listedApp("app-legacy", "legacy", "SSE", console.environment("Development", nil, false)),
+		listedApp("app-shop", "shop", "SSE", console.environment("Development", nil, false)),
 	}
 	console.vault.Add("app-orders", "Staging")
 	backend := console.backend()
@@ -386,23 +387,31 @@ func TestAgentWithoutAKeyStillAsksTheConsole(t *testing.T) {
 			t.Fatalf("%s: calls = %+v", name, calls)
 		}
 	}
+	// So is an environment of a server-side encrypted app, listed or not.
+	for _, env := range []string{"development", "production"} {
+		var refusal *AgentRefusal
+		if _, err := backend.Get(sdk.GetOptions{AppID: "app-shop", EnvName: env}); !errors.As(err, &refusal) || refusal.Code != "agent_grant_missing" {
+			t.Fatalf("%s of a server-side encrypted app without a key: %v", env, err)
+		}
+		if err := backend.Create(sdk.CreateOptions{AppID: "app-shop", EnvName: env, KeyValuePairs: []sdk.KeyValuePair{value}}); err == nil {
+			t.Fatalf("%s of a server-side encrypted app without a key: a create passed", env)
+		}
+		calls := console.vault.TakeCalls()
+		if len(calls) != 2 || calls[0].Query.Get("app_id") != "app-shop" || calls[1].Body != `{"secrets":[]}` {
+			t.Fatalf("%s of a server-side encrypted app without a key: calls = %+v", env, calls)
+		}
+	}
 	if plain := console.takePlainCalls(); len(plain) != 0 {
-		t.Fatalf("a value went to the plaintext API for an app not known to be server-side encrypted: %v", plain)
-	}
-
-	// An environment of a server-side encrypted app that is not listed is asked for where it always was.
-	if _, err := backend.Get(sdk.GetOptions{AppID: "app-legacy", EnvName: "production"}); err == nil {
-		t.Fatal("an environment that is not granted was read")
-	}
-	if plain, sealed := console.takePlainCalls(), console.vault.TakeCalls(); len(plain) != 1 || len(sealed) != 0 {
-		t.Fatalf("plaintext calls = %v, end-to-end calls = %d", plain, len(sealed))
+		t.Fatalf("a call went to the plaintext API: %v", plain)
 	}
 }
 
-// Only an app the listing says is "SSE", spelt exactly so, is sent anything
-// in the clear.
-func TestAgentSendsPlaintextOnlyForAnAppListedAsSSE(t *testing.T) {
-	for name, encryption := range map[string]any{"absent": nil, "empty": "", "lower case": "sse", "trailing space": "SSE ", "unknown": "AES"} {
+// A Console that serves end-to-end encrypted apps to Agents is sent nothing in
+// the clear, whatever the listing says of an app's encryption.
+func TestAgentSendsNoPlaintextToACurrentConsole(t *testing.T) {
+	for name, encryption := range map[string]any{
+		"SSE": "SSE", "E2E": "E2E", "absent": nil, "empty": "", "lower case": "sse", "trailing space": "SSE ", "unknown": "AES",
+	} {
 		t.Run(name, func(t *testing.T) {
 			console := newEncryptedConsole(t)
 			app := listedApp("app-orders", "orders", "", console.environment("Development", nil, false))
@@ -418,16 +427,17 @@ func TestAgentSendsPlaintextOnlyForAnAppListedAsSSE(t *testing.T) {
 			}
 			backend := console.backend()
 
+			_, readErr := backend.Get(sdk.GetOptions{AppID: "app-orders"})
 			createErr := backend.Create(sdk.CreateOptions{AppID: "app-orders", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "new-value"}}})
 			updateErr := backend.Update(sdk.UpdateOptions{AppID: "app-orders", Key: "API_KEY", Value: "rotated-value"})
-			if createErr == nil || updateErr == nil {
-				t.Fatalf("a write without a key passed: create %v, update %v", createErr, updateErr)
+			if readErr == nil || createErr == nil || updateErr == nil {
+				t.Fatalf("a call without a key passed: read %v, create %v, update %v", readErr, createErr, updateErr)
 			}
 			if plain := console.takePlainCalls(); len(plain) != 0 {
 				t.Fatalf("the plaintext API was sent %v", plain)
 			}
 			sealed := console.vault.TakeCalls()
-			if len(sealed) != 2 {
+			if len(sealed) != 3 {
 				t.Fatalf("%d calls to the end-to-end API", len(sealed))
 			}
 			for _, call := range sealed {
@@ -458,47 +468,134 @@ func TestEnvironmentKeyIsNotPrinted(t *testing.T) {
 	}
 }
 
-func TestAgentUserDataReflectsTheListingAndTheConsoleStillDecryptsItsOwnApps(t *testing.T) {
+// A server-side encrypted app is listed with the Agent's copies of its
+// environment keys, as an end-to-end encrypted one is, and read and written
+// the same way: ciphertext to the end-to-end API, with references resolved
+// here, into either kind of app.
+func TestAgentUsesAServerSideEncryptedAppEndToEnd(t *testing.T) {
 	console := newEncryptedConsole(t)
-	development := e2etest.NewEnvironment()
-	listed := console.environment("Development", &development, true)
+	orders, shop := e2etest.NewEnvironment(), e2etest.NewEnvironment()
+	listedShop := console.environment("Development", &shop, true)
 	console.apps = []map[string]any{
-		listedApp("app-orders", "orders", "E2E", listed),
-		listedApp("app-legacy", "legacy", "SSE", console.environment("Development", nil, false)),
+		listedApp("app-orders", "orders", "E2E", console.environment("Development", &orders, true)),
+		listedApp("app-shop", "shop", "SSE", listedShop),
 	}
-	console.plain["app-legacy/development"] = []map[string]any{
-		{"id": "s-ref", "key": "DSN", "value": "${TOKEN}", "path": "/", "tags": []string{}, "type": "config"},
+	console.vault.Add("app-orders", "Development", orders.Secret("o-token", "/", "TOKEN", "orders-token-value", "secret"))
+	console.vault.Add("app-shop", "Development",
+		shop.Secret("s-token", "/", "TOKEN", "shop-token-value", "secret"),
+		shop.Secret("s-dsn", "/", "DSN", "${TOKEN}|${orders::Development.TOKEN}", "config"))
+	// The plaintext API would answer if it were asked.
+	console.plain["app-shop/development"] = []map[string]any{
+		{"id": "s-dsn", "key": "DSN", "value": "resolved-by-the-console", "path": "/", "tags": []string{}, "type": "config"},
 	}
 	backend := console.backend()
+	held := func() map[string]e2etest.Secret {
+		byKey := map[string]e2etest.Secret{}
+		for _, secret := range console.vault.Secrets("app-shop", "Development") {
+			byKey[shop.Open(secret.Key)] = secret
+		}
+		return byKey
+	}
 
 	data, err := UserData(backend)
 	if err != nil {
 		t.Fatal(err)
 	}
-	orders, legacy := data.Apps[0], data.Apps[1]
-	if key := orders.EnvironmentKeys[0]; orders.Encryption != "E2E" || key.IdentityKey != development.PublicKey ||
-		key.WrappedSeed != listed["wrappedSeed"] || key.WrappedSalt != listed["wrappedSalt"] {
-		t.Fatalf("an end-to-end encrypted app = %s without its environment key", orders.Encryption)
-	}
-	if key := legacy.EnvironmentKeys[0]; legacy.Encryption != "SSE" || key.IdentityKey != "" || key.WrappedSeed != "" || key.WrappedSalt != "" ||
-		data.WrappedKeyShare != "" {
-		t.Fatalf("a server-side encrypted app = %s", legacy.Encryption)
+	listed := data.Apps[1]
+	if key := listed.EnvironmentKeys[0]; listed.Encryption != "SSE" || key.IdentityKey != shop.PublicKey ||
+		key.WrappedSeed != listedShop["wrappedSeed"] || key.WrappedSalt != listedShop["wrappedSalt"] || data.WrappedKeyShare != "" {
+		t.Fatalf("a server-side encrypted app = %s without its environment key", listed.Encryption)
 	}
 
-	// What the Console answers is what is returned: references are its to resolve.
-	secrets, err := backend.Get(sdk.GetOptions{AppID: "app-legacy"})
-	if err != nil || len(secrets) != 1 || secrets[0].Value != "${TOKEN}" || secrets[0].Type != "config" {
-		t.Fatalf("read of a server-side encrypted app = %+v, %v", len(secrets), err)
+	secrets, err := backend.Get(sdk.GetOptions{AppID: "app-shop", Keys: []string{"DSN"}})
+	if err != nil || len(secrets) != 1 || secrets[0].Value != "shop-token-value|orders-token-value" || secrets[0].Type != "secret" {
+		t.Fatalf("read of a server-side encrypted app = %d secrets, %v", len(secrets), err)
 	}
-	if err := backend.Create(sdk.CreateOptions{AppID: "app-legacy", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "new-value"}}}); err != nil {
+	if calls := console.vault.TakeCalls(); len(calls) != 3 || calls[0].Header.Get("KeyDigest") != shop.Digest("DSN") {
+		t.Fatalf("read calls = %d", len(calls))
+	}
+
+	// The Console cannot follow a reference into an end-to-end encrypted app to
+	// check the write, so it is refused here.
+	var refusal *AgentRefusal
+	err = backend.Create(sdk.CreateOptions{AppID: "app-shop", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "new-${orders::Development.TOKEN}"}}})
+	if !errors.As(err, &refusal) || refusal.Code != "agent_reference_not_readable" || !strings.Contains(err.Error(), "The secrets of orders are end-to-end encrypted") ||
+		len(console.vault.TakeCalls()) != 0 {
+		t.Fatalf("a reference into an end-to-end encrypted app: %v", err)
+	}
+	if err := backend.Create(sdk.CreateOptions{AppID: "app-shop", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "new-${TOKEN}"}}}); err != nil {
 		t.Fatal(err)
 	}
-	plain := console.takePlainCalls()
-	if len(plain) != 2 || plain[0] != "GET app_id=app-legacy&env=Development" ||
-		plain[1] != `POST app_id=app-legacy&env=Development {"secrets":[{"key":"NEW","value":"new-value","path":"/"}]}` {
+	if created := held()["NEW"]; shop.Open(created.Value) != "new-${TOKEN}" || created.KeyDigest != shop.Digest("NEW") || created.Path != "/" {
+		t.Fatalf("the Console holds %+v", created.Path)
+	}
+	if err := backend.Update(sdk.UpdateOptions{AppID: "app-shop", Key: "TOKEN", Value: "rotated-value"}); err != nil {
+		t.Fatal(err)
+	}
+	if updated := held()["TOKEN"]; shop.Open(updated.Value) != "rotated-value" || updated.ID != "s-token" {
+		t.Fatalf("after an update the Console holds %s", updated.ID)
+	}
+	if missing, err := backend.Delete(sdk.DeleteOptions{AppID: "app-shop", KeysToDelete: []string{"NEW"}}); err != nil || len(missing) != 0 || len(held()) != 2 {
+		t.Fatalf("delete: missing=%v held=%d err=%v", missing, len(held()), err)
+	}
+	for _, call := range console.vault.TakeCalls() {
+		for _, plain := range []string{"new-${TOKEN}", "rotated-value", `"NEW"`, `"TOKEN"`} {
+			if strings.Contains(call.Body, plain) {
+				t.Fatalf("%s carried %q in the clear", call.Method, plain)
+			}
+		}
+	}
+	if plain := console.takePlainCalls(); len(plain) != 0 {
+		t.Fatalf("a server-side encrypted app was sent to the plaintext API: %v", plain)
+	}
+}
+
+// A Console whose listing carries neither the Agent's key share nor an app's
+// encryption predates end-to-end encrypted apps for Agents. Every app is read
+// and written through its plaintext API, which resolves references itself,
+// and nothing goes to its end-to-end API.
+func TestAgentUsesTheServerSideAPIOfAnOlderConsole(t *testing.T) {
+	console := newEncryptedConsole(t)
+	console.share = ""
+	app := listedApp("app-shop", "shop", "", console.environment("Development", nil, false))
+	delete(app, "encryption")
+	console.apps = []map[string]any{app}
+	console.plain["app-shop/development"] = []map[string]any{
+		{"id": "s-dsn", "key": "DSN", "value": "${TOKEN}", "path": "/", "tags": []string{}, "type": "config"},
+	}
+	backend := console.backend()
+
+	// What the Console answers is what is returned: references are its to resolve.
+	secrets, err := backend.Get(sdk.GetOptions{AppID: "app-shop"})
+	if err != nil || len(secrets) != 1 || secrets[0].Value != "${TOKEN}" || secrets[0].Type != "config" {
+		t.Fatalf("read = %d secrets, %v", len(secrets), err)
+	}
+	if err := backend.Create(sdk.CreateOptions{AppID: "app-shop", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "${production.KEY}"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.Update(sdk.UpdateOptions{AppID: "app-shop", Key: "DSN", Value: "rotated-value"}); err != nil {
+		t.Fatal(err)
+	}
+	if missing, err := backend.Delete(sdk.DeleteOptions{AppID: "app-shop", KeysToDelete: []string{"DSN"}}); err != nil || len(missing) != 0 {
+		t.Fatalf("delete: missing=%v err=%v", missing, err)
+	}
+	// An app that is not listed is asked for there too.
+	if _, err := backend.Get(sdk.GetOptions{AppID: "app-unknown", EnvName: "production"}); err == nil {
+		t.Fatal("an app that is not granted was read")
+	}
+	want := []string{
+		"GET app_id=app-shop&env=Development",
+		`POST app_id=app-shop&env=Development {"secrets":[{"key":"NEW","value":"${production.KEY}","path":"/"}]}`,
+		"GET app_id=app-shop&env=Development&key=DSN&raw=true",
+		`PUT app_id=app-shop&env=Development {"secrets":[{"id":"s-dsn","value":"rotated-value"}]}`,
+		"GET app_id=app-shop&env=Development&raw=true",
+		`DELETE app_id=app-shop&env=Development {"secrets":["s-dsn"]}`,
+		"GET app_id=app-unknown&env=production",
+	}
+	if plain := console.takePlainCalls(); !reflect.DeepEqual(plain, want) {
 		t.Fatalf("plaintext calls = %v", plain)
 	}
 	if sealed := console.vault.TakeCalls(); len(sealed) != 0 {
-		t.Fatalf("a server-side encrypted app was sent to the end-to-end API %d times", len(sealed))
+		t.Fatalf("an older Console was sent to the end-to-end API %d times", len(sealed))
 	}
 }

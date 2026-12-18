@@ -22,8 +22,9 @@ import (
 
 // AgentBackend serves the secrets commands for an Agent token. It writes
 // nothing to disk: every call goes to the Console, which checks the Workflow's
-// app Connections each time. The secrets of an end-to-end encrypted app are
-// encrypted and decrypted here, with keys held in memory only.
+// app Connections each time. Secrets are encrypted and decrypted here, with
+// keys held in memory only, unless the Console predates end-to-end encrypted
+// apps for Agents.
 type AgentBackend struct {
 	client *agentapi.Client
 	// userData is the app access listing in the SDK's shape, read once per
@@ -59,10 +60,9 @@ func (b *AgentBackend) SecretID(result sdk.SecretResult) string {
 type agentTarget struct {
 	appID, env         string
 	appLabel, envLabel string
-	// sse is true for an app listed as "SSE", and for every app when the
-	// Console predates end-to-end encrypted apps for Agents.
-	sse bool
-	key misc.EnvironmentKey
+	// encryption is the app's as listed. It does not choose the API.
+	encryption string
+	key        misc.EnvironmentKey
 	// canRead: a listed grant lets this Workflow read the environment now.
 	canRead bool
 }
@@ -193,12 +193,12 @@ func (b *AgentBackend) target(appName, envName, appID, access string) (agentTarg
 	}
 	if app == nil {
 		if appID != "" {
-			return agentTarget{appID: appID, env: envName, appLabel: appID, envLabel: envName, sse: b.legacyConsole}, nil
+			return agentTarget{appID: appID, env: envName, appLabel: appID, envLabel: envName}, nil
 		}
 		// An expired grant is still addressed by its app ID, so the Agent gets
 		// the Console's refusal and its renew request.
 		if expired, ok := b.expiredApp(appName); ok {
-			return agentTarget{appID: expired.App.ID, env: envName, appLabel: expired.App.Name, envLabel: envName, sse: b.legacyConsole}, nil
+			return agentTarget{appID: expired.App.ID, env: envName, appLabel: expired.App.Name, envLabel: envName}, nil
 		}
 		return agentTarget{}, &AgentRefusal{&agentapi.AppSecretsError{
 			Code: "agent_grant_missing",
@@ -208,10 +208,7 @@ func (b *AgentBackend) target(appName, envName, appID, access string) (agentTarg
 			Request: appAccessRequest(appName, envName, access),
 		}}
 	}
-	target := agentTarget{
-		appID: app.ID, env: envName, appLabel: app.Name, envLabel: envName,
-		sse: b.legacyConsole || app.Encryption == agentapi.AppEncryptionSSE,
-	}
+	target := agentTarget{appID: app.ID, env: envName, appLabel: app.Name, envLabel: envName, encryption: app.Encryption}
 	for _, key := range app.EnvironmentKeys {
 		if nameMatches(key.Environment.Name, envName) {
 			target.env, target.envLabel, target.key = key.Environment.Name, key.Environment.Name, key
@@ -374,7 +371,7 @@ func (b *AgentBackend) Get(opts sdk.GetOptions) ([]sdk.SecretResult, error) {
 		}
 		results = append(results, result)
 	}
-	if !target.sse && !opts.Raw {
+	if !b.legacyConsole && !opts.Raw {
 		whole := ""
 		if len(opts.Keys) == 0 && opts.Tag == "" {
 			whole = "*"
@@ -390,7 +387,7 @@ func (b *AgentBackend) Get(opts sdk.GetOptions) ([]sdk.SecretResult, error) {
 }
 
 func (b *AgentBackend) list(ctx context.Context, target agentTarget, query agentapi.AppSecretsQuery) ([]agentapi.AppSecret, error) {
-	if target.sse {
+	if b.legacyConsole {
 		return b.client.ListAppSecrets(ctx, query)
 	}
 	return b.listEncrypted(ctx, target, query.Path, query.Key)
@@ -404,7 +401,7 @@ func (b *AgentBackend) Create(opts sdk.CreateOptions) error {
 	if err != nil {
 		return err
 	}
-	if !target.sse {
+	if !b.legacyConsole {
 		return b.createEncrypted(target, opts)
 	}
 	path := opts.Path
@@ -434,7 +431,7 @@ func (b *AgentBackend) Update(opts sdk.UpdateOptions) error {
 	if err != nil {
 		return err
 	}
-	if !target.sse {
+	if !b.legacyConsole {
 		return b.updateEncrypted(target, opts)
 	}
 	ctx, cancel := agentContext()
@@ -470,7 +467,7 @@ func (b *AgentBackend) Delete(opts sdk.DeleteOptions) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !target.sse {
+	if !b.legacyConsole {
 		return b.deleteEncrypted(target, opts)
 	}
 	ctx, cancel := agentContext()
