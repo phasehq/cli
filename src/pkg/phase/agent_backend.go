@@ -20,9 +20,11 @@ import (
 	"github.com/phasehq/golang-sdk/v2/phase/misc"
 )
 
-// AgentBackend serves the secrets commands for an Agent token. It never holds
-// an environment key and never writes anything to disk: every call goes to
-// the Console, which checks the Workflow's app Connections each time.
+// AgentBackend serves the secrets commands for an Agent token. It writes
+// nothing to disk: every call goes to the Console, which checks the Workflow's
+// app Connections each time. Secrets are encrypted and decrypted here, with
+// keys held in memory only, unless the Console predates end-to-end encrypted
+// apps for Agents.
 type AgentBackend struct {
 	client *agentapi.Client
 	// userData is the app access listing in the SDK's shape, read once per
@@ -30,6 +32,13 @@ type AgentBackend struct {
 	userData *misc.AppKeyResponse
 	// expired are the app grants whose time limit passed, from the same read.
 	expired []agentapi.ExpiredAppConnection
+	// legacyConsole is set when the listing carries neither an agentKey nor an
+	// app's encryption: such a Console serves Agents only through the
+	// server-side API, so every app goes there.
+	legacyConsole bool
+	// readableEnvironments are the environment IDs a listed grant lets this
+	// Workflow read now: one allowing grant is enough, as the Console decides.
+	readableEnvironments map[string]bool
 	// secretIDs maps what Get returned to each secret's Phase id, for leak
 	// protection's placeholders.
 	idMu      sync.Mutex
@@ -51,6 +60,11 @@ func (b *AgentBackend) SecretID(result sdk.SecretResult) string {
 type agentTarget struct {
 	appID, env         string
 	appLabel, envLabel string
+	// encryption is the app's as listed. It does not choose the API.
+	encryption string
+	key        misc.EnvironmentKey
+	// canRead: a listed grant lets this Workflow read the environment now.
+	canRead bool
 }
 
 // agentCallTimeout bounds one secrets command; the transport bounds each call.
@@ -102,15 +116,28 @@ func (b *AgentBackend) UserData() (*misc.AppKeyResponse, error) {
 	}
 	data := &misc.AppKeyResponse{Apps: []misc.App{}}
 	b.expired = access.Expired
+	b.readableEnvironments = map[string]bool{}
+	marked := false
+	for _, connection := range access.Apps {
+		marked = marked || connection.Encryption != ""
+	}
+	b.legacyConsole = !marked && !b.client.ServesEncryptedApps()
 	appIndex := map[string]int{}
 	for _, connection := range access.Apps {
 		index, known := appIndex[connection.App.ID]
 		if !known {
 			index = len(data.Apps)
 			appIndex[connection.App.ID] = index
-			data.Apps = append(data.Apps, misc.App{ID: connection.App.ID, Name: connection.App.Name, Encryption: "SSE"})
+			data.Apps = append(data.Apps, misc.App{ID: connection.App.ID, Name: connection.App.Name, Encryption: connection.Encryption})
+		}
+		canRead := false
+		for class, entry := range connection.Access {
+			canRead = canRead || (string(class) == agentapi.ClassRead && string(entry.Effect) == agentapi.PolicyAllow)
 		}
 		for _, environment := range connection.Environments {
+			if canRead {
+				b.readableEnvironments[environment.ID] = true
+			}
 			duplicate := false
 			for _, existing := range data.Apps[index].EnvironmentKeys {
 				duplicate = duplicate || existing.Environment.ID == environment.ID
@@ -123,6 +150,9 @@ func (b *AgentBackend) UserData() (*misc.AppKeyResponse, error) {
 				Environment: misc.Environment{
 					ID: environment.ID, Name: environment.Name, EnvType: strings.ToUpper(environment.EnvType),
 				},
+				IdentityKey: environment.IdentityKey,
+				WrappedSeed: environment.WrappedSeed.Reveal(),
+				WrappedSalt: environment.WrappedSalt.Reveal(),
 			})
 		}
 	}
@@ -174,14 +204,15 @@ func (b *AgentBackend) target(appName, envName, appID, access string) (agentTarg
 			Code: "agent_grant_missing",
 			Message: fmt.Sprintf("No app named %q is available to this Agent's Workflow (%s). The request below asks for the app by name, "+
 				"which must be the app's exact name; the Console answers when the request is filed and may still refuse it, "+
-				"for example when there is no such app or the app does not use server-side encryption.", appName, availableApps(data)),
+				"for example when there is no such app.", appName, availableApps(data)),
 			Request: appAccessRequest(appName, envName, access),
 		}}
 	}
-	target := agentTarget{appID: app.ID, env: envName, appLabel: app.Name, envLabel: envName}
+	target := agentTarget{appID: app.ID, env: envName, appLabel: app.Name, envLabel: envName, encryption: app.Encryption}
 	for _, key := range app.EnvironmentKeys {
 		if nameMatches(key.Environment.Name, envName) {
-			target.env, target.envLabel = key.Environment.Name, key.Environment.Name
+			target.env, target.envLabel, target.key = key.Environment.Name, key.Environment.Name, key
+			target.canRead = b.readableEnvironments[key.Environment.ID]
 			break
 		}
 	}
@@ -295,7 +326,7 @@ func (b *AgentBackend) Get(opts sdk.GetOptions) ([]sdk.SecretResult, error) {
 	}
 	ctx, cancel := agentContext()
 	defer cancel()
-	secrets, err := b.client.ListAppSecrets(ctx, query)
+	secrets, err := b.list(ctx, target, query)
 	if err != nil {
 		return nil, agentError(err)
 	}
@@ -340,7 +371,26 @@ func (b *AgentBackend) Get(opts sdk.GetOptions) ([]sdk.SecretResult, error) {
 		}
 		results = append(results, result)
 	}
+	if !b.legacyConsole && !opts.Raw {
+		whole := ""
+		if len(opts.Keys) == 0 && opts.Tag == "" {
+			whole = "*"
+			if opts.Path != "" {
+				whole = normalizeReferencePath(opts.Path)
+			}
+		}
+		if err := b.resolveReferences(ctx, target, results, whole, opts.FailOnReferenceResolutionError); err != nil {
+			return nil, err
+		}
+	}
 	return results, nil
+}
+
+func (b *AgentBackend) list(ctx context.Context, target agentTarget, query agentapi.AppSecretsQuery) ([]agentapi.AppSecret, error) {
+	if b.legacyConsole {
+		return b.client.ListAppSecrets(ctx, query)
+	}
+	return b.listEncrypted(ctx, target, query.Path, query.Key)
 }
 
 func (b *AgentBackend) Create(opts sdk.CreateOptions) error {
@@ -350,6 +400,9 @@ func (b *AgentBackend) Create(opts sdk.CreateOptions) error {
 	target, err := b.target(opts.AppName, opts.EnvName, opts.AppID, "read_write")
 	if err != nil {
 		return err
+	}
+	if !b.legacyConsole {
+		return b.createEncrypted(target, opts)
 	}
 	path := opts.Path
 	if path == "" {
@@ -377,6 +430,9 @@ func (b *AgentBackend) Update(opts sdk.UpdateOptions) error {
 	target, err := b.target(opts.AppName, opts.EnvName, opts.AppID, "read_write")
 	if err != nil {
 		return err
+	}
+	if !b.legacyConsole {
+		return b.updateEncrypted(target, opts)
 	}
 	ctx, cancel := agentContext()
 	defer cancel()
@@ -410,6 +466,9 @@ func (b *AgentBackend) Delete(opts sdk.DeleteOptions) ([]string, error) {
 	target, err := b.target(opts.AppName, opts.EnvName, opts.AppID, "read_write")
 	if err != nil {
 		return nil, err
+	}
+	if !b.legacyConsole {
+		return b.deleteEncrypted(target, opts)
 	}
 	ctx, cancel := agentContext()
 	defer cancel()

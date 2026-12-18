@@ -1,0 +1,2 @@
+# Fixtures pinned by hash and shared with the Console's tests: keep their bytes on every platform
+src/internal/agentapi/testdata/** -text

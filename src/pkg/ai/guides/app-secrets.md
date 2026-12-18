@@ -9,6 +9,7 @@ Use this guide to manage configuration records in a Phase app and environment. I
 - `phase secrets get` and `list` show `secret` and `sealed` values as `[REDACTED]`; `config` values are shown. A masked value is hidden on purpose: never try to recover, decode, or work around it. `phase secrets export` writes the real values: use it only to write a file or pipe to a program (`phase secrets export > .env`), and never print its output into the conversation, log it, or copy it elsewhere. `phase run` gives the values to the command it starts: never print, log, or copy them from there.
 - Never ask the human to paste a sensitive value into chat or place one in a command, file, log, or environment variable. If a literal sensitive value is required, ask the human to enter it through the Phase Console or an interactive terminal. An Agent may create or rotate sensitive values only with the CLI's `--random` option.
 - Create, update, rotate, and delete are changes. Make them only when the human explicitly asks, and confirm the app, environment, path, and key before a destructive one.
+- Use only these `phase` commands to read and write app secrets. Never call the Phase secrets API directly (for example with `curl` and the token), and never make ciphertexts, key digests or `${...}` references by hand. For an end-to-end encrypted app the CLI encrypts, hashes and checks references on this machine; the Console cannot read the values, so it cannot catch a value made any other way.
 - If authentication is missing or expired, ask the human to run `phase auth` themselves. Do not inspect or replace their Phase authentication material.
 
 ## Access for an Agent login
@@ -23,7 +24,7 @@ Every call is checked by the Phase Console. When it refuses one, the command pri
 {"kind": "access_change", "title": "Renew access to <connection name>", "action": {"type": "agent_grant.renew", "version": 1, "connectionId": "<connection-id>"}}
 ```
 
-`access` is `read` or `read_write`; the app may be named by `appName` instead of `appId`. Ask only for what the task needs. Only server-side encrypted apps can be used by an Agent. An approved app access request returns `retry`: run the command again. An approver may grant fewer environments than asked: `phase apps list` shows what was granted. When `resolution.followOnRequestId` is set, the rest is still waiting in that request for another approver: poll it, do not ask again.
+`access` is `read` or `read_write`; the app may be named by `appName` instead of `appId`. Ask only for what the task needs. An Agent can use any app; the secrets of an end-to-end encrypted app are decrypted on this machine. An approved app access request returns `retry`: run the command again. An approver may grant fewer environments than asked: `phase apps list` shows what was granted. When `resolution.followOnRequestId` is set, the rest is still waiting in that request for another approver: poll it, do not ask again.
 
 Inside a Phase AI session, `phase run` does not inject a secret whose name the session reserves (proxy, CA and Phase variables, and provider credential variables such as `AWS_SECRET_ACCESS_KEY`); it names the ones it skipped on stderr.
 
