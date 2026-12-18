@@ -65,11 +65,13 @@ func normalizeReferencePath(path string) string {
 	return "/" + strings.Join(strings.FieldsFunc(path, func(r rune) bool { return r == '/' }), "/")
 }
 
+// readable: the environment is listed and a grant allows reading it now. An
+// end-to-end encrypted environment must also come with its seed.
 func (t agentTarget) readable() bool {
-	if t.sse {
-		return t.key.Environment.Name != ""
+	if !t.canRead || t.key.Environment.Name == "" {
+		return false
 	}
-	return t.key.WrappedSeed != ""
+	return t.sse || t.key.WrappedSeed != ""
 }
 
 // parseReference reads [app::][env.][path/]KEY.

@@ -25,6 +25,7 @@ func referenceConsole(t *testing.T) *encryptedConsole {
 			console.environment("Preview", &preview, false)),
 		listedApp("app-billing", "billing", "E2E", console.environment("Development", &billing, true)),
 		listedApp("app-legacy", "legacy", "SSE", console.environment("Development", nil, false)),
+		listedAppWithAccess("app-shop", "shop", "SSE", "block", console.environment("Production", nil, false)),
 	}
 	console.vault.Add("app-orders", "Development",
 		development.Secret("s-host", "/", "HOST", "db.internal", "config"),
@@ -392,7 +393,9 @@ func TestAgentDoesNotWriteAReferenceItCannotRead(t *testing.T) {
 		"x${nowhere::dev.KEY}":      "agent_reference_not_readable",
 		"${billing::KEY}":           "agent_reference_not_readable",
 		"${HOST}-${production.KEY}": "agent_reference_not_readable",
-		many:                        "agent_too_many_references",
+		// Listed, but its grant blocks reads: a server-side encrypted app.
+		"${shop::Production.STRIPE_KEY}": "agent_reference_not_readable",
+		many:                             "agent_too_many_references",
 	} {
 		console.vault.TakeCalls()
 		for name, write := range map[string]func(string) error{"create": create, "update": update} {

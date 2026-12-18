@@ -96,10 +96,18 @@ func (c *encryptedConsole) backend() *AgentBackend {
 }
 
 func listedApp(id, name, encryption string, environments ...map[string]any) map[string]any {
+	return listedAppWithAccess(id, name, encryption, "allow", environments...)
+}
+
+// listedAppWithAccess lists an app whose grant reads with the given effect and
+// may create, update and delete.
+func listedAppWithAccess(id, name, encryption, read string, environments ...map[string]any) map[string]any {
+	effect := func(value string) map[string]string { return map[string]string{"effect": value} }
 	return map[string]any{
 		"connectionId": "connection-" + id, "connectionName": name + " secrets", "grantId": "grant-" + id,
 		"app": map[string]string{"id": id, "name": name}, "encryption": encryption, "environments": environments,
-		"access": map[string]any{}, "grantExpiresAt": nil,
+		"access":         map[string]any{"read": effect(read), "create": effect("allow"), "update": effect("allow"), "delete": effect("allow")},
+		"grantExpiresAt": nil,
 	}
 }
 

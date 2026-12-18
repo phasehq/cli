@@ -35,6 +35,9 @@ type AgentBackend struct {
 	// app's encryption: such a Console serves Agents only through the
 	// server-side API, so every app goes there.
 	legacyConsole bool
+	// readableEnvironments are the environment IDs a listed grant lets this
+	// Workflow read now: one allowing grant is enough, as the Console decides.
+	readableEnvironments map[string]bool
 	// secretIDs maps what Get returned to each secret's Phase id, for leak
 	// protection's placeholders.
 	idMu      sync.Mutex
@@ -60,6 +63,8 @@ type agentTarget struct {
 	// Console predates end-to-end encrypted apps for Agents.
 	sse bool
 	key misc.EnvironmentKey
+	// canRead: a listed grant lets this Workflow read the environment now.
+	canRead bool
 }
 
 // agentCallTimeout bounds one secrets command; the transport bounds each call.
@@ -111,6 +116,7 @@ func (b *AgentBackend) UserData() (*misc.AppKeyResponse, error) {
 	}
 	data := &misc.AppKeyResponse{Apps: []misc.App{}}
 	b.expired = access.Expired
+	b.readableEnvironments = map[string]bool{}
 	marked := false
 	for _, connection := range access.Apps {
 		marked = marked || connection.Encryption != ""
@@ -124,7 +130,14 @@ func (b *AgentBackend) UserData() (*misc.AppKeyResponse, error) {
 			appIndex[connection.App.ID] = index
 			data.Apps = append(data.Apps, misc.App{ID: connection.App.ID, Name: connection.App.Name, Encryption: connection.Encryption})
 		}
+		canRead := false
+		for class, entry := range connection.Access {
+			canRead = canRead || (string(class) == agentapi.ClassRead && string(entry.Effect) == agentapi.PolicyAllow)
+		}
 		for _, environment := range connection.Environments {
+			if canRead {
+				b.readableEnvironments[environment.ID] = true
+			}
 			duplicate := false
 			for _, existing := range data.Apps[index].EnvironmentKeys {
 				duplicate = duplicate || existing.Environment.ID == environment.ID
@@ -202,6 +215,7 @@ func (b *AgentBackend) target(appName, envName, appID, access string) (agentTarg
 	for _, key := range app.EnvironmentKeys {
 		if nameMatches(key.Environment.Name, envName) {
 			target.env, target.envLabel, target.key = key.Environment.Name, key.Environment.Name, key
+			target.canRead = b.readableEnvironments[key.Environment.ID]
 			break
 		}
 	}
