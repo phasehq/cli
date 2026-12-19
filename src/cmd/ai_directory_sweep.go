@@ -40,9 +40,6 @@ import (
 //	ai/codex-marketplace/                        phase ai enable --harness codex   Codex plugin marketplace                        phase ai disable
 //	ai/.phase-runtime-*, .phase-ca-*             atomic writers                    temporary files                                 by the writer; leftovers by sweep
 //	ai/.phase-inventory-*                        inventory store                   temporary files                                 by the writer; leftovers by the next proxy start
-//
-// Obsolete CA files (ca-key.pem, a plaintext key, and the Java trust stores)
-// are removed by phaseproxy.SweepCAFiles under the CA lock.
 
 const (
 	aiSweepTemporaryAge = time.Hour

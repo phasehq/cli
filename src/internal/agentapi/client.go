@@ -1,6 +1,6 @@
-// Package agentapi contains the CLI's narrow v1 Agent runtime facade. Shared
-// token parsing and Agent request calls live in the Go SDK; proxy, CA, decoy,
-// and runtime lifecycle behavior remains CLI-owned.
+// Package agentapi is the CLI's client for the Console's Agent API and for
+// the secrets an Agent token reads and writes. Token parsing and Agent
+// request calls come from internal/agentsdk.
 package agentapi
 
 import (
@@ -80,7 +80,6 @@ func (e *Error) Error() string {
 
 type Client struct {
 	baseURL       *url.URL
-	deployment    string // the path the Console is served under, before its API's
 	authorization string
 	tokenType     TokenType
 	httpClient    *http.Client
@@ -112,20 +111,10 @@ func NewClient(host, durableToken string, httpClient *http.Client) (*Client, err
 	if baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" {
 		return nil, fmt.Errorf("Phase host must not contain user information, a query, or a fragment")
 	}
-	deployment := DeploymentPath(baseURL.Path)
-	basePath := strings.TrimSuffix(baseURL.Path, "/")
-	sdkBasePath := basePath
-	switch {
-	case strings.HasSuffix(basePath, "/service/public/v1/agents"):
-		sdkBasePath = strings.TrimSuffix(basePath, "/v1/agents")
-	case strings.HasSuffix(basePath, "/service/public"):
-		sdkBasePath = basePath
-		basePath = path.Join(basePath, "v1", "agents")
-	default:
-		sdkBasePath = path.Join(basePath, "service", "public")
-		basePath = path.Join(sdkBasePath, "v1", "agents")
+	if strings.Trim(baseURL.Path, "/") != "" {
+		return nil, fmt.Errorf("Phase host must be the Console's address with no path")
 	}
-	baseURL.Path = basePath
+	baseURL.Path, baseURL.RawPath = "/service/public/v1/agents", ""
 	authentication, tokenType, lookup, err := parseAuthentication(durableToken)
 	if err != nil {
 		return nil, err
@@ -163,7 +152,7 @@ func NewClient(host, durableToken string, httpClient *http.Client) (*Client, err
 	clonedHTTPClient.Transport = devicekey.Transport(clonedHTTPClient.Transport)
 	userAgent := network.GetUserAgent()
 	sdkBaseURL := *baseURL
-	sdkBaseURL.Path = sdkBasePath
+	sdkBaseURL.Path = "/service/public"
 	// Preserve the CLI's explicit loopback spelling compatibility. The SDK
 	// validates localhost itself, but URL.Hostname retains a legal trailing
 	// DNS dot that its stricter validator does not currently normalize.
@@ -181,7 +170,6 @@ func NewClient(host, durableToken string, httpClient *http.Client) (*Client, err
 	}
 	return &Client{
 		baseURL:       baseURL,
-		deployment:    deployment,
 		authorization: fmt.Sprintf("Bearer %s %s", tokenType, lookup),
 		tokenType:     tokenType,
 		httpClient:    &clonedHTTPClient,
@@ -202,16 +190,14 @@ func agentAPILoopbackHost(host string) bool {
 
 func (c *Client) TokenType() TokenType { return c.tokenType }
 
-// ParseDurableToken uses the shared SDK parser for current Agent, Personal
-// Access, and Service Account tokens.
+// ParseDurableToken reads an Agent, Personal Access or Service Account token.
 func ParseDurableToken(token string) (TokenType, string, error) {
 	_, tokenType, lookup, err := parseAuthentication(token)
 	return tokenType, lookup, err
 }
 
 func parseAuthentication(token string) (sdkagents.Authentication, TokenType, string, error) {
-	token = strings.TrimSpace(token)
-	authentication, err := sdkagents.AuthenticationFromPhaseToken(token)
+	authentication, err := sdkagents.AuthenticationFromPhaseToken(strings.TrimSpace(token))
 	if err == nil {
 		switch authentication.Type {
 		case sdkagents.AuthenticationAgent:
@@ -220,25 +206,6 @@ func parseAuthentication(token string) (sdkagents.Authentication, TokenType, str
 			return authentication, TokenUser, authentication.Token.Reveal(), nil
 		case sdkagents.AuthenticationServiceAccount:
 			return authentication, TokenServiceAccount, authentication.Token.Reveal(), nil
-		default:
-			return sdkagents.Authentication{}, "", "", errors.New("invalid Phase token")
-		}
-	}
-
-	// The core SDK still accepts newer User token versions and v2 Service
-	// Account tokens in the pss_service form; read them at the CLI boundary.
-	if matches := misc.PssUserPattern.FindStringSubmatch(token); len(matches) == 6 {
-		version, versionErr := strconv.Atoi(matches[1])
-		if versionErr == nil && version >= 1 {
-			authentication = sdkagents.UserAuthentication(matches[2])
-			return authentication, TokenUser, matches[2], nil
-		}
-	}
-	if matches := misc.PssServicePattern.FindStringSubmatch(token); len(matches) == 6 {
-		version, versionErr := strconv.Atoi(matches[1])
-		if versionErr == nil && version == 2 {
-			authentication = sdkagents.ServiceAccountAuthentication(matches[2])
-			return authentication, TokenServiceAccount, matches[2], nil
 		}
 	}
 	return sdkagents.Authentication{}, "", "", errors.New("invalid Phase token")

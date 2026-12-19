@@ -197,15 +197,21 @@ func TestControlAuthority(t *testing.T) {
 }
 
 // The control address answers with what a session holds, so another user's program,
-// or one that can't be found, gets nothing from it.
+// one that can't be found, or another peer's, gets nothing from it.
 func TestTheControlAPIAnswersOnlyThisUsersPrograms(t *testing.T) {
-	for name, find := range map[string]OwnerFunc{
-		"another user's program": func(context.Context, int, netip.AddrPort) (owner.Process, error) {
+	for name, test := range map[string]struct {
+		find OwnerFunc
+		peer string
+	}{
+		"another user's program": {find: func(context.Context, int, netip.AddrPort) (owner.Process, error) {
 			return owner.Process{Executable: "/usr/bin/curl", UID: os.Getuid() + 1}, nil
-		},
-		"no program found": func(context.Context, int, netip.AddrPort) (owner.Process, error) {
+		}},
+		"no program found": {find: func(context.Context, int, netip.AddrPort) (owner.Process, error) {
 			return owner.Process{}, owner.ErrNotFound
-		},
+		}},
+		"another peer's program": {find: func(context.Context, int, netip.AddrPort) (owner.Process, error) {
+			return owner.Process{Executable: "/usr/bin/curl", UID: os.Getuid()}, nil
+		}, peer: "sandbox-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			proxy, address := startControlProxy(t)
@@ -213,7 +219,7 @@ func TestTheControlAPIAnswersOnlyThisUsersPrograms(t *testing.T) {
 			if err := router.Update("http://phase:secret@"+address, "", nil); err != nil {
 				t.Fatal(err)
 			}
-			router.FindOwnersWith(find, time.Second)
+			router.FindOwnersWith(test.find, time.Second)
 			found := answers(t, router.AnswerDNS(query(t, ControlHost+".", dnsmessage.TypeA)))
 			if len(found) != 1 {
 				t.Fatal("the control host didn't resolve")
@@ -222,7 +228,7 @@ func TestTheControlAPIAnswersOnlyThisUsersPrograms(t *testing.T) {
 			defer program.Close()
 			go func() {
 				defer routerEnd.Close()
-				router.HandleTCP(routerEnd, Flow{Source: netip.AddrPortFrom(LocalAddress, 50101), Dest: netip.AddrPortFrom(netip.AddrFrom4(found[0].Body.(*dnsmessage.AResource).A), 80)})
+				router.HandleTCP(routerEnd, Flow{Source: netip.AddrPortFrom(LocalAddress, 50101), Dest: netip.AddrPortFrom(netip.AddrFrom4(found[0].Body.(*dnsmessage.AResource).A), 80), Peer: test.peer})
 			}()
 			_ = program.SetDeadline(time.Now().Add(5 * time.Second))
 			go func() {

@@ -451,7 +451,7 @@ func safeEventRule(value any, secrets []string) (any, bool) {
 			return nil, false
 		}
 		if hasClass {
-			// A spooled rule may come from an older build; only the four classes go out.
+			// Only the four classes go out.
 			switch class {
 			case agentapi.ClassRead, agentapi.ClassCreate, agentapi.ClassUpdate, agentapi.ClassDelete:
 			default:

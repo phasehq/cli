@@ -104,8 +104,8 @@ func TestAgentCommandsOnAnEndToEndEncryptedApp(t *testing.T) {
 	}
 
 	calls := console.takeCalls()
-	if plaintext := secretsCalls(calls); len(plaintext) != 0 || len(encryptedCalls(calls)) == 0 {
-		t.Fatalf("an end-to-end encrypted app was sent to the plaintext API: %+v", plaintext)
+	if len(encryptedCalls(calls)) == 0 {
+		t.Fatal("nothing reached the end-to-end secrets API")
 	}
 	for _, call := range calls {
 		sent := call.body + " " + call.query.Encode()
@@ -117,5 +117,25 @@ func TestAgentCommandsOnAnEndToEndEncryptedApp(t *testing.T) {
 	}
 	if after := listFiles(t, filepath.Dir(config.PhaseSecretsDir)); strings.Join(after, "\n") != strings.Join(onDisk, "\n") {
 		t.Fatalf("an Agent login wrote to disk:\nbefore %v\nafter  %v", onDisk, after)
+	}
+}
+
+// A Workflow that may write but not read creates a secret, and says it cannot
+// show it.
+func TestAgentCreatesASecretItMayNotRead(t *testing.T) {
+	console := newFakeAgentConsole(t)
+	isolateAgentCommand(t, console.server.URL)
+	environment := e2etest.NewEnvironment()
+	console.appAccess = fmt.Sprintf(`{"schemaVersion":1,"agentKey":{"wrappedKeyShare":%q},"apps":[{"connectionId":"connection-vault","connectionName":"vault-service secrets","grantId":"grant-vault",`+
+		`"app":{"id":"app-vault","name":"vault-service"},"encryption":"E2E","environments":[{"id":"env-vault","name":"Development","envType":"dev","identityKey":%q,"wrappedSalt":%q}],`+
+		`"access":{"create":{"effect":"allow"}},"grantExpiresAt":null}],"expired":[]}`,
+		agentTestKey.WrappedKeyShare, environment.PublicKey, e2etest.Seal(environment.Salt, agentTestKey.PublicKey))
+	console.encrypted.Add("app-vault", "Development")
+	stdout, stderr, err := runPhaseCommand(t, "a-new-value", "secrets", "create", "new_key", "--app-id", "app-vault")
+	if err != nil || !strings.Contains(stdout, "Successfully created the secret") || !strings.Contains(stdout, "may write the secrets of vault-service (Development) but not read them") {
+		t.Fatalf("create = %s (%v, stderr=%s)", stdout, err, stderr)
+	}
+	if held := console.encrypted.Secrets("app-vault", "Development"); len(held) != 1 || environment.Open(held[0].Key) != "NEW_KEY" || environment.Open(held[0].Value) != "a-new-value" {
+		t.Fatalf("the Console holds %d secrets", len(held))
 	}
 }

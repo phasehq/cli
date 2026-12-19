@@ -138,8 +138,7 @@ func TestEncryptedSecretsCallsUseTheEndToEndAPIWithTheAgentToken(t *testing.T) {
 	devicekey.EnableSigning(store)
 	t.Cleanup(devicekey.DisableSigning)
 
-	// A Console served under a path keeps that path before the API's.
-	client, err := NewClient(server.URL+"/phase", agent.Token, nil)
+	client, err := NewClient(server.URL, agent.Token, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +178,7 @@ func TestEncryptedSecretsCallsUseTheEndToEndAPIWithTheAgentToken(t *testing.T) {
 	}
 	for index, call := range calls {
 		expected := want[index]
-		if call.Method != expected.method || call.Path != "/phase/service/secrets/" || call.Query.Encode() != "app_id=app-1&env=Development" ||
+		if call.Method != expected.method || call.Path != "/service/secrets/" || call.Query.Encode() != "app_id=app-1&env=Development" ||
 			call.Header.Get("Path") != expected.path || call.Header.Get("KeyDigest") != expected.digest || call.Body != expected.body ||
 			call.Header.Get("Authorization") != "Bearer Agent "+agent.Lookup || call.Header.Get("Environment") != "" ||
 			call.Header.Get(dpop.HeaderName) == "" {

@@ -7,23 +7,21 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 
 	sdkagents "github.com/phasehq/cli/internal/agentsdk"
 )
 
-// App secrets are read and written with the Agent token: as ciphertext
-// through the Console's end-to-end secrets API, or through its plaintext
-// secrets API when the Console predates end-to-end encrypted apps for Agents.
-// The Console checks the Workflow's app Connections on every call, so expiry
-// and revocation take effect on the next one.
+// App secrets are read and written with the Agent token, as ciphertext,
+// through the Console's end-to-end secrets API. The Console checks the
+// Workflow's app Connections on every call, so expiry and revocation take
+// effect on the next one.
 
 // maxRefusalRequestBytes bounds the ready-to-send request a refusal may carry.
 const maxRefusalRequestBytes = 16 << 10
 
-// AppSecret is one secret as the secrets API returns it.
+// AppSecret is one secret, decrypted.
 type AppSecret struct {
 	ID        string   `json:"id"`
 	Key       string   `json:"key"`
@@ -37,27 +35,6 @@ type AppSecret struct {
 
 func (s AppSecret) String() string   { return "AppSecret{key:" + s.Key + " value:[REDACTED]}" }
 func (s AppSecret) GoString() string { return s.String() }
-
-// AppSecretsQuery selects the environment by app ID and environment name, as
-// the public API does. An empty Path means every path; Key narrows to one key;
-// Raw returns values without resolving references.
-type AppSecretsQuery struct {
-	AppID string
-	Env   string
-	Path  string
-	Key   string
-	Raw   bool
-}
-
-// AppSecretWrite is one entry of a create or update. Update names the secret
-// by ID and leaves out what it keeps.
-type AppSecretWrite struct {
-	ID    string  `json:"id,omitempty"`
-	Key   string  `json:"key,omitempty"`
-	Value *string `json:"value,omitempty"`
-	Path  string  `json:"path,omitempty"`
-	Type  string  `json:"type,omitempty"`
-}
 
 // AppSecretsError is a refusal from the secrets API or app access listing.
 // Message is the Console's sentence for a person; Request, when present, is a
@@ -92,47 +69,6 @@ func (c *Client) AppAccess(ctx context.Context) (*AppAccessResponse, error) {
 		response.AgentKey = nil
 	}
 	return &response, nil
-}
-
-// ListAppSecrets reads secrets of one environment.
-func (c *Client) ListAppSecrets(ctx context.Context, query AppSecretsQuery) ([]AppSecret, error) {
-	values := c.environmentQuery(query.AppID, query.Env)
-	if query.Path != "" {
-		values.Set("path", query.Path)
-	}
-	if query.Key != "" {
-		values.Set("key", query.Key)
-	}
-	if query.Raw {
-		values.Set("raw", "true")
-	}
-	var secrets []AppSecret
-	if _, err := c.doRequest(ctx, http.MethodGet, c.secretsEndpoint(values), nil, nil, &secrets, decodeAppSecretsError); err != nil {
-		return nil, err
-	}
-	return secrets, nil
-}
-
-// CreateAppSecrets creates secrets in one environment.
-func (c *Client) CreateAppSecrets(ctx context.Context, appID, env string, secrets []AppSecretWrite) error {
-	return c.writeAppSecrets(ctx, http.MethodPost, appID, env, map[string]any{"secrets": secrets})
-}
-
-// UpdateAppSecrets updates secrets, each named by ID, in one environment.
-func (c *Client) UpdateAppSecrets(ctx context.Context, appID, env string, secrets []AppSecretWrite) error {
-	return c.writeAppSecrets(ctx, http.MethodPut, appID, env, map[string]any{"secrets": secrets})
-}
-
-// DeleteAppSecrets deletes secrets by ID from one environment.
-func (c *Client) DeleteAppSecrets(ctx context.Context, appID, env string, ids []string) error {
-	return c.writeAppSecrets(ctx, http.MethodDelete, appID, env, map[string]any{"secrets": ids})
-}
-
-func (c *Client) writeAppSecrets(ctx context.Context, method, appID, env string, body any) error {
-	// The response echoes the written secrets with their values; nothing
-	// reads it, so it is not decoded.
-	_, err := c.doRequest(ctx, method, c.secretsEndpoint(c.environmentQuery(appID, env)), nil, body, nil, decodeAppSecretsError)
-	return err
 }
 
 // EncryptedAppSecret is one secret as the end-to-end secrets API returns it.
@@ -202,18 +138,9 @@ func (c *Client) environmentQuery(appID, env string) url.Values {
 	return values
 }
 
-// secretsEndpoint is the public secrets API, a sibling of the Agent API.
-func (c *Client) secretsEndpoint(query url.Values) string {
-	u := *c.baseURL
-	u.Path = path.Join(strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), "/agents"), "secrets") + "/"
-	u.RawQuery = query.Encode()
-	u.Fragment = ""
-	return u.String()
-}
-
 func (c *Client) encryptedSecretsEndpoint(appID, env string) string {
 	u := *c.baseURL
-	u.Path = path.Join("/", c.deployment, "service", "secrets") + "/"
+	u.Path = "/service/secrets/"
 	u.RawQuery = c.environmentQuery(appID, env).Encode()
 	u.Fragment = ""
 	return u.String()

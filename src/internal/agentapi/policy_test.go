@@ -65,7 +65,6 @@ func TestConnectionDecodesPolicyAndGrantExpiry(t *testing.T) {
 
 func TestPolicyThatOnlyAllowsDoesNotRestrict(t *testing.T) {
 	for name, document := range map[string]string{
-		"empty object":               `{}`,
 		"default allow, no rules":    `{"version":1,"default":"allow","rules":[]}`,
 		"only allow rules":           `{"version":1,"default":"allow","rules":[{"class":"read","effect":"allow"}]}`,
 		"only the managed guard":     `{"version":1,"default":"allow","rules":[],"temporaryAllows":[],"managed":[{"id":"secret_guard","locked":true,"rules":[{"class":"credential_minting","effect":"block"}]}]}`,
@@ -97,6 +96,7 @@ func TestUnreadablePolicyMakesTheConnectionUnavailable(t *testing.T) {
 		"version 2":                       `{"version":2,"default":"allow","rules":[]}`,
 		"a higher version, known content": `{"version":2,"default":"allow","rules":[{"class":"delete","effect":"block"}]}`,
 		"version 0":                       `{"version":0,"default":"allow","rules":[]}`,
+		"no version":                      `{}`,
 		"rules without a version":         `{"rules":[{"class":"delete","effect":"block"}]}`,
 		"default without a version":       `{"default":"block"}`,
 		"unknown default":                 `{"version":1,"default":"deny","rules":[]}`,

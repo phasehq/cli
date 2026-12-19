@@ -31,9 +31,8 @@ import (
 func selectionConnection(t *testing.T, id, protocol string) agentapi.Connection {
 	t.Helper()
 	c := agentapi.Connection{ConnectionID: id, GrantID: "grant-" + id, CredentialID: "credential-" + id, CredentialName: "Test " + protocol + " credential", CredentialProvider: protocol, CredentialRevision: "credential-v1", ServiceType: protocol, Protocol: protocol,
-		Hosts:         []agentapi.HostRule{{Match: "exact", Value: "upstream.test", Port: 443}},
-		Authorization: agentapi.ConnectionAuthorization{Version: 1, Mode: "connection", AccessMode: "allow", State: "allowed"},
-		Identifiers:   map[string]string{"username": "same-user"}, DecoyMaterial: map[string]string{"password": "decoy-" + id},
+		Hosts:       []agentapi.HostRule{{Match: "exact", Value: "upstream.test", Port: 443}},
+		Identifiers: map[string]string{"username": "same-user"}, DecoyMaterial: map[string]string{"password": "decoy-" + id},
 		Injection: agentapi.Injection{Action: "pg_handshake", ValueFrom: agentapi.ValueFrom{Source: "credential", Fields: map[string]string{"username": "username", "password": "password"}}},
 		ConfigEnv: map[string]string{},
 		EnvironmentBindings: []agentapi.EnvironmentBinding{{
@@ -132,12 +131,6 @@ func TestConcurrentSelectedAWSConnectionsNeverShareRouting(t *testing.T) {
 	if proxy.authenticateProxyRequest(httptest.NewRecorder(), bad) {
 		t.Fatal("selector bypassed capability authentication")
 	}
-	// Selection cannot bypass a missing allow attestation.
-	state.bindings[0].connection.Authorization = agentapi.ConnectionAuthorization{}
-	req = req.WithContext(context.WithValue(req.Context(), selectedConnectionContextKey{}, "aws-one"))
-	if result := proxy.process(req, nil); result.failure == nil || result.failure.code != "agent_connection_denied" {
-		t.Fatal("selected denied grant was used")
-	}
 }
 
 func TestMultiplePostgresConnectionsAuthenticateOnOneListener(t *testing.T) {
@@ -226,7 +219,7 @@ func TestSelectedEnvironmentContainsOneIdentityAndRejectsProxyOnlyMaterial(t *te
 	if err := os.WriteFile(path, pem, 0600); err != nil {
 		t.Fatal(err)
 	}
-	session := &airuntime.ProxySession{Envelope: testEnvelope(), Config: &agentapi.RuntimeConfig{Run: testRun, Connections: []agentapi.Connection{c1, c2}, ConfigEnv: map[string]string{}}, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: path, Bundle: path}}
+	session := &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: &agentapi.RuntimeConfig{Run: testRun, Connections: []agentapi.Connection{c1, c2}, ConfigEnv: map[string]string{}}, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: path, Bundle: path}}
 	defaultPlan, err := session.ProviderProcessEnvironment()
 	if err != nil {
 		t.Fatal(err)

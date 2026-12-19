@@ -662,27 +662,26 @@ func (s *memoryPrivateKeyStore) Set(service, user, value string) error {
 	return nil
 }
 
-type listInjectionEngine struct{ countingServeEngine }
+type featureEngine struct{ countingServeEngine }
 
-func (listInjectionEngine) Capabilities() EngineCapabilities {
+func (featureEngine) Capabilities() EngineCapabilities {
 	return EngineCapabilities{
-		Protocols: []string{"http"}, InjectionActions: []string{"set_header", "basic_auth"},
-		Features: []string{agentapi.FeatureInjectionList, agentapi.FeatureWhenAbsent, agentapi.FeatureSealedMaterial},
+		Protocols: []string{"http"}, InjectionActions: []string{"set_header", "basic_auth"}, Features: []string{"a_feature"},
 	}
 }
 
-// sealed_material is advertised only by a login the Agent key can be rebuilt
-// from. Every other login keeps receiving values the Console resolved.
-func TestStartAdvertisesSealedMaterialOnlyWithAnAgentToken(t *testing.T) {
+// The engine's features go with every runtime call, as the engine lists them,
+// whatever the login.
+func TestStartSendsTheEnginesFeatures(t *testing.T) {
 	tests := []struct {
 		name     string
 		token    string
 		engine   Engine
 		features string
 	}{
-		{name: "Agent token", token: testToken("pss_agent:v1:"), engine: listInjectionEngine{}, features: `["injection_list","when_absent","sealed_material"]`},
-		{name: "Personal Access Token", token: testToken("pss_user:v1:"), engine: listInjectionEngine{}, features: `["injection_list","when_absent"]`},
-		{name: "Service Account token", token: testToken("pss_service:v2:"), engine: listInjectionEngine{}, features: `["injection_list","when_absent"]`},
+		{name: "Agent token", token: testToken("pss_agent:v1:"), engine: featureEngine{}, features: `["a_feature"]`},
+		{name: "Personal Access Token", token: testToken("pss_user:v1:"), engine: featureEngine{}, features: `["a_feature"]`},
+		{name: "Service Account token", token: testToken("pss_service:v2:"), engine: featureEngine{}, features: `["a_feature"]`},
 		{name: "engine without features", token: testToken("pss_agent:v1:"), engine: countingServeEngine{}, features: `[]`},
 	}
 	for _, test := range tests {

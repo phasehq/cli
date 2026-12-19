@@ -721,7 +721,7 @@ func validApprovalURL(rawURL, requestID, requestKind string) bool {
 		return false
 	}
 	segments := strings.Split(strings.TrimPrefix(parsed.EscapedPath(), "/"), "/")
-	if len(segments) != 3 || segments[0] == "" || segments[1] != "agents" || segments[2] != "requests" {
+	if len(segments) != 2 || segments[0] == "" || segments[1] != "requests" {
 		return false
 	}
 	organisation, err := url.PathUnescape(segments[0])

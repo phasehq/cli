@@ -16,6 +16,18 @@ import (
 
 var environmentSalt = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
+// ErrAgentCannotRead is what errors.Is finds in the error of a read the
+// Workflow may not make: it may write the environment's secrets, not read them.
+var ErrAgentCannotRead = errors.New("this Workflow may write these secrets but not read them")
+
+type cannotReadError struct{ app, env string }
+
+func (e cannotReadError) Error() string {
+	return fmt.Sprintf("This Workflow may write the secrets of %s (%s) but not read them, so they cannot be decrypted here.", e.app, e.env)
+}
+
+func (cannotReadError) Is(target error) bool { return target == ErrAgentCannotRead }
+
 type environmentKey struct {
 	publicKey, salt, privateKey string
 }
@@ -58,7 +70,11 @@ func (k environmentKey) missing(target agentTarget) error {
 		return fmt.Errorf("This Agent holds no key for the secrets of %s (%s). A member gives it one when they grant this Workflow access to the app.",
 			target.appLabel, target.envLabel)
 	}
-	return fmt.Errorf("This Workflow may write the secrets of %s (%s) but not read them, so they cannot be decrypted here.",
+	return cannotReadError{target.appLabel, target.envLabel}
+}
+
+func undecryptable(target agentTarget) error {
+	return fmt.Errorf("The secrets of %s (%s) could not be decrypted with the key this Agent holds. Nothing was read or written.",
 		target.appLabel, target.envLabel)
 }
 
@@ -96,6 +112,9 @@ func (b *AgentBackend) readEncrypted(ctx context.Context, target agentTarget, ke
 			named = append(named, secret)
 		}
 	}
+	if len(secrets) > 0 && len(named) == 0 {
+		return nil, undecryptable(target)
+	}
 	return named, nil
 }
 
@@ -122,6 +141,9 @@ func (b *AgentBackend) listEncrypted(ctx context.Context, target agentTarget, pa
 			ID: secret.ID, Key: secret.Key, Value: value, Comment: comment,
 			Path: secret.Path, Tags: secret.Tags, Type: secret.Type, Lifecycle: secret.Lifecycle,
 		})
+	}
+	if len(stored) > 0 && len(secrets) == 0 {
+		return nil, undecryptable(target)
 	}
 	return secrets, nil
 }

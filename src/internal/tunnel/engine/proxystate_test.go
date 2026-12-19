@@ -30,7 +30,7 @@ func (e *running) registerAsACommandDoes(t *testing.T, id, value string) {
 	// and a slow run of the tests may not keep to it: registering again is harmless.
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		result, err := leakguard.Proxy{URL: state.ProxyURL, Source: "up"}.Register(context.Background(), []leakguard.Value{{Type: "secret", ID: id, Value: value}})
+		result, err := leakguard.Proxy{URL: state.ProxyURL, Source: "up", Identity: testIdentity}.Register(context.Background(), []leakguard.Value{{Type: "secret", ID: id, Value: value}})
 		if err == nil && result.Added == 1 {
 			return
 		}

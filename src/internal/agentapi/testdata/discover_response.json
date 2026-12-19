@@ -40,7 +40,6 @@
         "serviceFrom": "host",
         "regionFrom": "host"
       },
-      "onRefresh": "none",
       "identifiers": {
         "accessKeyId": "AKIAPHASEDECOY000000"
       },
@@ -69,13 +68,7 @@
         {"name": "AWS_CONTAINER_CREDENTIALS_FULL_URI", "action": "unset", "source": "runtime", "sourceField": "secret_access_key", "sensitive": true, "systemManaged": true},
         {"name": "AWS_CONTAINER_AUTHORIZATION_TOKEN", "action": "unset", "source": "runtime", "sourceField": "secret_access_key", "sensitive": true, "systemManaged": true},
         {"name": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "action": "unset", "source": "runtime", "sourceField": "secret_access_key", "sensitive": true, "systemManaged": true}
-      ],
-      "authorization": {
-        "version": 1,
-        "mode": "connection",
-        "accessMode": "allow",
-        "state": "allowed"
-      }
+      ]
     }
   ]
 }

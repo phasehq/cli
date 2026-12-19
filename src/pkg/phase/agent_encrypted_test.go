@@ -4,12 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/phasehq/cli/internal/agentapi/e2etest"
@@ -17,9 +15,8 @@ import (
 	sdk "github.com/phasehq/golang-sdk/v2/phase"
 )
 
-// encryptedConsole is a Console for an Agent login: the access listing, the
-// end-to-end secrets API keeping ciphertext, and the plaintext secrets API,
-// for the environments it was given.
+// encryptedConsole is a Console for an Agent login: the access listing and
+// the end-to-end secrets API keeping ciphertext.
 type encryptedConsole struct {
 	t     *testing.T
 	agent e2etest.AgentKey
@@ -27,18 +24,12 @@ type encryptedConsole struct {
 	// apps is the listing, and share the key share it carries.
 	apps  []map[string]any
 	share string
-	// plain holds what the plaintext API serves, by "<app id>/<environment
-	// name in lower case>".
-	plain map[string][]map[string]any
-
-	mu         sync.Mutex
-	plainCalls []string
 }
 
 func newEncryptedConsole(t *testing.T) *encryptedConsole {
 	t.Helper()
 	agent := e2etest.NewAgentKey()
-	return &encryptedConsole{t: t, agent: agent, vault: &e2etest.Console{}, share: agent.WrappedKeyShare, plain: map[string][]map[string]any{}}
+	return &encryptedConsole{t: t, agent: agent, vault: &e2etest.Console{}, share: agent.WrappedKeyShare}
 }
 
 func (c *encryptedConsole) serve(w http.ResponseWriter, r *http.Request) {
@@ -52,31 +43,10 @@ func (c *encryptedConsole) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(listing)
 	case "/service/secrets/":
 		c.vault.ServeHTTP(w, r)
-	case "/service/public/v1/secrets/":
-		body, _ := io.ReadAll(r.Body)
-		c.mu.Lock()
-		c.plainCalls = append(c.plainCalls, strings.TrimSpace(r.Method+" "+r.URL.RawQuery+" "+string(body)))
-		c.mu.Unlock()
-		query := r.URL.Query()
-		secrets, held := c.plain[query.Get("app_id")+"/"+strings.ToLower(query.Get("env"))]
-		if !held {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"This Workflow has no access to that environment.","code":"agent_grant_missing"}`))
-			return
-		}
-		_ = json.NewEncoder(w).Encode(secrets)
 	default:
 		c.t.Errorf("an Agent login called %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 	}
-}
-
-func (c *encryptedConsole) takePlainCalls() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	calls := c.plainCalls
-	c.plainCalls = nil
-	return calls
 }
 
 // backend is the backend of a new command: it reads the listing afresh.
@@ -225,9 +195,6 @@ func TestAgentReadsAndWritesAnEndToEndEncryptedApp(t *testing.T) {
 	}
 	if missing, err := backend.Delete(sdk.DeleteOptions{AppID: "app-orders", KeysToDelete: []string{"NESTED"}}); err != nil || len(missing) != 0 || len(held()) != 3 {
 		t.Fatalf("delete from every path: missing=%v held=%d err=%v", missing, len(held()), err)
-	}
-	if plain := console.takePlainCalls(); len(plain) != 0 {
-		t.Fatalf("an end-to-end encrypted app was sent to the plaintext API: %v", plain)
 	}
 }
 
@@ -400,14 +367,11 @@ func TestAgentWithoutAKeyStillAsksTheConsole(t *testing.T) {
 			t.Fatalf("%s of a server-side encrypted app without a key: calls = %+v", env, calls)
 		}
 	}
-	if plain := console.takePlainCalls(); len(plain) != 0 {
-		t.Fatalf("a call went to the plaintext API: %v", plain)
-	}
 }
 
-// A Console that serves end-to-end encrypted apps to Agents is sent nothing in
+// Without the environment's key, reads and writes fail and nothing is sent in
 // the clear, whatever the listing says of an app's encryption.
-func TestAgentSendsNoPlaintextToACurrentConsole(t *testing.T) {
+func TestAgentWithoutAKeySendsNothingInTheClear(t *testing.T) {
 	for name, encryption := range map[string]any{
 		"SSE": "SSE", "E2E": "E2E", "absent": nil, "empty": "", "lower case": "sse", "trailing space": "SSE ", "unknown": "AES",
 	} {
@@ -420,10 +384,6 @@ func TestAgentSendsNoPlaintextToACurrentConsole(t *testing.T) {
 				app["encryption"] = encryption
 			}
 			console.apps = []map[string]any{app}
-			// The plaintext API would take the calls if it were sent them.
-			console.plain["app-orders/development"] = []map[string]any{
-				{"id": "s-api", "key": "API_KEY", "value": "stored-value", "path": "/", "tags": []string{}, "type": "secret"},
-			}
 			backend := console.backend()
 
 			_, readErr := backend.Get(sdk.GetOptions{AppID: "app-orders"})
@@ -431,9 +391,6 @@ func TestAgentSendsNoPlaintextToACurrentConsole(t *testing.T) {
 			updateErr := backend.Update(sdk.UpdateOptions{AppID: "app-orders", Key: "API_KEY", Value: "rotated-value"})
 			if readErr == nil || createErr == nil || updateErr == nil {
 				t.Fatalf("a call without a key passed: read %v, create %v, update %v", readErr, createErr, updateErr)
-			}
-			if plain := console.takePlainCalls(); len(plain) != 0 {
-				t.Fatalf("the plaintext API was sent %v", plain)
 			}
 			sealed := console.vault.TakeCalls()
 			if len(sealed) != 3 {
@@ -445,6 +402,27 @@ func TestAgentSendsNoPlaintextToACurrentConsole(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Secrets that the key this Agent holds opens none of are an error, not an
+// empty environment. An environment with no secrets is empty.
+func TestAgentSaysWhenItsKeyOpensNoSecret(t *testing.T) {
+	console := newEncryptedConsole(t)
+	development, other := e2etest.NewEnvironment(), e2etest.NewEnvironment()
+	console.apps = []map[string]any{
+		listedApp("app-orders", "orders", "E2E", console.environment("Development", &other, true)),
+		listedApp("app-empty", "empty", "E2E", console.environment("Development", &other, true)),
+	}
+	console.vault.Add("app-orders", "Development", development.Secret("s-api", "/", "API_KEY", "live-api-value", "secret"))
+	console.vault.Add("app-empty", "Development")
+	backend := console.backend()
+	secrets, err := backend.Get(sdk.GetOptions{AppID: "app-orders"})
+	if err == nil || len(secrets) != 0 || !strings.Contains(err.Error(), "could not be decrypted with the key this Agent holds") || !strings.Contains(err.Error(), "orders (Development)") {
+		t.Fatalf("a read with a key that opens nothing: %d secrets, %v", len(secrets), err)
+	}
+	if secrets, err := backend.Get(sdk.GetOptions{AppID: "app-empty"}); err != nil || len(secrets) != 0 {
+		t.Fatalf("an empty environment: %d secrets, %v", len(secrets), err)
 	}
 }
 
@@ -483,10 +461,6 @@ func TestAgentUsesAServerSideEncryptedAppEndToEnd(t *testing.T) {
 	console.vault.Add("app-shop", "Development",
 		shop.Secret("s-token", "/", "TOKEN", "shop-token-value", "secret"),
 		shop.Secret("s-dsn", "/", "DSN", "${TOKEN}|${orders::Development.TOKEN}", "config"))
-	// The plaintext API would answer if it were asked.
-	console.plain["app-shop/development"] = []map[string]any{
-		{"id": "s-dsn", "key": "DSN", "value": "resolved-by-the-console", "path": "/", "tags": []string{}, "type": "config"},
-	}
 	backend := console.backend()
 	held := func() map[string]e2etest.Secret {
 		byKey := map[string]e2etest.Secret{}
@@ -543,8 +517,5 @@ func TestAgentUsesAServerSideEncryptedAppEndToEnd(t *testing.T) {
 				t.Fatalf("%s carried %q in the clear", call.Method, plain)
 			}
 		}
-	}
-	if plain := console.takePlainCalls(); len(plain) != 0 {
-		t.Fatalf("a server-side encrypted app was sent to the plaintext API: %v", plain)
 	}
 }

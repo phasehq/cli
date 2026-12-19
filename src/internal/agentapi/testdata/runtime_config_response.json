@@ -44,7 +44,6 @@
         "serviceFrom": "host",
         "regionFrom": "host"
       },
-      "onRefresh": "none",
       "identifiers": {
         "accessKeyId": "AKIAPHASEDECOY000000"
       },
@@ -294,12 +293,6 @@
             ]
           }
         ]
-      },
-      "authorization": {
-        "version": 1,
-        "mode": "connection",
-        "accessMode": "allow",
-        "state": "allowed"
       }
     }
   ]

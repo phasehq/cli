@@ -153,7 +153,6 @@ func TestCustomConnectionBindingsAreValidated(t *testing.T) {
 				map[string]any{"action": "set_param", "name": "api_key", "valueFormat": "{value}", "valueFrom": map[string]any{"source": "credential", "field": "token"}},
 			}
 		},
-		"first list entry repeated as the single injection": func(c map[string]any) { c["injection"] = bearerAttachInjection() },
 		"single basic injection": func(c map[string]any) {
 			delete(c, "injections")
 			c["injection"] = map[string]any{"action": "basic_auth", "valueFrom": map[string]any{"source": "credential", "fields": map[string]string{"username": "username", "password": "token"}}, "whenAbsent": "attach"}
@@ -173,9 +172,6 @@ func TestCustomConnectionBindingsAreValidated(t *testing.T) {
 		},
 		"unknown action in a list": func(c map[string]any) {
 			c["injections"] = []any{bearerAttachInjection(), map[string]any{"action": "set_cookie", "name": "session"}}
-		},
-		"single injection names another finalizer": func(c map[string]any) {
-			c["injection"] = map[string]any{"action": "aws_sigv4", "valueFrom": map[string]any{"source": "credential", "fields": map[string]string{"accessKeyId": "token", "secretAccessKey": "token"}}}
 		},
 		"injection list on a database Connection": func(c map[string]any) { c["protocol"] = "postgres" },
 		"no injection at all":                     func(c map[string]any) { delete(c, "injections") },
@@ -361,12 +357,12 @@ func TestInjectionListAcceptsPreviouslyIssuedDecoys(t *testing.T) {
 	}
 }
 
-func TestEngineAdvertisesListInjectionFeatures(t *testing.T) {
+func TestEngineCapabilities(t *testing.T) {
 	capabilities := New().Capabilities()
 	if want := []string{"set_header", "replace_header", "remove_header", "set_param", "set_path", "replace_path_regex", "aws_sigv4", "pg_handshake", "basic_auth"}; !reflect.DeepEqual(capabilities.InjectionActions, want) {
 		t.Fatalf("injection actions = %v", capabilities.InjectionActions)
 	}
-	if want := []string{"injection_list", "when_absent", "sealed_material", "access_policy", "provider_rules"}; !reflect.DeepEqual(capabilities.Features, want) {
+	if len(capabilities.Features) != 0 {
 		t.Fatalf("features = %v", capabilities.Features)
 	}
 	if !reflect.DeepEqual(capabilities.Protocols, []string{"http", "postgres"}) {
@@ -776,7 +772,7 @@ func newRequestConsole(t *testing.T) *requestConsole {
 			console.lastBody.Store(&body)
 			status, response := http.StatusCreated, map[string]any{
 				"schemaVersion": 1, "id": "request-custom", "status": "pending",
-				"approvalUrl": console.server.URL + "/acme/agents/requests?request=request-custom",
+				"approvalUrl": console.server.URL + "/acme/requests?request=request-custom",
 			}
 			for _, member := range []string{"kind", "title", "action", "markdown"} {
 				if raw, present := body[member]; present {
@@ -1319,7 +1315,7 @@ func TestSealedConnectionIsOpenedInMemoryAndNeverPrinted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, "runtime-sealed")
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}, "runtime-sealed")
 	if err != nil {
 		t.Fatal(err)
 	}

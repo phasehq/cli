@@ -133,27 +133,6 @@ func (a Authentication) Format(state fmt.State, _ rune) {
 	_, _ = io.WriteString(state, a.String())
 }
 
-// ClientFeature names an optional runtime capability a client advertises with
-// every runtime call. The Console refuses a config whose granted Connections
-// need a feature the client did not list.
-type ClientFeature string
-
-const (
-	// FeatureInjectionList: the client applies a Connection's injections list.
-	FeatureInjectionList ClientFeature = "injection_list"
-	// FeatureWhenAbsent: the client honours whenAbsent on an injection.
-	FeatureWhenAbsent ClientFeature = "when_absent"
-	// FeatureSealedMaterial: the client holds an Agent token it can rebuild the
-	// Agent key from, so it can open sealedMaterial itself.
-	FeatureSealedMaterial ClientFeature = "sealed_material"
-	// FeatureAccessPolicy: the client enforces a Connection's access policy
-	// (allow, ask, block) and its time limit before it uses the credential.
-	FeatureAccessPolicy ClientFeature = "access_policy"
-	// FeatureProviderRules: the client takes a Connection's credential
-	// environment and secret guard from the config payload.
-	FeatureProviderRules ClientFeature = "provider_rules"
-)
-
 // RuntimeOrganisation is the organisation a config belongs to.
 type RuntimeOrganisation struct {
 	ID string `json:"id"`

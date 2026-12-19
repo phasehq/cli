@@ -313,11 +313,11 @@ func planBasicAuth(req *http.Request, injection agentapi.Injection, live, presen
 }
 
 func applyAWSSigV4(ctx context.Context, req *http.Request, connection agentapi.Connection) (InjectionResult, error) {
-	fields := connection.Injection.ValueFrom.Fields
+	fields := connection.PrimaryInjection().ValueFrom.Fields
 	accessField, accessStatus := roleField(fields, "accessKeyId", "access_key_id")
 	secretField, secretStatus := roleField(fields, "secretAccessKey", "secret_access_key")
 	if accessStatus != agentapi.MaterialFound || secretStatus != agentapi.MaterialFound ||
-		accessField == "" || secretField == "" || connection.Injection.ValueFrom.Source != "credential" {
+		accessField == "" || secretField == "" || connection.PrimaryInjection().ValueFrom.Source != "credential" {
 		return InjectionResult{}, &InjectionError{Code: InjectionInvalidTemplate}
 	}
 	expectedAccessKey, ok := agentapi.LookupMaterial(connection.Identifiers, accessField)
@@ -355,13 +355,13 @@ func applyAWSSigV4(ctx context.Context, req *http.Request, connection agentapi.C
 		}
 	}
 	options := AWSSigV4Options{ExpectedAccessKeyID: expectedAccessKey}
-	if connection.Injection.ServiceFrom == "config" {
+	if connection.PrimaryInjection().ServiceFrom == "config" {
 		options.ExpectedService, _ = stringConfig(connection.ConnectionConfig, "service")
 		if options.ExpectedService == "" {
 			return InjectionResult{}, &InjectionError{Code: InjectionInvalidTemplate}
 		}
 	}
-	if connection.Injection.RegionFrom == "config" {
+	if connection.PrimaryInjection().RegionFrom == "config" {
 		options.ExpectedRegion, _ = stringConfig(connection.ConnectionConfig, "region")
 		if options.ExpectedRegion == "" {
 			return InjectionResult{}, &InjectionError{Code: InjectionInvalidTemplate}
@@ -385,10 +385,10 @@ func applyAWSSigV4(ctx context.Context, req *http.Request, connection agentapi.C
 // mapping used for request injection, then prevents every proxy-only live value
 // from crossing back into the Agent process.
 func SanitizeAWSSigV4Response(response *http.Response, connection agentapi.Connection) error {
-	if connection.Injection.Action != "aws_sigv4" || connection.Injection.ValueFrom.Source != "credential" {
+	if connection.PrimaryInjectionAction() != "aws_sigv4" || connection.PrimaryInjection().ValueFrom.Source != "credential" {
 		return &InjectionError{Code: InjectionInvalidTemplate}
 	}
-	accessField, status := roleField(connection.Injection.ValueFrom.Fields, "accessKeyId", "access_key_id")
+	accessField, status := roleField(connection.PrimaryInjection().ValueFrom.Fields, "accessKeyId", "access_key_id")
 	if status != agentapi.MaterialFound || accessField == "" {
 		return &InjectionError{Code: InjectionInvalidTemplate}
 	}

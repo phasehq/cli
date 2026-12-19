@@ -74,6 +74,28 @@ func standInEngine(t *testing.T, program string) (int, chan struct{}) {
 	return standInProcess(t, program, "tunnel", "engine")
 }
 
+// engineProgramIs makes program the one engines are started from.
+func engineProgramIs(t *testing.T, program string, err error) {
+	t.Helper()
+	original := tunnelEngineProgram
+	tunnelEngineProgram = func() (string, error) { return program, err }
+	t.Cleanup(func() { tunnelEngineProgram = original })
+}
+
+// attachableEngine is a stand-in engine run from the program engines are started
+// from, as ps shows it, so it is one phase down may stop.
+func attachableEngine(t *testing.T, program string) (int, chan struct{}) {
+	t.Helper()
+	pid, exited := standInEngine(t, program)
+	command, err := processCommand(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, _, _ := strings.Cut(strings.TrimSpace(string(command)), " tunnel engine")
+	engineProgramIs(t, started, nil)
+	return pid, exited
+}
+
 func gone(exited chan struct{}, wait time.Duration) bool {
 	select {
 	case <-exited:
@@ -329,7 +351,7 @@ func TestDownStopsTheEngineTheHelperHasAttached(t *testing.T) {
 		directory := withTunnelStateDirectory(t)
 		pid, exited := standInEngine(t, "phase")
 		recordEngine(t, directory, pid)
-		other, otherExited := standInEngine(t, "phase-dev")
+		other, otherExited := attachableEngine(t, "phase-dev")
 		fake := startFakeTunnelHelper(t, control.Status{Attached: true, EnginePID: other, Capturing: true, Device: "utun7"})
 
 		stopped := stopTunnel(directory)
@@ -350,7 +372,7 @@ func TestDownStopsTheEngineTheHelperHasAttached(t *testing.T) {
 
 	t.Run("only the engine the helper has attached", func(t *testing.T) {
 		directory := withTunnelStateDirectory(t)
-		other, otherExited := standInEngine(t, "phase")
+		other, otherExited := attachableEngine(t, "phase")
 		startFakeTunnelHelper(t, control.Status{Attached: true, EnginePID: other, Capturing: true})
 		stopped := stopTunnel(directory)
 		if !gone(otherExited, 10*time.Second) || stopped.stoppedEngine || stopped.stoppedOther != other {
@@ -369,14 +391,14 @@ func TestDownStopsTheEngineTheHelperHasAttached(t *testing.T) {
 		}
 	})
 
-	// A test's engine, or anything else that isn't a phase binary running the engine,
-	// isn't phase down's to stop. It is named instead.
+	// Anything that isn't the engine run from the program engines are started from
+	// isn't phase down's to stop, whatever its name. It is named instead.
 	for name, start := range map[string]func(*testing.T) (int, chan struct{}){
 		"a test's engine": func(t *testing.T) (int, chan struct{}) {
 			return standInProcess(t, "engine.test", "-test.run=OnThisMac")
 		},
-		"another command of the CLI": func(t *testing.T) (int, chan struct{}) { return standInProcess(t, "phase", "tunnel", "helper") },
-		"an engine by another name":  func(t *testing.T) (int, chan struct{}) { return standInEngine(t, "notphase") },
+		"another command of the CLI":    func(t *testing.T) (int, chan struct{}) { return standInProcess(t, "phase", "tunnel", "helper") },
+		"an engine from another binary": func(t *testing.T) (int, chan struct{}) { return standInEngine(t, "phase") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			directory := withTunnelStateDirectory(t)
@@ -452,7 +474,7 @@ func TestDownSaysWhatItStoppedAndWhatIsStillAttached(t *testing.T) {
 	directory := withTunnelStateDirectory(t)
 	pid, exited := standInEngine(t, "phase")
 	recordEngine(t, directory, pid)
-	other, otherExited := standInEngine(t, "phase-dev")
+	other, otherExited := attachableEngine(t, "phase-dev")
 	startFakeTunnelHelper(t, control.Status{Attached: true, EnginePID: other, Capturing: true})
 	out, stderr, err := runPhaseCommand(t, "", "down")
 	if err != nil || stderr != "" {
@@ -503,41 +525,46 @@ func TestDownSaysWhatItStoppedAndWhatIsStillAttached(t *testing.T) {
 }
 
 func TestDescribeEngineProcess(t *testing.T) {
+	const program = "/Library/PrivilegedHelperTools/dev.phase.tunnel"
+	engineProgramIs(t, program, nil)
 	for _, test := range []struct {
 		listing     string
 		description string
 		ours        bool
 	}{
-		{"  501 /usr/local/bin/phase tunnel engine\n", "phase (process 7)", true},
-		{"  501 /Users/someone/git/cli/phase-dev tunnel engine --routes 0.0.0.0/7", "phase-dev (process 7)", true},
-		{"  501 /Users/someone/My Tools/phase tunnel engine --workflow w", "phase (process 7)", true},
-		{"  501 phase tunnel engine", "phase (process 7)", true},
+		{"  501 " + program + " tunnel engine\n", "dev.phase.tunnel (process 7)", true},
+		{"  501 " + program + " tunnel engine --cli /Users/someone/.local/bin/phase --routes 0.0.0.0/7", "dev.phase.tunnel (process 7)", true},
 		// Someone else's, root's included.
-		{"    0 /usr/local/bin/phase tunnel engine", "phase (process 7)", false},
-		{"  502 /usr/local/bin/phase tunnel engine", "phase (process 7)", false},
+		{"    0 " + program + " tunnel engine", "dev.phase.tunnel (process 7)", false},
+		{"  502 " + program + " tunnel engine", "dev.phase.tunnel (process 7)", false},
 		// Not the engine.
-		{"  501 /usr/local/bin/phase tunnel helper --uid 501", "phase (process 7)", false},
-		{"  501 /usr/local/bin/phase tunnel engineer", "phase (process 7)", false},
+		{"    0 " + program + " tunnel helper --uid 501", "dev.phase.tunnel (process 7)", false},
+		{"  501 " + program + " tunnel engineer", "dev.phase.tunnel (process 7)", false},
 		{"  501 /usr/local/bin/phase up", "phase (process 7)", false},
-		// Not a phase binary.
-		{"  501 /var/folders/ab/T/go-build1/b001/engine.test -test.run=OnThisMac -test.v", "engine.test (process 7)", false},
-		{"  501 /opt/tools/notphase tunnel engine", "notphase (process 7)", false},
-		{"  501 /usr/bin/python3 fake.py tunnel engine", "python3 fake.py (process 7)", false},
-		// The helper's own copy of Phase, which the engine is started from where there
-		// is a helper, and nothing that only has its name.
-		{"  501 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel engine --cli /Users/someone/.local/bin/phase", "dev.phase.tunnel (process 7)", helper.Supported() && helper.InstalledPath == "/Library/PrivilegedHelperTools/dev.phase.tunnel"},
-		{"  502 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel engine", "dev.phase.tunnel (process 7)", false},
-		{"    0 /Library/PrivilegedHelperTools/dev.phase.tunnel tunnel helper --uid 501", "dev.phase.tunnel (process 7)", false},
+		// Another program, whatever its name.
+		{"  501 /usr/local/bin/phase tunnel engine", "phase (process 7)", false},
+		{"  501 /Users/someone/git/cli/phase-dev tunnel engine", "phase-dev (process 7)", false},
 		{"  501 /tmp/dev.phase.tunnel tunnel engine", "dev.phase.tunnel (process 7)", false},
+		{"  501 /var/folders/ab/T/go-build1/b001/engine.test -test.run=OnThisMac -test.v", "engine.test (process 7)", false},
+		{"  501 /usr/bin/python3 fake.py tunnel engine", "python3 fake.py (process 7)", false},
 		// Nothing ps could say.
 		{"", "an unnamed program (process 7)", false},
 		{"  501", "an unnamed program (process 7)", false},
-		{"user /usr/local/bin/phase tunnel engine", "phase (process 7)", false},
+		{"user " + program + " tunnel engine", "dev.phase.tunnel (process 7)", false},
 	} {
 		description, ours := describeEngineProcess(7, test.listing, 501)
 		if description != test.description || ours != test.ours {
 			t.Errorf("%q: %q, %v", test.listing, description, ours)
 		}
+	}
+	engineProgramIs(t, "/opt/Phase Tools/phase-tunnel", nil)
+	if description, ours := describeEngineProcess(7, "  501 /opt/Phase Tools/phase-tunnel tunnel engine --workflow w", 501); !ours || description != "phase-tunnel (process 7)" {
+		t.Errorf("a program with a space in its path: %q, %v", description, ours)
+	}
+	// Where no engine is started, nothing is one.
+	engineProgramIs(t, "", helper.ErrUnsupported)
+	if _, ours := describeEngineProcess(7, "  501 /usr/local/bin/phase tunnel engine", 501); ours {
+		t.Error("an engine was taken for one where none is started")
 	}
 }
 

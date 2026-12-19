@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,64 +33,10 @@ func appSecretsServer(t *testing.T, handler func(w http.ResponseWriter, r *http.
 	return server, &calls
 }
 
-func TestAppSecretsCallsUseThePublicSecretsAPIWithTheAgentToken(t *testing.T) {
-	server, calls := appSecretsServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/agents/app-access/"):
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"apps":[{"connectionId":"c1","connectionName":"orders","grantId":"g1","app":{"id":"app-1","name":"orders"},"environments":[{"id":"e1","name":"Development","envType":"dev"}],"access":{"read":{"effect":"allow"}},"grantExpiresAt":null}],"expired":[]}`))
-		case r.Method == http.MethodGet:
-			_, _ = w.Write([]byte(`[{"id":"s1","key":"API_KEY","value":"live-value","comment":"","path":"/","tags":["backend"],"type":"secret","lifecycle":"static","environment":"e1"}]`))
-		default:
-			_, _ = w.Write([]byte(`[{"id":"s1","key":"API_KEY","value":"echoed-live-value"}]`))
-		}
-	})
-	client, err := NewClient(server.URL, testToken("pss_agent", 1, ""), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	access, err := client.AppAccess(ctx)
-	if err != nil || len(access.Apps) != 1 || access.Apps[0].Environments[0].Name != "Development" {
-		t.Fatalf("app access = %+v, %v", access, err)
-	}
-	secrets, err := client.ListAppSecrets(ctx, AppSecretsQuery{AppID: "app-1", Env: "Development", Path: "/backend", Key: "API_KEY", Raw: true})
-	if err != nil || len(secrets) != 1 || secrets[0].ID != "s1" || secrets[0].Value != "live-value" || secrets[0].Tags[0] != "backend" {
-		t.Fatalf("secrets = %+v, %v", secrets, err)
-	}
-	if formatted := secrets[0].String(); strings.Contains(formatted, "live-value") {
-		t.Fatalf("a secret formatted its value: %s", formatted)
-	}
-	if _, err := client.ListAppSecrets(ctx, AppSecretsQuery{AppID: "app-1", Env: "Development"}); err != nil {
-		t.Fatal(err)
-	}
-	value := "new-value"
-	if err := client.CreateAppSecrets(ctx, "app-1", "Development", []AppSecretWrite{{Key: "NEW", Value: &value, Path: "/", Type: "config"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.UpdateAppSecrets(ctx, "app-1", "Development", []AppSecretWrite{{ID: "s1", Path: "/moved"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.DeleteAppSecrets(ctx, "app-1", "Development", []string{"s1", "s2"}); err != nil {
-		t.Fatal(err)
-	}
-
-	want := []recordedCall{
-		{method: "GET", path: "/service/public/v1/agents/app-access/", query: ""},
-		{method: "GET", path: "/service/public/v1/secrets/", query: "app_id=app-1&env=Development&key=API_KEY&path=%2Fbackend&raw=true"},
-		{method: "GET", path: "/service/public/v1/secrets/", query: "app_id=app-1&env=Development"},
-		{method: "POST", path: "/service/public/v1/secrets/", query: "app_id=app-1&env=Development", body: `{"secrets":[{"key":"NEW","value":"new-value","path":"/","type":"config"}]}`},
-		{method: "PUT", path: "/service/public/v1/secrets/", query: "app_id=app-1&env=Development", body: `{"secrets":[{"id":"s1","path":"/moved"}]}`},
-		{method: "DELETE", path: "/service/public/v1/secrets/", query: "app_id=app-1&env=Development", body: `{"secrets":["s1","s2"]}`},
-	}
-	if len(*calls) != len(want) {
-		t.Fatalf("calls = %+v", *calls)
-	}
-	for index, call := range *calls {
-		expected := want[index]
-		if call.method != expected.method || call.path != expected.path || call.query != expected.query || call.body != expected.body ||
-			call.authorization != "Bearer Agent "+strings.Repeat("a", 64) {
-			t.Fatalf("call %d = %+v, want %+v", index, call, expected)
-		}
+func TestAppSecretNeverFormatsItsValue(t *testing.T) {
+	secret := AppSecret{ID: "s1", Key: "API_KEY", Value: "live-value"}
+	if printed := fmt.Sprintf("%v %+v %#v %s", secret, secret, secret, secret); strings.Contains(printed, "live-value") {
+		t.Fatalf("a secret formatted its value: %s", printed)
 	}
 }
 
@@ -169,7 +116,7 @@ func TestAppSecretsErrorsKeepTheSentenceAndRequestOnly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = client.ListAppSecrets(context.Background(), AppSecretsQuery{AppID: "a", Env: "Production"})
+			_, err = client.ListEncryptedAppSecrets(context.Background(), "a", "Production", "", "")
 			var refusal *AppSecretsError
 			if !errors.As(err, &refusal) {
 				t.Fatalf("error = %T %v", err, err)
@@ -194,19 +141,18 @@ func TestAppSecretsNeverFollowRedirects(t *testing.T) {
 	}))
 	defer target.Close()
 	server, _ := appSecretsServer(t, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL+"/service/public/v1/secrets/", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, target.URL+"/service/secrets/", http.StatusTemporaryRedirect)
 	})
 	client, err := NewClient(server.URL, testToken("pss_agent", 1, ""), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.ListAppSecrets(context.Background(), AppSecretsQuery{AppID: "a", Env: "dev"})
+	_, err = client.ListEncryptedAppSecrets(context.Background(), "a", "dev", "", "")
 	var refusal *AppSecretsError
 	if !errors.As(err, &refusal) || refusal.StatusCode != http.StatusTemporaryRedirect || targetHits.Load() != 0 {
 		t.Fatalf("redirect: err=%v target hits=%d", err, targetHits.Load())
 	}
-	value := "x"
-	if err := client.CreateAppSecrets(context.Background(), "a", "dev", []AppSecretWrite{{Key: "K", Value: &value}}); err == nil || targetHits.Load() != 0 {
+	if err := client.CreateEncryptedAppSecrets(context.Background(), "a", "dev", []EncryptedAppSecretWrite{{Key: "K"}}); err == nil || targetHits.Load() != 0 {
 		t.Fatalf("a write followed a redirect: err=%v target hits=%d", err, targetHits.Load())
 	}
 }
@@ -235,7 +181,7 @@ func TestAppSecretsResponseIsCapped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.ListAppSecrets(context.Background(), AppSecretsQuery{AppID: "a", Env: "dev"}); err == nil ||
+	if _, err := client.ListEncryptedAppSecrets(context.Background(), "a", "dev", "", ""); err == nil ||
 		!strings.Contains(err.Error(), "4 MiB") {
 		t.Fatalf("oversized response: %v", err)
 	}

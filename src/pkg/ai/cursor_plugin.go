@@ -120,14 +120,6 @@ func InstallCursorBootstrapPlugin(root, phaseExecutable string) error {
 	return nil
 }
 
-func cursorBootstrapExecutablePath(root string) string {
-	name := "phase-hook"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	return filepath.Join(root, "bin", name)
-}
-
 func cursorHookCommand(executable string, args ...string) string {
 	if runtime.GOOS == "windows" {
 		return WindowsShellCommand(append([]string{executable}, args...))
@@ -157,14 +149,13 @@ func UninstallCursorBootstrapPlugin(root string) error {
 		filepath.Join(root, ".phase-owned.json"),
 		filepath.Join(root, ".cursor-plugin", "plugin.json"),
 		filepath.Join(root, "hooks", "hooks.json"),
-		cursorBootstrapExecutablePath(root),
 	}
 	for _, path := range paths {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove Cursor bootstrap file %s: %w", path, err)
 		}
 	}
-	for _, directory := range []string{filepath.Join(root, ".cursor-plugin"), filepath.Join(root, "hooks"), filepath.Join(root, "bin"), root} {
+	for _, directory := range []string{filepath.Join(root, ".cursor-plugin"), filepath.Join(root, "hooks"), root} {
 		_ = os.Remove(directory)
 	}
 	return nil
@@ -184,7 +175,7 @@ func validateCursorBootstrapOwnership(root string) error {
 	if markerErr == nil {
 		var marker cursorPluginMarker
 		if json.Unmarshal(markerPayload, &marker) == nil && marker.Owner == "phase-cli" && marker.Plugin == CursorBootstrapPluginName &&
-			(marker.AdapterProtocol == "" || marker.AdapterProtocol == HarnessAdapterProtocolVersion) {
+			marker.AdapterProtocol == HarnessAdapterProtocolVersion {
 			return nil
 		}
 		return errors.New("refusing to modify a Cursor plugin directory not owned by Phase")

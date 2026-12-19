@@ -865,6 +865,30 @@ func storeKeys(answer remoteapi.InventoryKeyResponse) remoteapi.InventoryKeyResp
 	return answer
 }
 
+// liveEntry is the live entry a command of the proxy's own login sends
+// beside a value's entries: the value indexed under the live key it was
+// handed.
+func liveEntry(t *testing.T, keyAnswer remoteapi.InventoryKeyResponse, typ, id, value string) json.RawMessage {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(keyAnswer.LiveKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := censor.LookupKeyFromBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, err := censor.IndexValueScheme(live, keyAnswer.LiveFormat, typ, id, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := made.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
 // registerThroughControlAs is registerThroughControl for a command that
 // states another identity than the proxy's, or none.
 func registerThroughControlAs(t *testing.T, proxy *httpProxy, stated phaseproxy.InventoryIdentity, values []leakguard.Value, kinds []string) *remoteapi.InventoryResponse {

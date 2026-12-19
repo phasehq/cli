@@ -126,13 +126,6 @@ func (s *agentKeyShares) privateKey(wrappedKeyShare string) (string, error) {
 	return crypto.ReconstructSecret(s.shareA, string(shareB))
 }
 
-// CanOpenSealedMaterial reports whether this client was built from an Agent
-// token, the only credential the Agent key can be rebuilt from. It decides
-// whether the sealed_material feature is advertised.
-func (c *Client) CanOpenSealedMaterial() bool {
-	return c != nil && c.agentKey != nil
-}
-
 // prepareMaterial runs on every config payload, at start and on each refresh,
 // before anything else reads it: sealed values are opened, then any custom
 // Connection value that would leak into the Agent's view is withheld.

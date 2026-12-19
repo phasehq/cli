@@ -54,7 +54,7 @@ func TestPendingRequestIsFoundAgainByALaterStartAndCancellationIsExplicit(t *tes
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 1, "requests": []any{map[string]any{
 				"id": "setup-1", "kind": "setup", "status": "pending", "serviceType": "postgres",
-				"approvalUrl":        "https://console.example/org/agents/requests?request=setup-1",
+				"approvalUrl":        "https://console.example/org/requests?request=setup-1",
 				"credentialProvider": "postgres", "credentialName": "Postgres production",
 				"markdown": "Configure Postgres production",
 				"progress": map[string]string{"stage": "configuring_credential", "credentialId": "credential-1"},

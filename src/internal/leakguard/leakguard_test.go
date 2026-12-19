@@ -313,7 +313,7 @@ func TestRegisterUsesTheSchemeTheProxyReads(t *testing.T) {
 }
 
 // What a client registers is confirmed with the confirming key it was
-// handed. A proxy that hands out one key is served under scheme 1 alone.
+// handed, and a proxy that hands out none is not registered with.
 func TestRegisterConfirmsWithTheKeyOfItsOwnLogin(t *testing.T) {
 	// No pattern rule knows this value: only the index can find it.
 	value := "Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aSxW3e"
@@ -336,15 +336,11 @@ func TestRegisterConfirmsWithTheKeyOfItsOwnLogin(t *testing.T) {
 			t.Fatalf("under %s confirming key the value matched: %v", name, matched)
 		}
 	}
-	for scheme, served := range map[int]bool{1: true, censor.EntriesVersion: false} {
+	for _, scheme := range []int{1, censor.EntriesVersion} {
 		fake, server := newFakeProxy(t)
 		fake.format, fake.lookupOnly = scheme, true
 		withEnvironment(t, sessionEnvironment(server))
-		result, err := Register(context.Background(), []Value{{Type: "secret", ID: "one", Value: value}})
-		if served && (err != nil || result.Added != 1 || fake.entries[0].Version != 1) {
-			t.Fatalf("a proxy of scheme 1 that hands out one key: %+v %v", result, err)
-		}
-		if !served && (err == nil || !strings.Contains(err.Error(), "does not read") || fake.posts != 0) {
+		if _, err := Register(context.Background(), []Value{{Type: "secret", ID: "one", Value: value}}); err == nil || fake.posts != 0 {
 			t.Fatalf("scheme %d with no confirming key: %v, %d registrations", scheme, err, fake.posts)
 		}
 	}

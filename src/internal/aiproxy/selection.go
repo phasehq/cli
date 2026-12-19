@@ -72,7 +72,7 @@ func (s *runtimeState) selectProtocolBinding(protocol, username, decoy, grantID 
 // protocolCredentialsMatch reports whether a protocol client presented the
 // Agent-visible username and decoy password of one credential generation.
 func protocolCredentialsMatch(connection agentapi.Connection, username, decoy string) bool {
-	field := tcpRoleField(connection.Injection.ValueFrom.Fields, "username")
+	field := tcpRoleField(connection.PrimaryInjection().ValueFrom.Fields, "username")
 	identifier, ok := agentapi.LookupMaterial(connection.Identifiers, field)
 	if !ok || identifier != username {
 		return false

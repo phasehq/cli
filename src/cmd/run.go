@@ -170,7 +170,7 @@ func requireReservedSessionNames() error {
 	}
 	if _, present := os.LookupEnv(phaseproxy.ReservedEnvironmentKey); !present {
 		return errors.New("The Phase AI session did not provide its reserved names (" + phaseproxy.ReservedEnvironmentKey +
-			"), so phase run cannot keep app secrets from replacing its credentials; restart the harness session, or update Phase.")
+			"), so phase run cannot keep app secrets from replacing its credentials; restart the harness session.")
 	}
 	return nil
 }

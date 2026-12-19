@@ -490,7 +490,7 @@ func serveCustomEngine(t *testing.T, client *agentapi.Client, session *agentapi.
 			t.Fatal(err)
 		}
 	}
-	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
+	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
 
 	engine := New()
 	engine.ListenAddress = unusedTestListenAddresses(t, "127.0.0.1")[0]

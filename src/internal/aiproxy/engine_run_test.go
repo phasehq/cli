@@ -83,7 +83,7 @@ func TestRunStartsItsCommandOnceAndRenewsItsSessionUnderIt(t *testing.T) {
 			var renewals atomic.Int32
 			var session func(map[string]any) *airuntime.ProxySession
 			session = func(payload map[string]any) *airuntime.ProxySession {
-				next := &airuntime.ProxySession{Envelope: testEnvelope(), Config: decodeTestSession(t, payload), Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: bundlePath, Bundle: bundlePath}}
+				next := &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: decodeTestSession(t, payload), Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: bundlePath, Bundle: bundlePath}}
 				if renews {
 					next.Renew = func(context.Context) (*airuntime.ProxySession, error) {
 						renewals.Add(1)

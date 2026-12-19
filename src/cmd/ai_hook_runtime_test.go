@@ -561,36 +561,6 @@ func TestHookDaemonStartWaitsForSetupToFinish(t *testing.T) {
 	}
 }
 
-func TestHookRuntimeLockRecoversAnInterruptedWrite(t *testing.T) {
-	directory := withHookRuntimeDirectory(t)
-	lockPath := filepath.Join(directory, hookRuntimeLockFile)
-	writeEmptyLock := func(age time.Duration) {
-		t.Helper()
-		if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		modified := time.Now().Add(-age)
-		if err := os.Chtimes(lockPath, modified, modified); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeEmptyLock(0)
-	if claimed, err := claimHookRuntimeLock(lockPath, "generation-new"); claimed || err == nil {
-		t.Fatalf("a lock still being written was replaced: claimed=%v err=%v", claimed, err)
-	}
-	writeEmptyLock(time.Hour)
-	if claimed, err := claimHookRuntimeLock(lockPath, "generation-new"); !claimed || err != nil {
-		t.Fatalf("an abandoned lock blocked recovery: claimed=%v err=%v", claimed, err)
-	}
-	writeEmptyLock(time.Hour)
-	if err := stopHookRuntime(context.Background()); err != nil {
-		t.Fatalf("stop could not clear an abandoned lock: %v", err)
-	}
-	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("abandoned lock survived stop: %v", err)
-	}
-}
-
 func TestProcessIsAliveRejectsAZombie(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("zombie detection reads /proc")

@@ -253,7 +253,7 @@ func (r *referenceResolver) environment(ctx context.Context, target agentTarget,
 	if len(r.read) >= maxReferenceReads {
 		return &referencedEnvironment{err: referencesStopped("one call reads at most %d referenced paths", maxReferenceReads)}
 	}
-	secrets, err := r.backend.list(ctx, target, agentapi.AppSecretsQuery{AppID: target.appID, Env: target.env, Path: path, Raw: true})
+	secrets, err := r.backend.listEncrypted(ctx, target, path, "")
 	environment := &referencedEnvironment{values: make(map[string]string, len(secrets)), err: agentError(err)}
 	for _, secret := range secrets {
 		environment.values[referenceKey(normalizeReferencePath(secret.Path), secret.Key)] = secret.Value

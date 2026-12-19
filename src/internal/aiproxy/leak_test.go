@@ -528,7 +528,8 @@ func TestInventoryControlRoutes(t *testing.T) {
 	}
 	body, _ := json.Marshal(remoteapi.InventoryRequest{
 		SchemaVersion: 1, Entries: []json.RawMessage{entry("one", leakSecretOne), entry("short", "abc")},
-		Tenant: guard.identity.Tenant, Login: guard.identity.Login, KeyID: keyAnswer.KeyID,
+		LiveEntries: []json.RawMessage{liveEntry(t, keyAnswer, "secret", "one", leakSecretOne), liveEntry(t, keyAnswer, "secret", "short", "abc")},
+		Tenant:      guard.identity.Tenant, Login: guard.identity.Login, KeyID: keyAnswer.KeyID,
 	})
 	recorder = controlCall(proxy, http.MethodPost, "/v1/inventory", "application/json", body)
 	var added remoteapi.InventoryResponse
@@ -539,24 +540,26 @@ func TestInventoryControlRoutes(t *testing.T) {
 		t.Fatal("the registered value is not in the index")
 	}
 
+	guestKey := statedKey(t, proxy, phaseproxy.InventoryIdentity{}).KeyID
 	for name, c := range map[string]struct {
 		contentType string
 		body        []byte
 		status      int
 		code        string
 	}{
+		"no key id":          {"application/json", []byte(`{"schemaVersion":1,"entries":[]}`), http.StatusBadRequest, "invalid_inventory"},
 		"not json content":   {"text/plain", body, http.StatusUnsupportedMediaType, "invalid_control_content_type"},
 		"not json":           {"application/json", []byte("{"), http.StatusBadRequest, "invalid_inventory"},
 		"unknown field":      {"application/json", []byte(`{"schemaVersion":1,"entries":[],"values":["x"]}`), http.StatusBadRequest, "invalid_inventory"},
 		"wrong schema":       {"application/json", []byte(`{"schemaVersion":2,"entries":[]}`), http.StatusBadRequest, "invalid_inventory"},
 		"trailing data":      {"application/json", []byte(`{"schemaVersion":1,"entries":[]} {}`), http.StatusBadRequest, "invalid_inventory"},
-		"entry not object":   {"application/json", []byte(`{"schemaVersion":1,"entries":["x"]}`), http.StatusBadRequest, "invalid_inventory"},
-		"bad entry version":  {"application/json", []byte(`{"schemaVersion":1,"entries":[{"v":3,"type":"secret","id":"x","forms":[]}]}`), http.StatusBadRequest, "invalid_inventory"},
-		"bad entry id":       {"application/json", []byte(`{"schemaVersion":1,"entries":[{"v":1,"type":"secret","id":"a b","forms":[]}]}`), http.StatusBadRequest, "invalid_inventory"},
-		"entry extra field":  {"application/json", []byte(`{"schemaVersion":1,"entries":[{"v":1,"type":"secret","id":"x","forms":[],"value":"plain"}]}`), http.StatusBadRequest, "invalid_inventory"},
+		"entry not object":   {"application/json", []byte(`{"schemaVersion":1,"keyId":"` + guestKey + `","entries":["x"]}`), http.StatusBadRequest, "invalid_inventory"},
+		"bad entry version":  {"application/json", []byte(`{"schemaVersion":1,"keyId":"` + guestKey + `","entries":[{"v":3,"type":"secret","id":"x","forms":[]}]}`), http.StatusBadRequest, "invalid_inventory"},
+		"bad entry id":       {"application/json", []byte(`{"schemaVersion":1,"keyId":"` + guestKey + `","entries":[{"v":1,"type":"secret","id":"a b","forms":[]}]}`), http.StatusBadRequest, "invalid_inventory"},
+		"entry extra field":  {"application/json", []byte(`{"schemaVersion":1,"keyId":"` + guestKey + `","entries":[{"v":1,"type":"secret","id":"x","forms":[],"value":"plain"}]}`), http.StatusBadRequest, "invalid_inventory"},
 		"oversized":          {"application/json", append([]byte(`{"schemaVersion":1,"entries":["`), bytes.Repeat([]byte("a"), maxInventoryBodyBytes)...), http.StatusRequestEntityTooLarge, "inventory_too_large"},
-		"too many entries":   {"application/json", []byte(`{"schemaVersion":1,"entries":[` + strings.TrimSuffix(strings.Repeat("{},", maxInventoryEntries+1), ",") + `]}`), http.StatusBadRequest, "invalid_inventory"},
-		"malformed mac size": {"application/json", []byte(`{"schemaVersion":1,"entries":[{"v":1,"type":"secret","id":"x","forms":[{"form":"raw","len":24,"rolls":"AAAAAAAAAAAAAAAAAAAAAA==","macs":"AA==","weak":"AA=="}]}]}`), http.StatusBadRequest, "invalid_inventory"},
+		"too many entries":   {"application/json", []byte(`{"schemaVersion":1,"keyId":"` + guestKey + `","entries":[` + strings.TrimSuffix(strings.Repeat("{},", maxInventoryEntries+1), ",") + `]}`), http.StatusBadRequest, "invalid_inventory"},
+		"malformed mac size": {"application/json", []byte(`{"schemaVersion":1,"keyId":"` + guestKey + `","entries":[{"v":1,"type":"secret","id":"x","forms":[{"form":"raw","len":24,"rolls":"AAAAAAAAAAAAAAAAAAAAAA==","macs":"AA==","weak":"AA=="}]}]}`), http.StatusBadRequest, "invalid_inventory"},
 	} {
 		recorder := controlCall(proxy, http.MethodPost, "/v1/inventory", c.contentType, c.body)
 		if recorder.Code != c.status || errorCode(recorder) != c.code {
@@ -603,7 +606,8 @@ func TestInventoryControlRoutes(t *testing.T) {
 	guard.index = small
 	body, _ = json.Marshal(remoteapi.InventoryRequest{
 		SchemaVersion: 1, Entries: []json.RawMessage{entry("one", leakSecretOne), entry("two", leakSecretTwo)},
-		Tenant: guard.identity.Tenant, Login: guard.identity.Login, KeyID: keyAnswer.KeyID,
+		LiveEntries: []json.RawMessage{liveEntry(t, keyAnswer, "secret", "one", leakSecretOne), liveEntry(t, keyAnswer, "secret", "two", leakSecretTwo)},
+		Tenant:      guard.identity.Tenant, Login: guard.identity.Login, KeyID: keyAnswer.KeyID,
 	})
 	recorder = controlCall(proxy, http.MethodPost, "/v1/inventory", "application/json", body)
 	if recorder.Code != http.StatusInsufficientStorage || errorCode(recorder) != "leak_inventory_full" || !strings.Contains(recorder.Body.String(), "no room") {

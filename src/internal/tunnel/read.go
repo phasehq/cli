@@ -149,8 +149,9 @@ func (r *Router) handOver(flow Flow, host string, connection bool) (toProxy bool
 		return connection && r.ownFlow(flow), ""
 	}
 	tool, err := r.toolFor(flow, host, reader)
-	if connection && err != nil && flow.peer() == LocalPeer {
-		// The lookup that names the tool also says whose the flow is, and it failed.
+	if connection && (err != nil || flow.peer() != LocalPeer) {
+		// The lookup that names the tool also says whose the flow is: it failed, or
+		// the flow is another peer's.
 		connection = false
 	}
 	return connection || tool != "", tool
@@ -212,11 +213,11 @@ func (r *Router) phaseProxy(process owner.Process) bool {
 
 // ownFlow reports whether a flow may be given what only the proxy has, such as a
 // Connection's credential. Every user's traffic on this machine reaches the tunnel,
-// so a flow from here qualifies only when its program is found and runs as this
-// user: not knowing means no. Another peer's flows are that peer's to vouch for.
+// so a flow qualifies only when it is from here and its program is found and runs
+// as this user: not knowing means no. Another peer's flows never qualify.
 func (r *Router) ownFlow(flow Flow) bool {
 	if flow.peer() != LocalPeer {
-		return true
+		return false
 	}
 	if _, err := r.localOwner(flow); err != nil {
 		switch {
@@ -236,11 +237,10 @@ func (r *Router) ownFlow(flow Flow) bool {
 // whether it is answered: this user's own program is, whatever it is. Phase's own
 // CLI is such a program, though a flow of its to anywhere else is left alone
 // (errPhaseProxy): a command that asks whether interception is working asks here,
-// through the tunnel. The process number is 0 for another peer's flow, whose
-// programs can't be looked at from here.
+// through the tunnel. Another peer's flow is not answered.
 func (r *Router) controlProgram(flow Flow) (pid int, own bool) {
 	if flow.peer() != LocalPeer {
-		return 0, true
+		return 0, false
 	}
 	process, err := r.ownerOf(flow)
 	switch {

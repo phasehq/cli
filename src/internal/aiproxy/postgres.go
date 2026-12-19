@@ -59,8 +59,8 @@ func postgresIdentity(binding *binding) (pgSessionIdentity, string, error) {
 	if err != nil {
 		return pgSessionIdentity{}, "", err
 	}
-	usernameField := tcpRoleField(binding.connection.Injection.ValueFrom.Fields, "username")
-	passwordField := tcpRoleField(binding.connection.Injection.ValueFrom.Fields, "password")
+	usernameField := tcpRoleField(binding.connection.PrimaryInjection().ValueFrom.Fields, "username")
+	passwordField := tcpRoleField(binding.connection.PrimaryInjection().ValueFrom.Fields, "password")
 	username, userOK := agentapi.LookupMaterial(binding.connection.Identifiers, usernameField)
 	password, passOK := binding.connection.SecretMaterial.Get(passwordField)
 	if !userOK || !passOK || username == "" || password == "" {
@@ -1067,5 +1067,5 @@ func (a *protocolAdapters) emitProtocolEvent(binding *binding, protocol, method,
 }
 
 func (a *protocolAdapters) emitProtocolEventWithDetail(binding *binding, protocol, method, decision, outcome, reason string, detail map[string]any) {
-	a.events.Emit(agentapi.Event{EventID: randomEventID("event-"), CreatedAt: time.Now().UTC(), GrantID: binding.connection.GrantID, EventType: "request", Protocol: protocol, Method: method, Host: binding.connection.Hosts[0].Value, Provider: binding.connection.ServiceType, ProxyDecision: decision, Outcome: outcome, Reason: reason, CredentialAction: binding.connection.Injection.Action, Detail: detail})
+	a.events.Emit(agentapi.Event{EventID: randomEventID("event-"), CreatedAt: time.Now().UTC(), GrantID: binding.connection.GrantID, EventType: "request", Protocol: protocol, Method: method, Host: binding.connection.Hosts[0].Value, Provider: binding.connection.ServiceType, ProxyDecision: decision, Outcome: outcome, Reason: reason, CredentialAction: binding.connection.PrimaryInjectionAction(), Detail: detail})
 }

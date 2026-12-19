@@ -690,7 +690,6 @@ func TestConnectionWithoutAPolicyBehavesAsBefore(t *testing.T) {
 	for name, policy := range map[string]map[string]any{
 		"no policy":            nil,
 		"a policy that allows": policyDocument("allow", []any{classRule("read", "allow")}),
-		"an empty policy":      {},
 	} {
 		_, proxy, upstream := policyProxy(t, customPolicyConnection(policy))
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
@@ -1374,7 +1373,7 @@ func TestApprovedContextUpdateReturnsRetryWithoutARefresh(t *testing.T) {
 	}
 	// The Console's page for the request is accepted for the new kinds.
 	for _, kind := range []string{"access_change", "context_update"} {
-		if !validApprovalURL("https://console.example.com/acme/agents/requests?request=request-1", "request-1", kind) {
+		if !validApprovalURL("https://console.example.com/acme/requests?request=request-1", "request-1", kind) {
 			t.Errorf("an approval URL for a %s request was refused", kind)
 		}
 	}

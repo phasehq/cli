@@ -23,8 +23,7 @@ import (
 // AgentBackend serves the secrets commands for an Agent token. It writes
 // nothing to disk: every call goes to the Console, which checks the Workflow's
 // app Connections each time. Secrets are encrypted and decrypted here, with
-// keys held in memory only, unless the Console predates end-to-end encrypted
-// apps for Agents.
+// keys held in memory only.
 type AgentBackend struct {
 	client *agentapi.Client
 	// userData is the app access listing in the SDK's shape, read once per
@@ -311,13 +310,13 @@ func (b *AgentBackend) Get(opts sdk.GetOptions) ([]sdk.SecretResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	query := agentapi.AppSecretsQuery{AppID: target.appID, Env: target.env, Path: opts.Path, Raw: opts.Raw}
+	name := ""
 	if len(opts.Keys) == 1 {
-		query.Key = opts.Keys[0]
+		name = opts.Keys[0]
 	}
 	ctx, cancel := agentContext()
 	defer cancel()
-	secrets, err := b.list(ctx, target, query)
+	secrets, err := b.listEncrypted(ctx, target, opts.Path, name)
 	if err != nil {
 		return nil, agentError(err)
 	}
@@ -375,10 +374,6 @@ func (b *AgentBackend) Get(opts sdk.GetOptions) ([]sdk.SecretResult, error) {
 		}
 	}
 	return results, nil
-}
-
-func (b *AgentBackend) list(ctx context.Context, target agentTarget, query agentapi.AppSecretsQuery) ([]agentapi.AppSecret, error) {
-	return b.listEncrypted(ctx, target, query.Path, query.Key)
 }
 
 func (b *AgentBackend) Create(opts sdk.CreateOptions) error {

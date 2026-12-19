@@ -65,11 +65,11 @@ type consoleCall struct {
 	body   string
 }
 
-// fakeAgentConsole implements the app access listing and the two secrets APIs
-// as the contract describes them for an Agent caller. orders-service is a
-// server-side encrypted app: the listing carries the Agent's copies of its
-// environment keys, and the end-to-end API serves and takes its secrets as
-// ciphertext. The public API serves them in the clear.
+// fakeAgentConsole implements the app access listing and the end-to-end
+// secrets API as the contract describes them for an Agent caller.
+// orders-service is a server-side encrypted app: the listing carries the
+// Agent's copies of its environment keys, and the end-to-end API serves and
+// takes its secrets as ciphertext.
 type fakeAgentConsole struct {
 	t      *testing.T
 	server *httptest.Server
@@ -143,7 +143,7 @@ func (c *fakeAgentConsole) serve(w http.ResponseWriter, r *http.Request) {
 			`"workflow":{"id":"workflow-orders","name":"orders"},"organization":{"id":"org-orders","name":"an organisation"}}`))
 		return
 	}
-	if r.URL.Path != "/service/public/v1/secrets/" && r.URL.Path != endToEndAPI {
+	if r.URL.Path != endToEndAPI {
 		c.t.Errorf("unexpected Console route %s", r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -159,108 +159,13 @@ func (c *fakeAgentConsole) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	query := r.URL.Query()
-	if r.URL.Path == endToEndAPI {
-		name := query.Get("app_id") + "/" + strings.ToLower(query.Get("env"))
-		if key, held := c.keys[name]; held {
-			c.serveSealed(w, r, name, key, body)
-			return
-		}
-		r.Body = io.NopCloser(strings.NewReader(string(body)))
-		c.encrypted.ServeHTTP(w, r)
+	name := query.Get("app_id") + "/" + strings.ToLower(query.Get("env"))
+	if key, held := c.keys[name]; held {
+		c.serveSealed(w, r, name, key, body)
 		return
 	}
-	if c.encrypted.Has(query.Get("app_id"), query.Get("env")) {
-		w.WriteHeader(http.StatusConflict)
-		_, _ = w.Write([]byte(`{"error":"This app does not have server-side encryption enabled, which Agent access needs. A member can enable it in the app's settings.","code":"sse_required"}`))
-		return
-	}
-	for _, refused := range []string{"dynamic", "lease", "lease_ttl", "include_dynamic"} {
-		if query.Has(refused) {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"Dynamic secrets are not available to Agents yet.","code":"agent_dynamic_unsupported"}`))
-			return
-		}
-	}
-	environment := query.Get("app_id") + "/" + strings.ToLower(query.Get("env"))
-	secrets, granted := c.environments[environment]
-	if !granted {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprintf(w, `{"error":"This Workflow has no access to %s.","code":"agent_grant_missing","request":{"kind":"setup","title":"Read secrets","action":{"type":"agent_connection.app_access","version":1,"appId":%q,"environments":[%q],"access":"read"}}}`,
-			environment, query.Get("app_id"), query.Get("env"))
-		return
-	}
-	var payload struct {
-		Secrets json.RawMessage `json:"secrets"`
-	}
-	if r.Method != http.MethodGet {
-		if err := json.Unmarshal(body, &payload); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-	}
-	switch r.Method {
-	case http.MethodGet:
-		var result []consoleSecret
-		for _, secret := range secrets {
-			if (query.Get("path") != "" && secret.Path != query.Get("path")) || (query.Get("key") != "" && secret.Key != query.Get("key")) {
-				continue
-			}
-			if query.Get("raw") != "true" && strings.HasPrefix(secret.Value, "${") {
-				secret.Value = "resolved-reference"
-			}
-			result = append(result, secret)
-		}
-		if result == nil {
-			result = []consoleSecret{}
-		}
-		_ = json.NewEncoder(w).Encode(result)
-	case http.MethodPost:
-		var writes []struct {
-			Key, Value, Path, Type string
-		}
-		_ = json.Unmarshal(payload.Secrets, &writes)
-		for _, write := range writes {
-			c.nextID++
-			kind := write.Type
-			if kind == "" {
-				kind = "secret"
-			}
-			secrets = append(secrets, consoleSecret{ID: fmt.Sprintf("s-new-%d", c.nextID), Key: strings.ToUpper(write.Key), Value: write.Value, Path: write.Path, Tags: []string{}, Type: kind})
-		}
-		c.environments[environment] = secrets
-		_, _ = w.Write([]byte(`[]`))
-	case http.MethodPut:
-		var writes []map[string]string
-		_ = json.Unmarshal(payload.Secrets, &writes)
-		for _, write := range writes {
-			for index := range secrets {
-				if secrets[index].ID != write["id"] {
-					continue
-				}
-				if value, present := write["value"]; present {
-					secrets[index].Value = value
-				}
-				if path, present := write["path"]; present {
-					secrets[index].Path = path
-				}
-				if kind, present := write["type"]; present {
-					secrets[index].Type = kind
-				}
-			}
-		}
-		_, _ = w.Write([]byte(`[]`))
-	case http.MethodDelete:
-		var ids []string
-		_ = json.Unmarshal(payload.Secrets, &ids)
-		kept := secrets[:0]
-		for _, secret := range secrets {
-			if !slices.Contains(ids, secret.ID) {
-				kept = append(kept, secret)
-			}
-		}
-		c.environments[environment] = kept
-		w.WriteHeader(http.StatusOK)
-	}
+	r.Body = io.NopCloser(strings.NewReader(string(body)))
+	c.encrypted.ServeHTTP(w, r)
 }
 
 // listing is the app access listing of the orders-service grant.
@@ -382,23 +287,9 @@ func (c *fakeAgentConsole) takeCalls() []consoleCall {
 	return calls
 }
 
-func secretsCalls(calls []consoleCall) []consoleCall {
-	return callsTo(calls, "/service/public/v1/secrets/")
-}
-
 // encryptedCalls are the calls to the end-to-end secrets API.
 func encryptedCalls(calls []consoleCall) []consoleCall {
 	return callsTo(calls, "/service/secrets/")
-}
-
-// endToEndOnly returns the calls to the end-to-end secrets API, and fails the
-// test if any call went to the plaintext one.
-func endToEndOnly(t *testing.T, calls []consoleCall) []consoleCall {
-	t.Helper()
-	if plain := secretsCalls(calls); len(plain) != 0 {
-		t.Fatalf("an Agent login used the plaintext secrets API: %+v", plain)
-	}
-	return encryptedCalls(calls)
 }
 
 func callsTo(calls []consoleCall, path string) []consoleCall {
@@ -518,7 +409,7 @@ func TestAgentSecretsListGetAndExport(t *testing.T) {
 		t.Fatalf("list did not say values are masked: %q", stderr)
 	}
 	calls := console.takeCalls()
-	list := endToEndOnly(t, calls)
+	list := encryptedCalls(calls)
 	// The masked values are told to leak protection, which is told whose they
 	// are: a token from the environment has the Console say so.
 	if len(calls) != 3 || calls[0].path != "/service/public/v1/agents/app-access/" || calls[2].path != "/service/public/v1/agents/identity/" || len(list) != 1 ||
@@ -535,7 +426,7 @@ func TestAgentSecretsListGetAndExport(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil || got["key"] != "REF_KEY" || got["value"] != "${CONFIG_KEY}" {
 		t.Fatalf("get = %s (%v)", stdout, err)
 	}
-	get := endToEndOnly(t, console.takeCalls())
+	get := encryptedCalls(console.takeCalls())
 	if len(get) != 1 || get[0].header.Get("KeyDigest") != console.digest("app-orders/development", "REF_KEY") || get[0].header.Get("Path") != "/" {
 		t.Fatalf("get calls = %+v", get)
 	}
@@ -543,7 +434,7 @@ func TestAgentSecretsListGetAndExport(t *testing.T) {
 	if err != nil || !strings.Contains(stdout, `"[REDACTED]"`) || !strings.Contains(stdout, agentConfigValue) || strings.Contains(stdout, agentSecretValue) {
 		t.Fatalf("get several = %s (%v)", stdout, err)
 	}
-	if get := endToEndOnly(t, console.takeCalls()); len(get) != 1 || get[0].header.Get("KeyDigest") != "" {
+	if get := encryptedCalls(console.takeCalls()); len(get) != 1 || get[0].header.Get("KeyDigest") != "" {
 		t.Fatalf("a multi-key get narrowed by key: %+v", get)
 	}
 	_, _, err = runPhaseCommand(t, "", "secrets", "get", "NESTED_KEY", "--app-id", "app-orders")
@@ -566,7 +457,7 @@ func TestAgentSecretsListGetAndExport(t *testing.T) {
 		exported["API_KEY"] != agentSecretValue || exported["SIGNING_KEY"] != agentSealedValue || len(exported) != 4 {
 		t.Fatalf("export = %v", exported)
 	}
-	exportCalls := endToEndOnly(t, console.takeCalls())
+	exportCalls := encryptedCalls(console.takeCalls())
 	if len(exportCalls) != 1 || exportCalls[0].header.Get("Path") != "/" || exportCalls[0].header.Get("KeyDigest") != "" ||
 		exportCalls[0].query.Has("dynamic") || exportCalls[0].query.Has("lease") {
 		t.Fatalf("export calls = %+v", exportCalls)
@@ -588,14 +479,14 @@ func TestAgentSecretsListGetAndExport(t *testing.T) {
 	if err != nil || !strings.Contains(stdout, "API_KEY") || strings.Contains(stdout, "CONFIG_KEY") {
 		t.Fatalf("list --tags = %s (%v)", stdout, err)
 	}
-	if calls := endToEndOnly(t, console.takeCalls()); len(calls) != 1 || calls[0].query.Has("tags") {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) != 1 || calls[0].query.Has("tags") {
 		t.Fatalf("tags were sent to the Console: %+v", calls)
 	}
 	stdout, _, err = runPhaseCommand(t, "", "secrets", "list", "--app-id", "app-orders", "--path", "/backend")
 	if err != nil || !strings.Contains(stdout, "NESTED_KEY") || strings.Contains(stdout, "API_KEY") {
 		t.Fatalf("list --path = %s (%v)", stdout, err)
 	}
-	if calls := endToEndOnly(t, console.takeCalls()); len(calls) != 1 || calls[0].header.Get("Path") != "/backend" {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) != 1 || calls[0].header.Get("Path") != "/backend" {
 		t.Fatalf("list --path calls = %+v", calls)
 	}
 	// The app may also be chosen by name and the environment by name, exactly
@@ -604,7 +495,7 @@ func TestAgentSecretsListGetAndExport(t *testing.T) {
 	if err != nil || !strings.Contains(stdout, "Staging") {
 		t.Fatalf("list by name = %s (%v)", stdout, err)
 	}
-	if calls := endToEndOnly(t, console.takeCalls()); len(calls) != 1 || calls[0].query.Get("env") != "Staging" || calls[0].query.Get("app_id") != "app-orders" {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) != 1 || calls[0].query.Get("env") != "Staging" || calls[0].query.Get("app_id") != "app-orders" {
 		t.Fatalf("list by name calls = %+v", calls)
 	}
 }
@@ -639,7 +530,7 @@ func TestAgentExportWritesRealValuesAndGetListStayMasked(t *testing.T) {
 		if strings.Contains(stdout, "${API_KEY}") || strings.Count(stdout, agentSecretValue) != 2 {
 			t.Fatalf("%s export lacks the resolved reference value:\n%s", format, stdout)
 		}
-		if calls := endToEndOnly(t, console.takeCalls()); len(calls) != 1 {
+		if calls := encryptedCalls(console.takeCalls()); len(calls) != 1 {
 			t.Fatalf("%s: %d secrets calls", format, len(calls))
 		}
 	}
@@ -677,7 +568,7 @@ func TestAgentSecretsWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v %s", err, stderr)
 	}
-	calls := endToEndOnly(t, console.takeCalls())
+	calls := encryptedCalls(console.takeCalls())
 	created := stored(development, "NEW_TOKEN")
 	if len(calls) != 2 || calls[0].method != "POST" || calls[1].method != "GET" ||
 		len(created.Value) != 16 || created.Path != "/" || created.Type != "sealed" {
@@ -693,7 +584,7 @@ func TestAgentSecretsWrites(t *testing.T) {
 	if _, _, err := runPhaseCommand(t, "info", "secrets", "create", "LOG_LEVEL", "--app-id", "app-orders", "--type", "config", "--path", "/backend"); err != nil {
 		t.Fatal(err)
 	}
-	calls = endToEndOnly(t, console.takeCalls())
+	calls = encryptedCalls(console.takeCalls())
 	if logLevel := stored(development, "LOG_LEVEL"); len(calls) != 2 || logLevel.Value != "info" || logLevel.Path != "/backend" || logLevel.Type != "config" ||
 		calls[1].header.Get("Path") != "/backend" {
 		t.Fatalf("create from stdin calls = %+v", calls)
@@ -704,7 +595,7 @@ func TestAgentSecretsWrites(t *testing.T) {
 	if err != nil || !strings.Contains(stdout, "Successfully updated the secret") {
 		t.Fatalf("update = %s (%v)", stdout, err)
 	}
-	calls = endToEndOnly(t, console.takeCalls())
+	calls = encryptedCalls(console.takeCalls())
 	if updated := stored(development, "CONFIG_KEY"); len(calls) != 3 || calls[0].method != "GET" ||
 		calls[0].header.Get("KeyDigest") != console.digest(development, "CONFIG_KEY") || calls[0].header.Get("Path") != "/" ||
 		calls[1].method != "PUT" || !strings.Contains(calls[1].body, `"id":"s-config"`) || strings.Contains(calls[1].body, "debug") ||
@@ -714,7 +605,7 @@ func TestAgentSecretsWrites(t *testing.T) {
 	if _, _, err := runPhaseCommand(t, "", "secrets", "update", "CONFIG_KEY", "--app-id", "app-orders", "--updated-path", "/moved", "--type", "secret"); err != nil {
 		t.Fatal(err)
 	}
-	calls = endToEndOnly(t, console.takeCalls())
+	calls = encryptedCalls(console.takeCalls())
 	if moved := stored(development, "CONFIG_KEY"); len(calls) != 3 || calls[1].method != "PUT" || moved.Value != "debug" || moved.Path != "/moved" ||
 		moved.Type != "secret" || calls[2].header.Get("Path") != "/moved" {
 		t.Fatalf("update path and type calls = %+v", calls)
@@ -724,7 +615,7 @@ func TestAgentSecretsWrites(t *testing.T) {
 	if err != nil || strings.TrimSpace(stdout) != "secret 'MISSING' not found in path '/'" {
 		t.Fatalf("update of a missing key = %q (%v)", stdout, err)
 	}
-	if calls = endToEndOnly(t, console.takeCalls()); len(calls) != 1 || calls[0].method != "GET" {
+	if calls = encryptedCalls(console.takeCalls()); len(calls) != 1 || calls[0].method != "GET" {
 		t.Fatalf("update of a missing key wrote: %+v", calls)
 	}
 
@@ -732,7 +623,7 @@ func TestAgentSecretsWrites(t *testing.T) {
 	if err != nil || !strings.Contains(stderr, "The following keys were not found: MISSING_KEY") {
 		t.Fatalf("delete = %s / %s (%v)", stdout, stderr, err)
 	}
-	calls = endToEndOnly(t, console.takeCalls())
+	calls = encryptedCalls(console.takeCalls())
 	if len(calls) != 3 || calls[0].method != "GET" || calls[0].header.Get("Path") != "/" || calls[1].method != "DELETE" ||
 		calls[1].body != `{"secrets":["s-api"]}` || stored(development, "API_KEY").ID != "" {
 		t.Fatalf("delete calls = %+v", calls)
@@ -741,7 +632,7 @@ func TestAgentSecretsWrites(t *testing.T) {
 	if err != nil || !strings.Contains(stdout, "Successfully deleted the secrets") {
 		t.Fatalf("delete from all paths = %s (%v)", stdout, err)
 	}
-	if calls = endToEndOnly(t, console.takeCalls()); len(calls) != 3 || calls[0].header.Get("Path") != "" || calls[1].body != `{"secrets":["s-nested"]}` {
+	if calls = encryptedCalls(console.takeCalls()); len(calls) != 3 || calls[0].header.Get("Path") != "" || calls[1].body != `{"secrets":["s-nested"]}` {
 		t.Fatalf("delete from all paths calls = %+v", calls)
 	}
 
@@ -753,7 +644,7 @@ func TestAgentSecretsWrites(t *testing.T) {
 	if err != nil || !strings.Contains(stdout, "Successfully imported and encrypted 2 secrets") {
 		t.Fatalf("import = %s (%v)", stdout, err)
 	}
-	calls = endToEndOnly(t, console.takeCalls())
+	calls = encryptedCalls(console.takeCalls())
 	first, second := stored("app-orders/staging", "FIRST"), stored("app-orders/staging", "SECOND")
 	if len(calls) != 1 || calls[0].method != "POST" || calls[0].query.Get("env") != "Staging" || strings.Contains(calls[0].body, "FIRST") ||
 		first.Value != "one" || second.Value != "two" || first.Type != "config" || second.Type != "config" || first.Path != "/" {
@@ -784,9 +675,6 @@ func TestAgentSecretsPrintConsoleRefusals(t *testing.T) {
 			want:     []string{"Reading secrets is blocked by the rules of orders-service secrets.", "A blocked call cannot be requested; tell the human if the task needs it."}},
 		{name: "dynamic unsupported", status: 403, response: `{"error":"Dynamic secrets are not available to Agents yet.","code":"agent_dynamic_unsupported"}`,
 			want: []string{"Dynamic secrets are not available to Agents yet."}},
-		{name: "server-side encryption required", status: 409,
-			response: `{"error":"This app does not have server-side encryption enabled, which Agent access needs. A member can enable it in the app's settings.","code":"sse_required"}`,
-			want:     []string{"server-side encryption enabled, which Agent access needs"}},
 		{name: "environment not found", status: 404, response: `{"error":"Environment 'Development' not found in App app-orders","code":"environment_not_found"}`,
 			want: []string{"Environment 'Development' not found in App app-orders"}},
 		{name: "rate limited", status: 429, headers: http.Header{"Retry-After": {"7"}}, response: `{"detail":"Request was throttled."}`,
@@ -857,7 +745,7 @@ func TestAgentSecretsOutsideTheGrantedApps(t *testing.T) {
 		t.Fatalf("unknown app ID: %v", err)
 	}
 	calls := console.takeCalls()
-	if sealed := encryptedCalls(calls); len(secretsCalls(calls)) != 0 || len(sealed) != 1 || sealed[0].query.Get("app_id") != "app-unknown" || sealed[0].query.Get("env") != "production" {
+	if sealed := encryptedCalls(calls); len(sealed) != 1 || sealed[0].query.Get("app_id") != "app-unknown" || sealed[0].query.Get("env") != "production" {
 		t.Fatalf("unknown app ID calls = %+v", calls)
 	}
 	_, _, err = runPhaseCommand(t, "", "secrets", "create", "X", "--app-id", "app-unknown", "--env", "production", "--random", "hex")
@@ -865,14 +753,14 @@ func TestAgentSecretsOutsideTheGrantedApps(t *testing.T) {
 		t.Fatalf("create in an unknown app ID: %v", err)
 	}
 	calls = console.takeCalls()
-	if sealed := encryptedCalls(calls); len(secretsCalls(calls)) != 0 || len(sealed) != 1 || sealed[0].method != "POST" || sealed[0].body != `{"secrets":[]}` {
+	if sealed := encryptedCalls(calls); len(sealed) != 1 || sealed[0].method != "POST" || sealed[0].body != `{"secrets":[]}` {
 		t.Fatalf("create in an unknown app ID calls = %+v", calls)
 	}
 	_, _, err = runPhaseCommand(t, "", "secrets", "get", "API_KEY", "--app-id", "app-orders", "--env", "production")
 	if err == nil || !strings.Contains(err.Error(), `"environments":["production"]`) {
 		t.Fatalf("ungranted environment: %v", err)
 	}
-	if calls := endToEndOnly(t, console.takeCalls()); len(calls) != 1 {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) != 1 {
 		t.Fatalf("ungranted environment calls = %+v", calls)
 	}
 	_, _, err = runPhaseCommand(t, "", "secrets", "create", "X", "--app", "billing", "--env", "production", "--random", "hex")
@@ -881,7 +769,7 @@ func TestAgentSecretsOutsideTheGrantedApps(t *testing.T) {
 		!strings.Contains(err.Error(), `"appName":"billing"`) || !strings.Contains(err.Error(), `"access":"read_write"`) {
 		t.Fatalf("unknown app name: %v", err)
 	}
-	if calls := endToEndOnly(t, console.takeCalls()); len(calls) != 0 {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) != 0 {
 		t.Fatalf("an unknown app name reached the secrets API: %+v", calls)
 	}
 }
@@ -914,7 +802,7 @@ func TestAgentAppsListAndInit(t *testing.T) {
 	if _, _, err := runPhaseCommand(t, "", "secrets", "list"); err != nil {
 		t.Fatal(err)
 	}
-	if calls := endToEndOnly(t, console.takeCalls()); len(calls) != 1 || calls[0].query.Get("app_id") != "app-orders" || calls[0].query.Get("env") != "Staging" {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) != 1 || calls[0].query.Get("app_id") != "app-orders" || calls[0].query.Get("env") != "Staging" {
 		t.Fatalf("list from .phase.json calls = %+v", calls)
 	}
 }
@@ -945,7 +833,7 @@ func TestAgentRefusesWhatItCannotUse(t *testing.T) {
 			t.Fatalf("phase %s: %v, want %q", strings.Join(test.args, " "), err, test.want)
 		}
 	}
-	if calls := endToEndOnly(t, console.takeCalls()); len(calls) != 0 {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) != 0 {
 		t.Fatalf("a refused command reached the secrets API: %+v", calls)
 	}
 	// Asking for no leases is what the Agent guide says to do, so it is not refused.
@@ -957,7 +845,7 @@ func TestAgentRefusesWhatItCannotUse(t *testing.T) {
 			t.Fatalf("phase %s: %v", strings.Join(args, " "), err)
 		}
 	}
-	if calls := endToEndOnly(t, console.takeCalls()); len(calls) == 0 {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) == 0 {
 		t.Fatal("--generate-leases=false should reach the secrets API")
 	}
 
@@ -1029,7 +917,7 @@ func TestAgentRunInjectsAndKeepsSessionVariables(t *testing.T) {
 		!strings.Contains(parts[3], "app-secret-proxy") || strings.Contains(stderr, "did not inject") {
 		t.Fatalf("outside a session: stdout=%q stderr=%q", stdout, stderr)
 	}
-	runCalls := endToEndOnly(t, console.takeCalls())
+	runCalls := encryptedCalls(console.takeCalls())
 	if len(runCalls) != 1 || runCalls[0].header.Get("Path") != "/" || runCalls[0].header.Get("KeyDigest") != "" || runCalls[0].query.Has("dynamic") {
 		t.Fatalf("run calls = %+v", runCalls)
 	}
@@ -1103,7 +991,7 @@ func TestAgentLoginFromTheKeyringWritesNothingToDisk(t *testing.T) {
 			t.Fatalf("%v: %v %s", args, err, stderr)
 		}
 	}
-	if len(endToEndOnly(t, console.takeCalls())) != 4 {
+	if len(encryptedCalls(console.takeCalls())) != 4 {
 		t.Fatal("the stored Agent login did not reach the secrets API")
 	}
 	if after := listFiles(t, filepath.Dir(config.PhaseSecretsDir)); strings.Join(after, "\n") != strings.Join(before, "\n") {
@@ -1270,7 +1158,7 @@ func TestRunRefusesASessionWithoutReservedNames(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "did not provide its reserved names") {
 		t.Fatalf("run without reserved names: %v", err)
 	}
-	if calls := endToEndOnly(t, console.takeCalls()); len(calls) != 0 {
+	if calls := encryptedCalls(console.takeCalls()); len(calls) != 0 {
 		t.Fatalf("run fetched secrets it could not filter: %+v", calls)
 	}
 	// Present but empty is a session with no provider credentials: it runs,

@@ -229,6 +229,7 @@ func TestLiveEntriesAreTakenFromTheSessionsOwnLoginAlone(t *testing.T) {
 	ownKey := answeredKey(t, own)
 	stored := made(ownKey, own.Format, "an-id")
 	for name, sent := range map[string][]*censor.Entries{
+		"left out":             nil,
 		"in the stored scheme": {made(ownKey, censor.EntriesVersion, "an-id")},
 		"under another id":     {made(live, leakLiveScheme, "another-id")},
 		"two for one value":    {made(live, leakLiveScheme, "an-id"), made(live, leakLiveScheme, "an-id")},
@@ -236,6 +237,10 @@ func TestLiveEntriesAreTakenFromTheSessionsOwnLoginAlone(t *testing.T) {
 		if code := postLive(t, rig.proxy, leakLoginA, own, stored, sent...); code != http.StatusBadRequest {
 			t.Fatalf("live entries %s: HTTP %d", name, code)
 		}
+	}
+	// Its entries are in the scheme the key route named.
+	if code := postLive(t, rig.proxy, leakLoginA, own, made(ownKey, leakLiveScheme, "an-id"), made(live, leakLiveScheme, "an-id")); code != http.StatusBadRequest {
+		t.Fatalf("entries in another scheme than the key route named: HTTP %d", code)
 	}
 	if out, _ := rig.guard.index.Redact([]byte(freshHex40)); string(out) != freshHex40 || storedRecords(t, store) != 0 {
 		t.Fatalf("a refused registration was kept: %q", out)

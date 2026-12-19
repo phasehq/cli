@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/pkg/ai"
@@ -76,10 +75,6 @@ type Runtime struct {
 	WorkflowID   string
 	HarnessLabel string
 	CAStore      proxy.CAStore
-
-	// nameless says the first config fetched named nobody: see identify.
-	identified sync.Once
-	nameless   bool
 }
 
 // ProxySession is one start of the proxy: the config the Console sent for it,
@@ -96,7 +91,8 @@ type ProxySession struct {
 	// across restarts: beside the CA. Nil keeps it in memory.
 	Inventory *proxy.InventoryStore
 	// Identity is whose proxy this is, as the config the Console sent for its
-	// start said: the tenant and the login, never a token. Zero when it did not.
+	// start said: the tenant and the login, never a token. Zero when it did not,
+	// and then the proxy does not start.
 	Identity proxy.InventoryIdentity
 	// HarnessLabel names the one AI tool this session's proxy serves, as
 	// phase ai run and phase ai exec resolve it. It is empty for a proxy that
@@ -156,17 +152,6 @@ func configIdentity(client *agentapi.Client, config *agentapi.RuntimeConfig) pro
 		return proxy.InventoryIdentity{}
 	}
 	return proxy.NewInventoryIdentity(client.Host(), config.Organisation.ID, config.Principal.Type, config.Principal.ID)
-}
-
-// identify is configIdentity for this runtime's proxy, which serves one
-// identity for its life: once a first config named nobody, every later one does.
-func (r *Runtime) identify(config *agentapi.RuntimeConfig) proxy.InventoryIdentity {
-	identity := configIdentity(r.Client, config)
-	r.identified.Do(func() { r.nameless = !identity.Known() })
-	if r.nameless {
-		return proxy.InventoryIdentity{}
-	}
-	return identity
 }
 
 // NewForUp builds the runtime for `phase up`. It's a network feature, so it doesn't
@@ -235,7 +220,7 @@ func (r *Runtime) start(ctx context.Context, capabilities EngineCapabilities) (*
 			SupportedSchemaVersions: []int{agentapi.SchemaVersion},
 			Protocols:               append([]string(nil), capabilities.Protocols...),
 			InjectionActions:        append([]string(nil), capabilities.InjectionActions...),
-			Features:                advertisedFeatures(capabilities.Features, r.Client),
+			Features:                append([]string{}, capabilities.Features...),
 		},
 	}
 	config, err := r.Client.FetchConfig(ctx, envelope)
@@ -246,21 +231,6 @@ func (r *Runtime) start(ctx context.Context, capabilities EngineCapabilities) (*
 		return nil, agentapi.RuntimeEnvelope{}, err
 	}
 	return config, envelope, nil
-}
-
-// advertisedFeatures is what the client tells the Console it can do with
-// every runtime call. Opening sealed material needs the Agent key, which can be rebuilt
-// only from an Agent token, so a User or Service Account login never lists it
-// and keeps receiving values the Console resolved.
-func advertisedFeatures(engineFeatures []string, client *agentapi.Client) []string {
-	features := make([]string, 0, len(engineFeatures))
-	for _, feature := range engineFeatures {
-		if feature == agentapi.FeatureSealedMaterial && !client.CanOpenSealedMaterial() {
-			continue
-		}
-		features = append(features, feature)
-	}
-	return features
 }
 
 // ServeManaged runs one start of the proxy and returns what ended it, as it
@@ -326,7 +296,7 @@ func (r *Runtime) withSession(ctx context.Context, engine Engine, command []stri
 	}
 	session := func(config *agentapi.RuntimeConfig, envelope agentapi.RuntimeEnvelope) *ProxySession {
 		// The inventory is the config's tenant's: the proxy opens no other.
-		identity := r.identify(config)
+		identity := configIdentity(r.Client, config)
 		return &ProxySession{Config: config, Envelope: envelope, Client: r.Client, CA: ca, CAPaths: paths,
 			Inventory: &proxy.InventoryStore{Directory: caStore.Directory, Keyring: caStore.Keyring, Tenant: identity.Tenant}, Identity: identity}
 	}

@@ -87,7 +87,7 @@ type InventoryKeyResponse struct {
 	// the proxy's own login, and one of this proxy process alone for any other.
 	Key string `json:"key"`
 	// ConfirmKey is the proxy's own login's confirming key for such a command,
-	// and a guest's of this process for any other. Scheme 1 uses none.
+	// and a guest's of this process for any other.
 	ConfirmKey string `json:"confirmKey,omitempty"`
 	Format     int    `json:"format"`
 	// LiveKey is a key of this proxy process alone, handed to a command of

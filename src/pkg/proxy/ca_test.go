@@ -4,7 +4,6 @@ import (
 	"crypto/elliptic"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"sync"
 	"testing"
@@ -71,26 +70,6 @@ func TestLeafForIPUsesIPSAN(t *testing.T) {
 	if len(leaf.Leaf.DNSNames) != 0 || len(leaf.Leaf.IPAddresses) != 1 ||
 		leaf.Leaf.IPAddresses[0].String() != "2001:db8::1" {
 		t.Fatalf("unexpected SANs: DNS=%v IP=%v", leaf.Leaf.DNSNames, leaf.Leaf.IPAddresses)
-	}
-}
-
-func TestLoadCAAcceptsPKCS8(t *testing.T) {
-	_, certPEM, keyPEM, err := GenerateCA(48 * time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(keyPEM)
-	key, err := x509.ParseECPrivateKey(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pkcs8PEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-	if _, err := LoadCA(certPEM, pkcs8PEM); err != nil {
-		t.Fatalf("LoadCA(PKCS#8): %v", err)
 	}
 }
 

@@ -204,58 +204,6 @@ func TestLeakInventoryOutlivesTheProxy(t *testing.T) {
 	}
 }
 
-// Scheme 1 entries from an older client are matched while the proxy runs and
-// never stored (they carry whole rolling hashes), and replace nothing.
-func TestLeakInventoryMatchesSchemeOneEntriesFromMemoryOnly(t *testing.T) {
-	store := newTestInventoryStore(t)
-	first, err := newStoredLeakGuard(leakModeCensor, store, leakTestIdentity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old, err := censor.IndexValueScheme(first.key, 1, "secret", "one", leakSecretOne)
-	if err != nil {
-		t.Fatal(err)
-	}
-	current, err := censor.IndexValue(first.key, "secret", "two", leakSecretTwo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if added, _, _, err := addOwn(first, []*censor.Entries{old, current}, []bool{false, false}); err != nil || added != 2 {
-		t.Fatalf("%d %v", added, err)
-	}
-	if out, _ := first.index.Redact([]byte(leakSecretOne + " " + leakSecretTwo)); string(out) != "ph:secret:one ph:secret:two" {
-		t.Fatalf("%q", out)
-	}
-	second, err := newStoredLeakGuard(leakModeCensor, store, leakTestIdentity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out, _ := second.index.Redact([]byte(leakSecretTwo)); string(out) != "ph:secret:two" || second.loaded != 1 {
-		t.Fatalf("%q, %d loaded", out, second.loaded)
-	}
-	// Another value under the id the older client used: both stay matched.
-	other := "Hd6Fs1Gp0YaJw3Rk8Tn5Vb2Xq7Zc4Lm9"
-	again, err := censor.IndexValue(first.key, "secret", "one", other)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := addOwn(first, []*censor.Entries{again}, []bool{false}); err != nil {
-		t.Fatal(err)
-	}
-	if out, _ := first.index.Redact([]byte(leakSecretOne + " " + other)); string(out) != "ph:secret:one ph:secret:one" {
-		t.Fatalf("a value sharing an id across schemes was dropped: %q", out)
-	}
-	inventory, loaded, err := store.Open()
-	if err != nil || len(loaded) != 2 || inventory.Status().OtherScheme != 0 {
-		t.Fatalf("%d loaded, %v", len(loaded), err)
-	}
-	for _, stored := range loaded {
-		if stored.Entries.Version != censor.EntriesVersion {
-			t.Fatalf("%s is stored under scheme %d", stored.Entries.ID, stored.Entries.Version)
-		}
-	}
-}
-
 // A start loads a share of the index, each login's most recent values first.
 // Status counts the rest, and they stay in the store.
 func TestLeakInventoryLoadsTheNewestIntoAShareOfTheIndex(t *testing.T) {
@@ -478,6 +426,13 @@ func TestEngineRefusesASessionOfAnotherIdentity(t *testing.T) {
 	session.Identity = otherTenantA
 	if err := engine.Serve(context.Background(), session); !errors.Is(err, errLeakIdentityChanged) {
 		t.Fatalf("a session of another organisation was served: %v", err)
+	}
+	// A session the Console named nobody for is not started at all.
+	session.Identity = phaseproxy.InventoryIdentity{}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := (&Engine{}).Serve(ctx, session); !errors.Is(err, errNoIdentity) {
+		t.Fatalf("a session the Console named nobody for was served: %v", err)
 	}
 }
 
@@ -1147,7 +1102,11 @@ func TestAFullInventoryIsOneLoginsAndDoesNotOutliveARestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		encoded, _ := entry.Marshal()
-		body, _ := json.Marshal(remoteapi.InventoryRequest{SchemaVersion: 1, Entries: []json.RawMessage{encoded}, Tenant: stated.Tenant, Login: stated.Login, KeyID: keyAnswer.KeyID})
+		request := remoteapi.InventoryRequest{SchemaVersion: 1, Entries: []json.RawMessage{encoded}, Tenant: stated.Tenant, Login: stated.Login, KeyID: keyAnswer.KeyID}
+		if keyAnswer.LiveKey != "" {
+			request.LiveEntries = []json.RawMessage{liveEntry(t, keyAnswer, "secret", id, value)}
+		}
+		body, _ := json.Marshal(request)
 		recorder := controlCall(rig.proxy, http.MethodPost, "/v1/inventory", "application/json", body)
 		if recorder.Code != http.StatusOK && errorCode(recorder) != "leak_inventory_full" {
 			t.Fatalf("registering %s: %d %s", id, recorder.Code, recorder.Body.String())
@@ -1203,6 +1162,11 @@ func TestAClientsVolumeNeverEvictsAnotherTenantsRecords(t *testing.T) {
 	asB.proxy.CloseHijacked()
 	asA := newStoredLeakRigAs(t, store, leakLoginA)
 	keyAnswer := statedKey(t, asA.proxy, leakLoginA)
+	liveRaw, _ := base64.StdEncoding.DecodeString(keyAnswer.LiveKey)
+	live, err := censor.LookupKeyFromBytes(liveRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// One-chunk entries under one id: the cheapest record there is.
 	for post := 0; post < 3; post++ {
 		request := remoteapi.InventoryRequest{SchemaVersion: 1, Tenant: leakLoginA.Tenant, Login: leakLoginA.Login, KeyID: keyAnswer.KeyID}
@@ -1217,6 +1181,15 @@ func TestAClientsVolumeNeverEvictsAnotherTenantsRecords(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.Entries = append(request.Entries, encoded)
+			made, err := censor.IndexValueScheme(live, keyAnswer.LiveFormat, "secret", "x", base64.RawURLEncoding.EncodeToString(chunk[3:]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			made.Forms = made.Forms[:1]
+			if encoded, err = made.Marshal(); err != nil {
+				t.Fatal(err)
+			}
+			request.LiveEntries = append(request.LiveEntries, encoded)
 		}
 		body, _ := json.Marshal(request)
 		if recorder := controlCall(asA.proxy, http.MethodPost, "/v1/inventory", "application/json", body); recorder.Code != http.StatusOK {
@@ -1357,26 +1330,41 @@ func TestAFilledLookupValueConfirmsNoChunkOfAnotherLoginsValue(t *testing.T) {
 		t.Fatalf("A did not load B's value: %+v", status.Inventory)
 	}
 	keyAnswer := statedKey(t, asA.proxy, leakLoginA)
-	for name, guess := range map[string]string{
+	guesses := map[string]string{
 		"first": valueOfB[:12], "second": valueOfB[12:24], "third": valueOfB[24:36], "wrong": "Aa1Bb2Cc3Dd4", "misaligned": valueOfB[1:13], "one-off": valueOfB[:11] + "-",
-	} {
+	}
+	for name, guess := range guesses {
 		filler, probe := forgedProbe(t, answeredKey(t, keyAnswer), "secret", name, guess)
-		if recorder := postInventory(t, asA.proxy, leakLoginA, keyAnswer.KeyID, filler, probe); recorder.Code != http.StatusOK {
-			t.Fatalf("%s: HTTP %d %s", name, recorder.Code, errorCode(recorder))
+		request := remoteapi.InventoryRequest{SchemaVersion: 1, Tenant: leakLoginA.Tenant, Login: leakLoginA.Login, KeyID: keyAnswer.KeyID}
+		for _, made := range []*censor.Entries{filler, probe} {
+			encoded, _ := made.Marshal()
+			request.Entries = append(request.Entries, encoded)
 		}
-		if out, _ := asA.guard.index.Redact([]byte("x " + guess + " y")); string(out) != "x ph:secret:probe-"+name+" y" {
-			t.Errorf("the guess %q was not held: whether it is says whether it is a chunk of B's value: %q", name, out)
+		request.LiveEntries = []json.RawMessage{
+			liveEntry(t, keyAnswer, "secret", filler.ID, "Fill"+name+"Qw7Er8Ty9Ui0Op1As2"), liveEntry(t, keyAnswer, "secret", probe.ID, guess),
+		}
+		body, _ := json.Marshal(request)
+		if recorder := controlCall(asA.proxy, http.MethodPost, "/v1/inventory", "application/json", body); recorder.Code != http.StatusOK {
+			t.Fatalf("%s: HTTP %d %s", name, recorder.Code, errorCode(recorder))
 		}
 		// Seen from outside: the client's own probe in a URL stops the request,
 		// whichever chunk it guessed.
-		request, _ := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages?q="+guess, bytes.NewReader(anthropicBody("hello")))
-		request.Header.Set("Content-Type", "application/json")
-		if code := doRequest(t, asA.client(asA.phaseRoots), request); code != http.StatusForbidden {
+		inURL, _ := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages?q="+guess, bytes.NewReader(anthropicBody("hello")))
+		inURL.Header.Set("Content-Type", "application/json")
+		if code := doRequest(t, asA.client(asA.phaseRoots), inURL); code != http.StatusForbidden {
 			t.Errorf("the guess %q in a URL: HTTP %d", name, code)
 		}
 	}
+	asA.proxy.CloseHijacked()
+	// The forged entries are indexed once a proxy of A loads them from the store.
+	again := newStoredLeakRigAs(t, store, leakLoginA)
+	for name, guess := range guesses {
+		if out, _ := again.guard.index.Redact([]byte("x " + guess + " y")); string(out) != "x ph:secret:probe-"+name+" y" {
+			t.Errorf("the guess %q was not held: whether it is says whether it is a chunk of B's value: %q", name, out)
+		}
+	}
 	// B's value is still found whole, through the crowd, and names no id.
-	if out, _ := asA.guard.index.Redact([]byte("a " + valueOfB + " b")); string(out) != "a ph:secret b" {
+	if out, _ := again.guard.index.Redact([]byte("a " + valueOfB + " b")); string(out) != "a ph:secret b" {
 		t.Fatalf("B's value: %q", out)
 	}
 }

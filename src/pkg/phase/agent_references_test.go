@@ -145,17 +145,14 @@ func TestAgentResolvesReferencesOfAnEndToEndEncryptedApp(t *testing.T) {
 			t.Fatalf("reads = %v", reads)
 		}
 	}
-	if plain := console.takePlainCalls(); len(plain) != 0 {
-		t.Fatalf("plaintext calls = %v", plain)
-	}
 
 	// Asked for values as stored, nothing is resolved and nothing else is read.
 	raw, err := backend.Get(sdk.GetOptions{AppID: "app-orders", Keys: []string{"DSN"}, Raw: true})
 	if err != nil || len(raw) != 1 || raw[0].Value != "postgres://${PASSWORD}@${HOST}/app" || raw[0].Type != "config" {
 		t.Fatalf("raw = %+v, %v", len(raw), err)
 	}
-	if sealed, plain := console.vault.TakeCalls(), console.takePlainCalls(); len(sealed) != 1 || len(plain) != 0 {
-		t.Fatalf("a raw read made %d end-to-end and %d plaintext calls", len(sealed), len(plain))
+	if sealed := console.vault.TakeCalls(); len(sealed) != 1 {
+		t.Fatalf("a raw read made %d calls", len(sealed))
 	}
 
 	// One key read by its digest still resolves against the rest of its environment.
@@ -500,8 +497,5 @@ func TestAgentDoesNotWriteAReferenceItCannotRead(t *testing.T) {
 	}
 	if err := backend.Create(sdk.CreateOptions{AppID: "app-platform", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "${CHAIN}/${platform::Development.TOKEN}"}}}); err != nil {
 		t.Fatalf("a write to a server-side encrypted app: %v", err)
-	}
-	if plain := console.takePlainCalls(); len(plain) != 0 {
-		t.Fatalf("plaintext calls = %v", plain)
 	}
 }

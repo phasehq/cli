@@ -655,15 +655,12 @@ func proxyKey(ctx context.Context, client *http.Client, current string, identity
 		return handedKey{}, errors.New("the Phase AI proxy sent an invalid key")
 	}
 	// The confirming key is this command's: its login's own at that login's
-	// proxy, a guest's at any other. Scheme 1 sends one key, all it uses.
-	var key *censor.Key
-	if answer.ConfirmKey == "" {
-		key, err = censor.LookupKeyFromBytes(lookup)
-	} else if confirm, decodeErr := base64.StdEncoding.DecodeString(answer.ConfirmKey); decodeErr == nil {
-		key, err = censor.KeyFromBytes(lookup, confirm)
-	} else {
-		err = decodeErr
+	// proxy, a guest's at any other.
+	confirm, err := base64.StdEncoding.DecodeString(answer.ConfirmKey)
+	if err != nil {
+		return handedKey{}, errors.New("the Phase AI proxy sent an invalid key")
 	}
+	key, err := censor.KeyFromBytes(lookup, confirm)
 	if err != nil {
 		return handedKey{}, errors.New("the Phase AI proxy sent an invalid key")
 	}

@@ -323,12 +323,12 @@ func (p *httpProxy) process(req *http.Request, tunnelAuth *tunnelAuthentication)
 	if stopped != nil {
 		return *stopped
 	}
-	if binding.connection.Injection.Action == "aws_sigv4" {
+	if binding.connection.PrimaryInjectionAction() == "aws_sigv4" {
 		// The re-signed request carries the live key ID, session token and a
 		// replayable signature, so it never crosses the network in plaintext.
 		if upstream.URL.Scheme != "https" && !explicitLoopbackHost(host) {
 			failure := &requestFailure{status: http.StatusForbidden, code: "aws_https_required", message: "Phase sends signed AWS requests only over HTTPS. Use the https:// endpoint.", decision: "block", reason: "aws_https_required", binding: binding}
-			return processedResponse{event: makeEvent(binding, req, "block", "denied", failure.reason, failure.status, time.Since(started), binding.connection.Injection.Action), failure: failure}
+			return processedResponse{event: makeEvent(binding, req, "block", "denied", failure.reason, failure.status, time.Since(started), binding.connection.PrimaryInjectionAction()), failure: failure}
 		}
 		// Keep the response representation inspectable so a live AWS identity
 		// can never bypass the exact response redaction boundary via compression.
@@ -350,7 +350,7 @@ func (p *httpProxy) process(req *http.Request, tunnelAuth *tunnelAuthentication)
 		}
 		return processedResponse{event: event, failure: failure}
 	}
-	if injected && binding.connection.Injection.Action != "aws_sigv4" {
+	if injected && binding.connection.PrimaryInjectionAction() != "aws_sigv4" {
 		// The response is read for the live value on its way back, so it is
 		// asked for in a form the proxy can read.
 		upstream.Header.Set("Accept-Encoding", "identity")
@@ -367,7 +367,7 @@ func (p *httpProxy) process(req *http.Request, tunnelAuth *tunnelAuthentication)
 		failure := &requestFailure{status: http.StatusBadGateway, code: "upstream_unavailable", message: "The upstream service is unavailable.", decision: "error", reason: "upstream_error", binding: binding}
 		return processedResponse{event: makeEvent(binding, req, "error", "error", failure.reason, failure.status, time.Since(started), injection.Action), failure: failure}
 	}
-	if binding.connection.Injection.Action == "aws_sigv4" {
+	if binding.connection.PrimaryInjectionAction() == "aws_sigv4" {
 		if err := phaseproxy.SanitizeAWSSigV4Response(response, binding.connection); err != nil {
 			if response != nil && response.Body != nil {
 				_ = response.Body.Close()
@@ -1057,8 +1057,8 @@ func restoreWebSocketUpgrade(source, target *http.Request) {
 // fail SigV4 injection.
 func isPresignedSSMDataChannelWebSocket(request, upstream *http.Request, authentication *tunnelAuthentication, connection agentapi.Connection, now time.Time) bool {
 	if authentication == nil || request == nil || upstream == nil || request.URL == nil || upstream.URL == nil ||
-		!strings.EqualFold(connection.ServiceType, "aws") || !strings.EqualFold(connection.Injection.Action, "aws_sigv4") ||
-		!strings.EqualFold(connection.Protocol, "http") || connection.Injection.ServiceFrom != "host" || connection.Injection.RegionFrom != "host" ||
+		!strings.EqualFold(connection.ServiceType, "aws") || !strings.EqualFold(connection.PrimaryInjectionAction(), "aws_sigv4") ||
+		!strings.EqualFold(connection.Protocol, "http") || connection.PrimaryInjection().ServiceFrom != "host" || connection.PrimaryInjection().RegionFrom != "host" ||
 		!validWebSocketRequest(request) || hasHeader(request.Header, "Authorization") || hasHeader(upstream.Header, "Authorization") ||
 		request.URL.Scheme != "https" || request.ContentLength != 0 || len(request.TransferEncoding) != 0 ||
 		(request.Body != nil && request.Body != http.NoBody) ||
@@ -1314,7 +1314,7 @@ func writeFailureResponse(writer io.Writer, request *http.Request, failure *requ
 }
 
 func proxyFailurePayload(failure *requestFailure) (string, []byte) {
-	if failure != nil && failure.binding != nil && failure.binding.connection.Injection.Action == "aws_sigv4" {
+	if failure != nil && failure.binding != nil && failure.binding.connection.PrimaryInjectionAction() == "aws_sigv4" {
 		code := "PhaseProxyError"
 		switch failure.code {
 		case "agent_connection_denied", codeConnectionUnsupported:

@@ -400,26 +400,6 @@ func TestSealedLaneCoversEveryInjectionField(t *testing.T) {
 	}
 }
 
-func TestOnlyAnAgentTokenCanOpenSealedMaterial(t *testing.T) {
-	for prefix, want := range map[string]bool{"pss_agent": true, "pss_user": false} {
-		client, err := NewClient("https://console.phase.dev", testToken(prefix, 1, ""), http.DefaultClient)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if client.CanOpenSealedMaterial() != want {
-			t.Fatalf("%s: CanOpenSealedMaterial() = %t, want %t", prefix, !want, want)
-		}
-	}
-	serviceAccount, err := NewClient("https://console.phase.dev", testToken("pss_service", 2, ""), http.DefaultClient)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var missing *Client
-	if serviceAccount.CanOpenSealedMaterial() || missing.CanOpenSealedMaterial() {
-		t.Fatal("only an Agent token carries the Agent key shares")
-	}
-}
-
 func TestResolvedLaneAndPackagedConnectionsAreUntouched(t *testing.T) {
 	resolved := customConnectionPayload(nil)
 	resolved["secretMaterial"] = map[string]string{"token": "resolved-by-the-console"}

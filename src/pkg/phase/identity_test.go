@@ -237,13 +237,11 @@ func TestACommandAndItsProxySayTheSameOfOneLogin(t *testing.T) {
 	// The Console's ids: a user token's user_id, on the route a login is saved
 	// from, is its organisation member's id, and so is its config's principal.
 	const organisation, member, agent = "0b5e7c1a-1111-4222-8333-444455556666", "9f1c2d3e-aaaa-4bbb-8ccc-ddddeeeeffff", "5d2a9c47-0000-4abc-8def-123456789abc"
-	// The Console is served at the origin's root and under a path as well.
-	const under = "/deployed/here"
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		kind, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), " ")
 		// Slashes are merged, as the web server in front of a Console does.
-		r.URL.Path = strings.ReplaceAll(strings.TrimPrefix(r.URL.Path, under), "//", "/")
+		r.URL.Path = strings.ReplaceAll(r.URL.Path, "//", "/")
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runtime/config/"):
 			principal := `{"type":"user","id":"` + member + `"}`
@@ -276,10 +274,8 @@ func TestACommandAndItsProxySayTheSameOfOneLogin(t *testing.T) {
 		"a saved Agent login":                   {testToken("pss_agent:"), "", "agent", agent, &config.UserConfig{ID: "agent-local", PrincipalType: config.PrincipalAgent, PrincipalID: agent, OrganizationID: &org}},
 		"an Agent's token from the environment": {testToken("pss_agent:"), "", "agent", agent, nil},
 	} {
-		// The host as a login has it: at the root, and under a path with and
-		// without a slash after it. Each is one tenant to both, and the two
-		// Consoles of the origin are never the same one.
-		for host, served := range map[string]string{console.URL: console.URL, console.URL + under: console.URL + under, console.URL + under + "/": console.URL + under} {
+		// The host as a login has it, with and without a slash after it.
+		for host, served := range map[string]string{console.URL: console.URL, console.URL + "/": console.URL} {
 			if c.saved != nil {
 				saved := *c.saved
 				saved.Host, saved.Token = host, c.token

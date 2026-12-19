@@ -3,7 +3,6 @@ package proxy
 import (
 	"net"
 	"net/url"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,8 +23,8 @@ const (
 )
 
 // InventoryIdentity says whose values an inventory holds. A tenant is a
-// Console (the whole address it is served at, path included) and an
-// organisation; a login is a kind and its account or Agent id.
+// Console (its origin) and an organisation; a login is a kind and its account
+// or Agent id.
 type InventoryIdentity struct {
 	// Tenant is "<console>\norganisation\n<organisation id>".
 	Tenant string
@@ -55,27 +54,14 @@ func inventoryLoginKind(kind string) bool {
 	return kind == InventoryLoginUser || kind == InventoryLoginServiceAccount || kind == InventoryLoginAgent
 }
 
-// inventoryConsole is a Console as a tenant names it, in one form: its origin
-// and the path it is served under, read as the client that opens a session
-// reads it and cleaned, so two Consoles of one origin differ. "" if unknown.
+// inventoryConsole is a Console as a tenant names it, in one form: its
+// origin. A host with a path is not a Console's address. "" if unknown.
 func inventoryConsole(host string) string {
 	parsed, err := url.Parse(strings.TrimSpace(host))
-	if err != nil || parsed.Opaque != "" {
+	if err != nil || parsed.Opaque != "" || strings.Trim(parsed.Path, "/") != "" {
 		return ""
 	}
-	origin := inventoryOrigin(parsed)
-	if origin == "" {
-		return ""
-	}
-	served := agentapi.DeploymentPath(parsed.Path)
-	if served != "" {
-		served = strings.TrimSuffix(path.Clean(served), "/")
-	}
-	// A path that still ends as the API's does is read two ways: no tenant.
-	if agentapi.DeploymentPath(served) != served {
-		return ""
-	}
-	console := origin + (&url.URL{Path: served}).EscapedPath()
+	console := inventoryOrigin(parsed)
 	if len(console) > maxInventoryConsole {
 		return ""
 	}

@@ -442,23 +442,16 @@ func validateCodexMarketplaceOwnership(root string) error {
 	if err := validateCodexMarketplaceMarker(root); err != nil {
 		return err
 	}
-	foundManifest := false
-	for _, name := range []string{CodexBootstrapPluginName} {
-		manifestPayload, err := os.ReadFile(filepath.Join(root, "plugins", name, ".codex-plugin", "plugin.json"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("read Phase Codex plugin manifest: %w", err)
-		}
-		var manifest codexPluginManifest
-		if err := json.Unmarshal(manifestPayload, &manifest); err != nil || manifest.Name != name {
-			return errors.New("refusing to manage a Codex plugin not owned by Phase")
-		}
-		foundManifest = true
-	}
-	if !foundManifest {
+	manifestPayload, err := os.ReadFile(filepath.Join(root, "plugins", CodexBootstrapPluginName, ".codex-plugin", "plugin.json"))
+	if errors.Is(err, os.ErrNotExist) {
 		return errors.New("Phase Codex plugin manifest is missing")
+	}
+	if err != nil {
+		return fmt.Errorf("read Phase Codex plugin manifest: %w", err)
+	}
+	var manifest codexPluginManifest
+	if err := json.Unmarshal(manifestPayload, &manifest); err != nil || manifest.Name != CodexBootstrapPluginName {
+		return errors.New("refusing to manage a Codex plugin not owned by Phase")
 	}
 	_, entries, err := readCodexMarketplace(root)
 	if err != nil {
@@ -488,7 +481,7 @@ func validateCodexMarketplaceMarker(root string) error {
 	var marker codexMarketplaceMarker
 	if err := json.Unmarshal(payload, &marker); err != nil || marker.Owner != "phase-cli" ||
 		marker.Marketplace != CodexBootstrapMarketplaceName || !isPhaseCodexPluginName(marker.Plugin) ||
-		(marker.AdapterProtocol != "" && marker.AdapterProtocol != HarnessAdapterProtocolVersion) {
+		marker.AdapterProtocol != HarnessAdapterProtocolVersion {
 		return errors.New("refusing to manage a Codex marketplace not owned by Phase")
 	}
 	return nil
@@ -507,13 +500,9 @@ func codexBootstrapPresent(root string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	pluginExists := false
-	for _, name := range []string{CodexBootstrapPluginName} {
-		exists, err := pathExists(filepath.Join(root, "plugins", name, ".codex-plugin", "plugin.json"))
-		if err != nil {
-			return false, err
-		}
-		pluginExists = pluginExists || exists
+	pluginExists, err := pathExists(filepath.Join(root, "plugins", CodexBootstrapPluginName, ".codex-plugin", "plugin.json"))
+	if err != nil {
+		return false, err
 	}
 	if !markerExists && !pluginExists {
 		return false, nil
@@ -786,11 +775,8 @@ func sameLocalPath(left, right string) bool {
 }
 
 func removeCodexOwnedFiles(root string, removeMarketplaceFiles bool) error {
-	for _, name := range []string{CodexBootstrapPluginName} {
-		pluginRoot := filepath.Join(root, "plugins", name)
-		if err := os.RemoveAll(pluginRoot); err != nil {
-			return fmt.Errorf("remove Phase Codex plugin source: %w", err)
-		}
+	if err := os.RemoveAll(filepath.Join(root, "plugins", CodexBootstrapPluginName)); err != nil {
+		return fmt.Errorf("remove Phase Codex plugin source: %w", err)
 	}
 	if removeMarketplaceFiles {
 		for _, path := range []string{codexMarketplaceManifestPath(root), filepath.Join(root, codexBootstrapMarkerName)} {

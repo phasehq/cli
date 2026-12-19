@@ -278,26 +278,18 @@ func UninstallOpenCodePlugin(pluginPath string) error {
 	if pluginPath == "" || base != OpenCodePluginName+".js" {
 		return errors.New("refusing to remove an unexpected OpenCode plugin path")
 	}
-	_, err := removeOwnedOpenCodePluginFile(pluginPath, true)
-	return err
-}
-
-func removeOwnedOpenCodePluginFile(path string, requireOwnership bool) (bool, error) {
-	payload, err := os.ReadFile(path)
+	payload, err := os.ReadFile(pluginPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read OpenCode Phase plugin: %w", err)
+		return fmt.Errorf("read OpenCode Phase plugin: %w", err)
 	}
 	if !isOwnedOpenCodePlugin(string(payload)) {
-		if requireOwnership {
-			return false, errors.New("refusing to remove an OpenCode plugin not owned by Phase")
-		}
-		return false, nil
+		return errors.New("refusing to remove an OpenCode plugin not owned by Phase")
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("remove OpenCode Phase plugin: %w", err)
+	if err := os.Remove(pluginPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove OpenCode Phase plugin: %w", err)
 	}
-	return true, nil
+	return nil
 }

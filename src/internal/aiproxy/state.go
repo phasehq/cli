@@ -170,12 +170,8 @@ func parseBindings(connections []agentapi.Connection) ([]*binding, error) {
 		listed := len(connection.Injections) > 0
 		switch connection.Protocol {
 		case "http":
-			// The single injection may repeat the first list entry for an older
-			// reader, but must never name a different finalizer. Request signing
-			// is a finalizer of its own and cannot be one entry of a list.
-			if listed && connection.Injection.Action != "" && connection.Injection.Action != connection.Injections[0].Action {
-				return nil, fmt.Errorf("Agent HTTP binding %s has conflicting injections", connection.ConnectionID)
-			}
+			// Request signing is a finalizer of its own and cannot be one entry
+			// of a list.
 			for _, injection := range connection.EffectiveInjections() {
 				switch injection.Action {
 				case "set_header", "replace_header", "remove_header", "set_param", "set_path", "replace_path_regex", "basic_auth":
@@ -188,7 +184,7 @@ func parseBindings(connections []agentapi.Connection) ([]*binding, error) {
 				return nil, fmt.Errorf("Agent HTTP binding %s uses unsupported injection action %q", connection.ConnectionID, injection.Action)
 			}
 		case "postgres":
-			if listed || connection.Injection.Action != "pg_handshake" {
+			if listed || connection.PrimaryInjectionAction() != "pg_handshake" {
 				return nil, fmt.Errorf("Agent PostgreSQL binding %s has an invalid finalizer", connection.ConnectionID)
 			}
 			if connection.DecoyMaterial["password"] == "" {
@@ -205,23 +201,12 @@ func parseBindings(connections []agentapi.Connection) ([]*binding, error) {
 				return nil, fmt.Errorf("Agent HTTP binding %s has an invalid host rule", connection.ConnectionID)
 			}
 		}
-		if err := validateConnectionAuthorization(connection.Authorization); err != nil {
-			return nil, fmt.Errorf("Agent binding %s: %w", connection.ConnectionID, err)
-		}
 		if err := agentapi.ValidateCredentialEnvironment(connection.CredentialEnvironment); err != nil {
 			return nil, fmt.Errorf("Agent binding %s: %w", connection.ConnectionID, err)
 		}
 		bindings = append(bindings, &binding{connection: connection})
 	}
 	return bindings, nil
-}
-
-func validateConnectionAuthorization(authorization agentapi.ConnectionAuthorization) error {
-	if authorization.Version != 1 || authorization.Mode != "connection" ||
-		authorization.AccessMode != "allow" || authorization.State != "allowed" {
-		return errors.New("connection authorization is not a supported allow attestation")
-	}
-	return nil
 }
 
 func (b *binding) authorizationDecision(now time.Time) connectionAuthorizationDecision {
@@ -267,14 +252,7 @@ func (b *binding) authorizationDecision(now time.Time) connectionAuthorizationDe
 			message: "This Phase CLI cannot enforce the access policy on the Connection. Update the Phase CLI.",
 		}
 	}
-	authorization := b.connection.Authorization
-	if validateConnectionAuthorization(authorization) == nil {
-		return connectionAuthorizationDecision{allowed: true, reason: "connection_allowed"}
-	}
-	return connectionAuthorizationDecision{
-		code: "agent_connection_denied", reason: "connection_denied",
-		message: "This Agent is not authorized to use the connection.", status: http.StatusForbidden,
-	}
+	return connectionAuthorizationDecision{allowed: true, reason: "connection_allowed"}
 }
 
 func (s *runtimeState) fail(err error) {
@@ -693,7 +671,7 @@ func classifyConfigChange(oldBindings, newBindings []*binding, oldConfigEnv, new
 			return configChange{reprovision: true}
 		}
 		if !reflect.DeepEqual(left.Hosts, right.Hosts) || !reflect.DeepEqual(left.ConnectionConfig, right.ConnectionConfig) ||
-			!reflect.DeepEqual(left.Injection, right.Injection) || !equalInjections(left.Injections, right.Injections) ||
+			!reflect.DeepEqual(left.EffectiveInjections(), right.EffectiveInjections()) ||
 			left.AllowPlainHTTP != right.AllowPlainHTTP {
 			if right.ServiceType != agentapi.CustomHTTPServiceType {
 				return configChange{reprovision: true}
@@ -733,12 +711,6 @@ func equalNames(left, right []string) bool {
 		return result
 	}
 	return reflect.DeepEqual(set(left), set(right))
-}
-
-// equalInjections treats an absent list and an empty one alike, since both
-// mean the Connection uses its single injection.
-func equalInjections(left, right []agentapi.Injection) bool {
-	return (len(left) == 0 && len(right) == 0) || reflect.DeepEqual(left, right)
 }
 
 func cloneStringMap(values map[string]string) map[string]string {

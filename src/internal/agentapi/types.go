@@ -564,16 +564,6 @@ func validEnvironmentName(name string) bool {
 	return true
 }
 
-// Client features advertised with every runtime call. The Console refuses a
-// config whose granted Connections need one the client did not list.
-const (
-	FeatureInjectionList  = string(sdkagents.FeatureInjectionList)
-	FeatureWhenAbsent     = string(sdkagents.FeatureWhenAbsent)
-	FeatureSealedMaterial = string(sdkagents.FeatureSealedMaterial)
-	FeatureAccessPolicy   = string(sdkagents.FeatureAccessPolicy)
-	FeatureProviderRules  = string(sdkagents.FeatureProviderRules)
-)
-
 type ClientCapabilities struct {
 	Name                    string   `json:"name"`
 	Version                 string   `json:"version"`
@@ -673,15 +663,6 @@ type Injection struct {
 	WhenAbsent      string    `json:"whenAbsent,omitempty"`
 }
 
-// ConnectionAuthorization is the backend's versioned, policy-free allow
-// attestation. Provider permissions remain the operation-level boundary.
-type ConnectionAuthorization struct {
-	Version    int    `json:"version"`
-	Mode       string `json:"mode"`
-	AccessMode string `json:"accessMode"`
-	State      string `json:"state"`
-}
-
 // Connection is one granted Connection of a config. A packaged service has a
 // single Injection; a custom HTTP Connection carries Injections instead (see
 // EffectiveInjections). SecretMaterial holds the live value for both lanes: the
@@ -689,31 +670,29 @@ type ConnectionAuthorization struct {
 // opened SealedMaterial. Unless AllowPlainHTTP is set, a custom HTTP
 // Connection's value is never put on a plain-HTTP request.
 type Connection struct {
-	GrantID             string                  `json:"grantId"`
-	ConnectionID        string                  `json:"connectionId"`
-	ConnectionName      string                  `json:"connectionName,omitempty"`
-	CredentialID        string                  `json:"credentialId"`
-	CredentialName      string                  `json:"credentialName,omitempty"`
-	CredentialProvider  string                  `json:"credentialProvider"`
-	CredentialRevision  string                  `json:"credentialRevision,omitempty"`
-	ServiceType         string                  `json:"serviceType"`
-	Protocol            string                  `json:"protocol"`
-	Hosts               []HostRule              `json:"hosts"`
-	MaterialGeneration  string                  `json:"materialGeneration,omitempty"`
-	CredentialExpiresAt *time.Time              `json:"credentialExpiresAt,omitempty"`
-	ConnectionConfig    map[string]any          `json:"connectionConfig,omitempty"`
-	ConfigEnv           map[string]string       `json:"configEnv,omitempty"`
-	Injection           Injection               `json:"injection"`
-	Injections          []Injection             `json:"injections,omitempty"`
-	OnRefresh           string                  `json:"onRefresh,omitempty"`
-	Identifiers         map[string]string       `json:"identifiers"`
-	DecoyMaterial       map[string]string       `json:"decoyMaterial"`
-	AgentEnv            AgentEnvironment        `json:"agentEnv"`
-	EnvironmentBindings []EnvironmentBinding    `json:"environmentBindings,omitempty"`
-	SecretMaterial      SecretMaterial          `json:"secretMaterial"`
-	SealedMaterial      *SealedMaterial         `json:"sealedMaterial,omitempty"`
-	AllowPlainHTTP      bool                    `json:"allowPlainHttp,omitempty"`
-	Authorization       ConnectionAuthorization `json:"authorization"`
+	GrantID             string               `json:"grantId"`
+	ConnectionID        string               `json:"connectionId"`
+	ConnectionName      string               `json:"connectionName,omitempty"`
+	CredentialID        string               `json:"credentialId"`
+	CredentialName      string               `json:"credentialName,omitempty"`
+	CredentialProvider  string               `json:"credentialProvider"`
+	CredentialRevision  string               `json:"credentialRevision,omitempty"`
+	ServiceType         string               `json:"serviceType"`
+	Protocol            string               `json:"protocol"`
+	Hosts               []HostRule           `json:"hosts"`
+	MaterialGeneration  string               `json:"materialGeneration,omitempty"`
+	CredentialExpiresAt *time.Time           `json:"credentialExpiresAt,omitempty"`
+	ConnectionConfig    map[string]any       `json:"connectionConfig,omitempty"`
+	ConfigEnv           map[string]string    `json:"configEnv,omitempty"`
+	Injection           Injection            `json:"injection"`
+	Injections          []Injection          `json:"injections,omitempty"`
+	Identifiers         map[string]string    `json:"identifiers"`
+	DecoyMaterial       map[string]string    `json:"decoyMaterial"`
+	AgentEnv            AgentEnvironment     `json:"agentEnv"`
+	EnvironmentBindings []EnvironmentBinding `json:"environmentBindings,omitempty"`
+	SecretMaterial      SecretMaterial       `json:"secretMaterial"`
+	SealedMaterial      *SealedMaterial      `json:"sealedMaterial,omitempty"`
+	AllowPlainHTTP      bool                 `json:"allowPlainHttp,omitempty"`
 	// Policy and GrantExpiresAt limit how this grant may be used. The proxy
 	// enforces them before it swaps in or attaches the credential. Neither
 	// reaches the Agent's environment, so a change to either applies to a
@@ -761,10 +740,16 @@ func (c Connection) EffectiveInjections() []Injection {
 	return []Injection{c.Injection}
 }
 
+// PrimaryInjection is the Connection's first injection: a packaged service's
+// one injection.
+func (c Connection) PrimaryInjection() Injection {
+	return c.EffectiveInjections()[0]
+}
+
 // PrimaryInjectionAction names the Connection's first injection for events
 // and for the trust variables of the clients its protocol handling covers.
 func (c Connection) PrimaryInjectionAction() string {
-	return c.EffectiveInjections()[0].Action
+	return c.PrimaryInjection().Action
 }
 
 // AgentKey carries the server's wrapped share of the Agent's key exchange
@@ -817,8 +802,8 @@ func (c Connection) Discover() (DiscoverConnection, error) {
 		CredentialRevision: c.CredentialRevision, ServiceType: c.ServiceType, Protocol: c.Protocol, Hosts: c.Hosts,
 		MaterialGeneration: c.MaterialGeneration, CredentialExpiresAt: c.CredentialExpiresAt,
 		ConnectionConfig: c.ConnectionConfig, ConfigEnv: c.ConfigEnv, Injection: c.Injection, Injections: c.Injections,
-		OnRefresh: c.OnRefresh, Identifiers: c.Identifiers, DecoyMaterial: c.DecoyMaterial, AgentEnv: c.AgentEnv.Clone(),
-		EnvironmentBindings: c.EnvironmentBindings, AllowPlainHTTP: c.AllowPlainHTTP, Authorization: c.Authorization,
+		Identifiers: c.Identifiers, DecoyMaterial: c.DecoyMaterial, AgentEnv: c.AgentEnv.Clone(),
+		EnvironmentBindings: c.EnvironmentBindings, AllowPlainHTTP: c.AllowPlainHTTP,
 		GrantExpiresAt: c.GrantExpiresAt,
 	}
 	if c.Policy != nil {
@@ -832,29 +817,27 @@ func (c Connection) Discover() (DiscoverConnection, error) {
 }
 
 type DiscoverConnection struct {
-	GrantID             string                  `json:"grantId"`
-	ConnectionID        string                  `json:"connectionId"`
-	ConnectionName      string                  `json:"connectionName,omitempty"`
-	CredentialID        string                  `json:"credentialId"`
-	CredentialName      string                  `json:"credentialName,omitempty"`
-	CredentialProvider  string                  `json:"credentialProvider"`
-	CredentialRevision  string                  `json:"credentialRevision,omitempty"`
-	ServiceType         string                  `json:"serviceType"`
-	Protocol            string                  `json:"protocol"`
-	Hosts               []HostRule              `json:"hosts"`
-	MaterialGeneration  string                  `json:"materialGeneration,omitempty"`
-	CredentialExpiresAt *time.Time              `json:"credentialExpiresAt,omitempty"`
-	ConnectionConfig    map[string]any          `json:"connectionConfig,omitempty"`
-	ConfigEnv           map[string]string       `json:"configEnv,omitempty"`
-	Injection           Injection               `json:"injection,omitzero"`
-	Injections          []Injection             `json:"injections,omitempty"`
-	OnRefresh           string                  `json:"onRefresh,omitempty"`
-	Identifiers         map[string]string       `json:"identifiers"`
-	DecoyMaterial       map[string]string       `json:"decoyMaterial"`
-	AgentEnv            map[string]string       `json:"agentEnv"`
-	EnvironmentBindings []EnvironmentBinding    `json:"environmentBindings,omitempty"`
-	AllowPlainHTTP      bool                    `json:"allowPlainHttp,omitempty"`
-	Authorization       ConnectionAuthorization `json:"authorization"`
+	GrantID             string               `json:"grantId"`
+	ConnectionID        string               `json:"connectionId"`
+	ConnectionName      string               `json:"connectionName,omitempty"`
+	CredentialID        string               `json:"credentialId"`
+	CredentialName      string               `json:"credentialName,omitempty"`
+	CredentialProvider  string               `json:"credentialProvider"`
+	CredentialRevision  string               `json:"credentialRevision,omitempty"`
+	ServiceType         string               `json:"serviceType"`
+	Protocol            string               `json:"protocol"`
+	Hosts               []HostRule           `json:"hosts"`
+	MaterialGeneration  string               `json:"materialGeneration,omitempty"`
+	CredentialExpiresAt *time.Time           `json:"credentialExpiresAt,omitempty"`
+	ConnectionConfig    map[string]any       `json:"connectionConfig,omitempty"`
+	ConfigEnv           map[string]string    `json:"configEnv,omitempty"`
+	Injection           Injection            `json:"injection,omitzero"`
+	Injections          []Injection          `json:"injections,omitempty"`
+	Identifiers         map[string]string    `json:"identifiers"`
+	DecoyMaterial       map[string]string    `json:"decoyMaterial"`
+	AgentEnv            map[string]string    `json:"agentEnv"`
+	EnvironmentBindings []EnvironmentBinding `json:"environmentBindings,omitempty"`
+	AllowPlainHTTP      bool                 `json:"allowPlainHttp,omitempty"`
 	// Policy and GrantExpiresAt are shown as the Console sent them. The proxy
 	// enforces the copies in its own configuration: neither is part of the
 	// Agent's environment.

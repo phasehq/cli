@@ -732,9 +732,9 @@ func tunnelEngineProcess(pid int) (description string, ours bool) {
 
 // describeEngineProcess reads one line of ps: the process's user, then its command
 // line. The process is an engine phase down may stop when it is this user's, and its
-// command line is the helper's copy of Phase, or a program whose name starts with
-// phase, followed by tunnel engine. The description names the program and nothing
-// else of the command line.
+// command line is the program engines are started from (tunnelEngineProgram),
+// followed by tunnel engine. The description names the program and nothing else of
+// the command line.
 func describeEngineProcess(pid int, listing string, user int) (description string, ours bool) {
 	owner, command, _ := strings.Cut(strings.TrimSpace(listing), " ")
 	command = strings.TrimSpace(command)
@@ -750,8 +750,8 @@ func describeEngineProcess(pid int, listing string, user int) (description strin
 	}
 	description = fmt.Sprintf("%s (process %d)", name, pid)
 	uid, err := strconv.Atoi(owner)
-	phase := strings.HasPrefix(name, "phase") || (helper.Supported() && program == helper.InstalledPath)
-	return description, err == nil && uid == user && engineCommand && phase
+	engineProgram, engineErr := tunnelEngineProgram()
+	return description, err == nil && uid == user && engineCommand && engineErr == nil && program == engineProgram
 }
 
 // parseTunnelRoutes reads the networks to send through Phase in place of everything.

@@ -130,7 +130,7 @@ func TestProxyIdentityIsWhatItsConfigSays(t *testing.T) {
 		"an Agent's token": {testToken("pss_agent:v1:"), "", origin + "\nagent\nagent-9"},
 	} {
 		// The host spelled as a login might spell it: one tenant all the same.
-		for _, host := range []string{console.server.URL, strings.ToUpper(console.server.URL[:4]) + console.server.URL[4:] + "/", console.server.URL + "/service/public"} {
+		for _, host := range []string{console.server.URL, strings.ToUpper(console.server.URL[:4]) + console.server.URL[4:] + "/"} {
 			client, err := agentapi.NewClient(host, c.token, console.server.Client())
 			if err != nil {
 				t.Fatalf("%s at %s: %v", name, host, err)
@@ -157,38 +157,8 @@ func TestProxyIdentityIsWhatItsConfigSays(t *testing.T) {
 	}
 }
 
-// Two Consoles served under different paths of one origin, with the same
-// organisation and principal ids as a copied database has, are two tenants,
-// and each is one tenant however its address is written.
-func TestProxiesOfTwoConsolesOfOneOriginAreTwoTenants(t *testing.T) {
-	console := newIdentityConsole(t)
-	origin := strings.ToLower(console.server.URL)
-	identities := map[string]proxy.InventoryIdentity{}
-	for _, under := range []string{"", "/one", "/two", "/one/eu"} {
-		want := proxy.InventoryIdentity{Tenant: origin + under + "\norganisation\norg-1", Login: origin + under + "\nuser\nmember-1"}
-		for _, written := range []string{under, under + "/", under + "/service/public", under + "/service/public/v1/agents/"} {
-			client, err := agentapi.NewClient(console.server.URL+written, testToken("pss_user:v1:"), console.server.Client())
-			if err != nil {
-				t.Fatalf("%q: %v", written, err)
-			}
-			runtime := &Runtime{Client: client, WorkflowID: "workflow-1", CAStore: proxy.CAStore{Directory: t.TempDir(), Keyring: &memoryPrivateKeyStore{values: map[string]string{}}}}
-			if session := served(t, runtime); session.Identity != want || !session.Identity.Known() || session.Inventory.Tenant != want.Tenant {
-				t.Fatalf("a Console at %q, written %q: the session is %q, %q", under, written, session.Identity.Tenant, session.Identity.Login)
-			}
-		}
-		identities[under] = want
-	}
-	for under, one := range identities {
-		for elsewhere, other := range identities {
-			if under != elsewhere && (one.SameTenant(other) || one.Is(other) || one.Tenant == other.Tenant || one.Login == other.Login) {
-				t.Fatalf("the Consoles at %q and %q of one origin share a tenant or a login", under, elsewhere)
-			}
-		}
-	}
-}
-
 // A config that does not say whose it is gives its proxy no identity and its
-// store no tenant. Nothing is asked or guessed for it.
+// store no tenant, so the proxy does not start. Nothing is asked or guessed.
 func TestConfigThatNamesNobodyHasNoIdentity(t *testing.T) {
 	previous := config.ConfigFilePath
 	config.ConfigFilePath = filepath.Join(t.TempDir(), "config.json")
@@ -221,19 +191,9 @@ func TestConfigThatNamesNobodyHasNoIdentity(t *testing.T) {
 		"another kind's principal": `,"organisation":{"id":"org-1"},"principal":{"type":"agent","id":"agent-9"}`,
 		"a service account's":      `,"organisation":{"id":"org-1"},"principal":{"type":"service_account","id":"account-7"}`,
 	} {
-		runtime, session := serve(identity)
+		_, session := serve(identity)
 		if session.Identity != (proxy.InventoryIdentity{}) || session.Inventory == nil || session.Inventory.Tenant != "" {
 			t.Fatalf("%s: the session was given an identity: %q %q, store tenant %q", name, session.Identity.Tenant, session.Identity.Login, session.Inventory.Tenant)
-		}
-		inventory, loaded, err := session.Inventory.Open()
-		if err != nil || len(loaded) != 0 || inventory.Status().Durable || inventory.Status().Reason != proxy.InventoryReasonNoTenant {
-			t.Fatalf("%s: a store with no tenant: %v", name, err)
-		}
-		// It stays so for the runtime's life, whatever a later config says:
-		// its proxy was started with nothing to keep, and no other route is asked.
-		console.identity["User"] = userConfigIdentity
-		if again := served(t, runtime); again.Identity != (proxy.InventoryIdentity{}) {
-			t.Fatalf("%s: a later session of the runtime changed identity", name)
 		}
 	}
 	if console.others.Load() != 0 {

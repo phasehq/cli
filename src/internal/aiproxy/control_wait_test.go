@@ -36,7 +36,7 @@ func waitTestProxy(t *testing.T, status *atomic.Value, polls *atomic.Int32) (*ht
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	t.Cleanup(console.Close)
-	approvalURL = console.URL + "/phase/agents/requests?request=request-1&action=setup"
+	approvalURL = console.URL + "/phase/requests?request=request-1&action=setup"
 	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
 	if err != nil {
 		t.Fatal(err)

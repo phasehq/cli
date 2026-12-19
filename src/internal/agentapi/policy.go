@@ -97,10 +97,7 @@ func (p *AccessPolicy) UnmarshalJSON(data []byte) error {
 		p.unsupported = true
 		return nil
 	}
-	if wire.Version == nil && wire.Default == "" && len(wire.Rules) == 0 {
-		// An empty policy: allow by default, no rules.
-		p.Default = PolicyAllow
-	} else if wire.Version == nil || *wire.Version != accessPolicyVersion {
+	if wire.Version == nil || *wire.Version != accessPolicyVersion {
 		p.unsupported = true
 		return nil
 	}
