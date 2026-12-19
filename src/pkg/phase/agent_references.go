@@ -18,6 +18,7 @@ var secretReference = regexp.MustCompile(`\$\{([^}]+)\}`)
 const (
 	maxReferenceDepth   = 25
 	maxReferenceLookups = 10000
+	maxReferenceCalls   = 1_000_000
 	maxReferenceReads   = 100
 	maxReferenceBytes   = 16 << 20
 )
@@ -47,6 +48,7 @@ type referenceResolver struct {
 	// followed is what each reference gave, by environment, path and key, at
 	// each depth: a deeper visit reaches the depth limit sooner.
 	followed map[string]map[int]followedReference
+	calls    int
 	bytes    int
 }
 
@@ -151,6 +153,9 @@ func (r *referenceResolver) resolve(ctx context.Context, value string, current a
 }
 
 func (r *referenceResolver) lookup(ctx context.Context, reference string, current agentTarget, visited map[string]bool) (string, bool, error) {
+	if r.calls++; r.calls > maxReferenceCalls {
+		return "", false, referencesStopped("one call looks up references at most %d times", maxReferenceCalls)
+	}
 	if len(visited)+1 >= maxReferenceDepth {
 		return r.left(fmt.Errorf("reference ${%s} was not followed: a chain of references holds at most %d secrets", reference, maxReferenceDepth))
 	}

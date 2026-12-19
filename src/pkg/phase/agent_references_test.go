@@ -374,6 +374,16 @@ func TestAgentReferenceLimitsFailAWholeRead(t *testing.T) {
 	if _, err := read(); err == nil || !strings.Contains(err.Error(), "one call resolves at most 16 MiB of referenced values") {
 		t.Fatalf("a read past the size limit: %v", err)
 	}
+
+	var repeated []string
+	for link := 0; link < 22; link++ {
+		repeated = append(repeated, fmt.Sprintf("C_%d", link), fmt.Sprintf("${MANY}${C_%d}", link+1))
+	}
+	repeated = append(repeated, "MANY", strings.Repeat("${EMPTY}", 60_000), "EMPTY", "")
+	_, read = wholeEnvironment(t, repeated...)
+	if _, err := read(); err == nil || !strings.Contains(err.Error(), "one call looks up references at most 1000000 times") {
+		t.Fatalf("a read past the call limit: %v", err)
+	}
 }
 
 // A reference is followed once however many values hold it, so a server-side
