@@ -93,8 +93,6 @@ type Client struct {
 	agentKey        *agentKeyShares
 	keyMu           sync.RWMutex
 	wrappedKeyShare SensitiveString
-	// agentKeyListed: the app access listing carried the key share.
-	agentKeyListed bool
 }
 
 func (c *Client) String() string   { return "agentapi.Client{credentials:[REDACTED]}" }

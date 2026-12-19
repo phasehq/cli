@@ -32,10 +32,6 @@ type AgentBackend struct {
 	userData *misc.AppKeyResponse
 	// expired are the app grants whose time limit passed, from the same read.
 	expired []agentapi.ExpiredAppConnection
-	// legacyConsole is set when the listing carries neither an agentKey nor an
-	// app's encryption: such a Console serves Agents only through the
-	// server-side API, so every app goes there.
-	legacyConsole bool
 	// readableEnvironments are the environment IDs a listed grant lets this
 	// Workflow read now: one allowing grant is enough, as the Console decides.
 	readableEnvironments map[string]bool
@@ -117,11 +113,6 @@ func (b *AgentBackend) UserData() (*misc.AppKeyResponse, error) {
 	data := &misc.AppKeyResponse{Apps: []misc.App{}}
 	b.expired = access.Expired
 	b.readableEnvironments = map[string]bool{}
-	marked := false
-	for _, connection := range access.Apps {
-		marked = marked || connection.Encryption != ""
-	}
-	b.legacyConsole = !marked && !b.client.ServesEncryptedApps()
 	appIndex := map[string]int{}
 	for _, connection := range access.Apps {
 		index, known := appIndex[connection.App.ID]
@@ -371,7 +362,7 @@ func (b *AgentBackend) Get(opts sdk.GetOptions) ([]sdk.SecretResult, error) {
 		}
 		results = append(results, result)
 	}
-	if !b.legacyConsole && !opts.Raw {
+	if !opts.Raw {
 		whole := ""
 		if len(opts.Keys) == 0 && opts.Tag == "" {
 			whole = "*"
@@ -387,9 +378,6 @@ func (b *AgentBackend) Get(opts sdk.GetOptions) ([]sdk.SecretResult, error) {
 }
 
 func (b *AgentBackend) list(ctx context.Context, target agentTarget, query agentapi.AppSecretsQuery) ([]agentapi.AppSecret, error) {
-	if b.legacyConsole {
-		return b.client.ListAppSecrets(ctx, query)
-	}
 	return b.listEncrypted(ctx, target, query.Path, query.Key)
 }
 
@@ -401,25 +389,7 @@ func (b *AgentBackend) Create(opts sdk.CreateOptions) error {
 	if err != nil {
 		return err
 	}
-	if !b.legacyConsole {
-		return b.createEncrypted(target, opts)
-	}
-	path := opts.Path
-	if path == "" {
-		path = "/"
-	}
-	writes := make([]agentapi.AppSecretWrite, 0, len(opts.KeyValuePairs))
-	for _, pair := range opts.KeyValuePairs {
-		value := pair.Value
-		secretType := pair.Type
-		if secretType == "" {
-			secretType = opts.Type
-		}
-		writes = append(writes, agentapi.AppSecretWrite{Key: pair.Key, Value: &value, Path: path, Type: secretType})
-	}
-	ctx, cancel := agentContext()
-	defer cancel()
-	return agentError(b.client.CreateAppSecrets(ctx, target.appID, target.env, writes))
+	return b.createEncrypted(target, opts)
 }
 
 // Update finds the secret's ID by key first, as the API names secrets by ID.
@@ -431,33 +401,7 @@ func (b *AgentBackend) Update(opts sdk.UpdateOptions) error {
 	if err != nil {
 		return err
 	}
-	if !b.legacyConsole {
-		return b.updateEncrypted(target, opts)
-	}
-	ctx, cancel := agentContext()
-	defer cancel()
-	secrets, err := b.client.ListAppSecrets(ctx, agentapi.AppSecretsQuery{
-		AppID: target.appID, Env: target.env, Path: opts.SourcePath, Key: opts.Key, Raw: true,
-	})
-	if err != nil {
-		return agentError(err)
-	}
-	var id string
-	for _, secret := range secrets {
-		if secret.Key == opts.Key && (opts.SourcePath == "" || secret.Path == opts.SourcePath) {
-			id = secret.ID
-			break
-		}
-	}
-	if id == "" {
-		return &sdk.ErrSecretNotFound{Key: opts.Key, Path: opts.SourcePath}
-	}
-	write := agentapi.AppSecretWrite{ID: id, Path: opts.DestinationPath, Type: opts.Type}
-	if opts.Value != "" {
-		value := opts.Value
-		write.Value = &value
-	}
-	return agentError(b.client.UpdateAppSecrets(ctx, target.appID, target.env, []agentapi.AppSecretWrite{write}))
+	return b.updateEncrypted(target, opts)
 }
 
 // Delete finds each key's ID first and reports the keys it did not find, as
@@ -467,36 +411,7 @@ func (b *AgentBackend) Delete(opts sdk.DeleteOptions) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !b.legacyConsole {
-		return b.deleteEncrypted(target, opts)
-	}
-	ctx, cancel := agentContext()
-	defer cancel()
-	secrets, err := b.client.ListAppSecrets(ctx, agentapi.AppSecretsQuery{
-		AppID: target.appID, Env: target.env, Path: opts.Path, Raw: true,
-	})
-	if err != nil {
-		return nil, agentError(err)
-	}
-	var ids, notFound []string
-	for _, key := range opts.KeysToDelete {
-		found := false
-		for _, secret := range secrets {
-			if secret.Key == key && (opts.Path == "" || secret.Path == opts.Path) {
-				ids, found = append(ids, secret.ID), true
-				break
-			}
-		}
-		if !found {
-			notFound = append(notFound, key)
-		}
-	}
-	if len(ids) > 0 {
-		if err := b.client.DeleteAppSecrets(ctx, target.appID, target.env, ids); err != nil {
-			return nil, agentError(err)
-		}
-	}
-	return notFound, nil
+	return b.deleteEncrypted(target, opts)
 }
 
 // resolveNames is ResolveNames for an Agent: the listing it already holds,

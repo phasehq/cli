@@ -89,21 +89,9 @@ func (c *Client) AppAccess(ctx context.Context) (*AppAccessResponse, error) {
 	}
 	if response.AgentKey != nil {
 		c.keepKeyShare(SensitiveString(response.AgentKey.WrappedKeyShare))
-		c.keyMu.Lock()
-		c.agentKeyListed = true
-		c.keyMu.Unlock()
 		response.AgentKey = nil
 	}
 	return &response, nil
-}
-
-// ServesEncryptedApps reports whether the app access listing carried the
-// Agent's key share, which only a Console that serves end-to-end encrypted
-// apps to Agents sends.
-func (c *Client) ServesEncryptedApps() bool {
-	c.keyMu.RLock()
-	defer c.keyMu.RUnlock()
-	return c.agentKeyListed
 }
 
 // ListAppSecrets reads secrets of one environment.

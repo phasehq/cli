@@ -69,8 +69,7 @@ type consoleCall struct {
 // as the contract describes them for an Agent caller. orders-service is a
 // server-side encrypted app: the listing carries the Agent's copies of its
 // environment keys, and the end-to-end API serves and takes its secrets as
-// ciphertext. The public API serves them in the clear, and is what an older
-// Console serves Agents through.
+// ciphertext. The public API serves them in the clear.
 type fakeAgentConsole struct {
 	t      *testing.T
 	server *httptest.Server
@@ -83,10 +82,6 @@ type fakeAgentConsole struct {
 	// keys are the keys of those environments.
 	keys   map[string]e2etest.Environment
 	nextID int
-	// older is a Console that predates end-to-end encrypted apps for Agents:
-	// its listing carries no key share, no encryption and no key copies, and
-	// its end-to-end API does not take an Agent token.
-	older bool
 	// fail, when it returns a status, answers a secrets call instead.
 	fail func(r *http.Request) (int, string, http.Header)
 	// appAccess, when set, replaces the app-access listing.
@@ -165,11 +160,6 @@ func (c *fakeAgentConsole) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	if r.URL.Path == endToEndAPI {
-		if c.older {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":"Invalid token"}`))
-			return
-		}
 		name := query.Get("app_id") + "/" + strings.ToLower(query.Get("env"))
 		if key, held := c.keys[name]; held {
 			c.serveSealed(w, r, name, key, body)
@@ -287,15 +277,13 @@ func (c *fakeAgentConsole) listing() map[string]any {
 		{"id": "env-staging", "name": "Staging", "envType": "staging"},
 	}
 	listing := map[string]any{"schemaVersion": 1, "apps": []any{app}, "expired": []any{}}
-	if !c.older {
-		app["encryption"] = "SSE"
-		listing["agentKey"] = map[string]string{"wrappedKeyShare": agentTestKey.WrappedKeyShare}
-		for _, environment := range environments {
-			key := c.keys["app-orders/"+strings.ToLower(environment["name"].(string))]
-			environment["identityKey"] = key.PublicKey
-			environment["wrappedSalt"] = e2etest.Seal(key.Salt, agentTestKey.PublicKey)
-			environment["wrappedSeed"] = e2etest.Seal(key.Seed, agentTestKey.PublicKey)
-		}
+	app["encryption"] = "SSE"
+	listing["agentKey"] = map[string]string{"wrappedKeyShare": agentTestKey.WrappedKeyShare}
+	for _, environment := range environments {
+		key := c.keys["app-orders/"+strings.ToLower(environment["name"].(string))]
+		environment["identityKey"] = key.PublicKey
+		environment["wrappedSalt"] = e2etest.Seal(key.Salt, agentTestKey.PublicKey)
+		environment["wrappedSeed"] = e2etest.Seal(key.Seed, agentTestKey.PublicKey)
 	}
 	app["environments"] = environments
 	return listing
@@ -770,56 +758,6 @@ func TestAgentSecretsWrites(t *testing.T) {
 	if len(calls) != 1 || calls[0].method != "POST" || calls[0].query.Get("env") != "Staging" || strings.Contains(calls[0].body, "FIRST") ||
 		first.Value != "one" || second.Value != "two" || first.Type != "config" || second.Type != "config" || first.Path != "/" {
 		t.Fatalf("import calls = %+v", calls)
-	}
-}
-
-// Against a Console that predates end-to-end encrypted apps for Agents, the
-// commands read and write through its server-side API, which resolves
-// references itself.
-func TestAgentCommandsUseTheServerSideAPIOfAnOlderConsole(t *testing.T) {
-	console := newFakeAgentConsole(t)
-	console.older = true
-	isolateAgentCommand(t, console.server.URL)
-	readModelTraffic(t)
-
-	stdout, stderr, err := runPhaseCommand(t, "", "secrets", "list", "--app-id", "app-orders", "--show")
-	if err != nil || !strings.Contains(stdout, "${CONFIG_KEY}") || strings.Contains(stdout, agentSecretValue) {
-		t.Fatalf("list = %s (%v, stderr=%s)", stdout, err, stderr)
-	}
-	stdout, _, err = runPhaseCommand(t, "", "secrets", "export", "--app-id", "app-orders", "--format", "json")
-	var exported map[string]string
-	if err != nil || json.Unmarshal([]byte(stdout), &exported) != nil || exported["API_KEY"] != agentSecretValue || exported["REF_KEY"] != "resolved-reference" {
-		t.Fatalf("export = %s (%v)", stdout, err)
-	}
-	calls := console.takeCalls()
-	plain := secretsCalls(calls)
-	if len(encryptedCalls(calls)) != 0 || len(plain) != 2 || plain[0].query.Get("raw") != "true" || plain[1].query.Has("raw") || plain[1].query.Get("path") != "/" {
-		t.Fatalf("read calls = %+v", calls)
-	}
-
-	if _, stderr, err := runPhaseCommand(t, "info", "secrets", "create", "LOG_LEVEL", "--app-id", "app-orders", "--type", "config"); err != nil {
-		t.Fatalf("create: %v %s", err, stderr)
-	}
-	if _, _, err := runPhaseCommand(t, "debug", "secrets", "update", "config_key", "--app-id", "app-orders"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := runPhaseCommand(t, "", "secrets", "delete", "api_key", "--app-id", "app-orders"); err != nil {
-		t.Fatal(err)
-	}
-	calls = console.takeCalls()
-	var writes []string
-	for _, call := range secretsCalls(calls) {
-		if call.method != http.MethodGet {
-			writes = append(writes, call.method+" "+call.body)
-		}
-	}
-	want := []string{
-		`POST {"secrets":[{"key":"LOG_LEVEL","value":"info","path":"/","type":"config"}]}`,
-		`PUT {"secrets":[{"id":"s-config","value":"debug"}]}`,
-		`DELETE {"secrets":["s-api"]}`,
-	}
-	if len(encryptedCalls(calls)) != 0 || !reflect.DeepEqual(writes, want) {
-		t.Fatalf("writes = %v", writes)
 	}
 }
 

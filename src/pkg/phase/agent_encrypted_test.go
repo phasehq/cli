@@ -19,8 +19,7 @@ import (
 
 // encryptedConsole is a Console for an Agent login: the access listing, the
 // end-to-end secrets API keeping ciphertext, and the plaintext secrets API,
-// which an older Console serves Agents through, for the environments it was
-// given.
+// for the environments it was given.
 type encryptedConsole struct {
 	t     *testing.T
 	agent e2etest.AgentKey
@@ -547,55 +546,5 @@ func TestAgentUsesAServerSideEncryptedAppEndToEnd(t *testing.T) {
 	}
 	if plain := console.takePlainCalls(); len(plain) != 0 {
 		t.Fatalf("a server-side encrypted app was sent to the plaintext API: %v", plain)
-	}
-}
-
-// A Console whose listing carries neither the Agent's key share nor an app's
-// encryption predates end-to-end encrypted apps for Agents. Every app is read
-// and written through its plaintext API, which resolves references itself,
-// and nothing goes to its end-to-end API.
-func TestAgentUsesTheServerSideAPIOfAnOlderConsole(t *testing.T) {
-	console := newEncryptedConsole(t)
-	console.share = ""
-	app := listedApp("app-shop", "shop", "", console.environment("Development", nil, false))
-	delete(app, "encryption")
-	console.apps = []map[string]any{app}
-	console.plain["app-shop/development"] = []map[string]any{
-		{"id": "s-dsn", "key": "DSN", "value": "${TOKEN}", "path": "/", "tags": []string{}, "type": "config"},
-	}
-	backend := console.backend()
-
-	// What the Console answers is what is returned: references are its to resolve.
-	secrets, err := backend.Get(sdk.GetOptions{AppID: "app-shop"})
-	if err != nil || len(secrets) != 1 || secrets[0].Value != "${TOKEN}" || secrets[0].Type != "config" {
-		t.Fatalf("read = %d secrets, %v", len(secrets), err)
-	}
-	if err := backend.Create(sdk.CreateOptions{AppID: "app-shop", KeyValuePairs: []sdk.KeyValuePair{{Key: "NEW", Value: "${production.KEY}"}}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := backend.Update(sdk.UpdateOptions{AppID: "app-shop", Key: "DSN", Value: "rotated-value"}); err != nil {
-		t.Fatal(err)
-	}
-	if missing, err := backend.Delete(sdk.DeleteOptions{AppID: "app-shop", KeysToDelete: []string{"DSN"}}); err != nil || len(missing) != 0 {
-		t.Fatalf("delete: missing=%v err=%v", missing, err)
-	}
-	// An app that is not listed is asked for there too.
-	if _, err := backend.Get(sdk.GetOptions{AppID: "app-unknown", EnvName: "production"}); err == nil {
-		t.Fatal("an app that is not granted was read")
-	}
-	want := []string{
-		"GET app_id=app-shop&env=Development",
-		`POST app_id=app-shop&env=Development {"secrets":[{"key":"NEW","value":"${production.KEY}","path":"/"}]}`,
-		"GET app_id=app-shop&env=Development&key=DSN&raw=true",
-		`PUT app_id=app-shop&env=Development {"secrets":[{"id":"s-dsn","value":"rotated-value"}]}`,
-		"GET app_id=app-shop&env=Development&raw=true",
-		`DELETE app_id=app-shop&env=Development {"secrets":["s-dsn"]}`,
-		"GET app_id=app-unknown&env=production",
-	}
-	if plain := console.takePlainCalls(); !reflect.DeepEqual(plain, want) {
-		t.Fatalf("plaintext calls = %v", plain)
-	}
-	if sealed := console.vault.TakeCalls(); len(sealed) != 0 {
-		t.Fatalf("an older Console was sent to the end-to-end API %d times", len(sealed))
 	}
 }
