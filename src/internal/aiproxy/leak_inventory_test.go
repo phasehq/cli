@@ -21,6 +21,7 @@ import (
 
 	gokeyring "github.com/zalando/go-keyring"
 
+	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/leakguard"
 	"github.com/phasehq/cli/internal/remoteapi"
 	"github.com/phasehq/cli/pkg/censor"
@@ -409,17 +410,9 @@ func TestEngineRefusesASessionOfAnotherIdentity(t *testing.T) {
 			t.Fatalf("a session of %s was given a guard: %v", name, err)
 		}
 	}
-	// The first session's own, again, is served; and a session with no
-	// identity first keeps every later one that has one out as well.
+	// The first session's own, again, is served.
 	if again, err := engine.leakGuard(store, leakLoginA); err != nil || again != first {
 		t.Fatalf("the engine's own session: %v", err)
-	}
-	nameless := &Engine{}
-	if guard, err := nameless.leakGuard(store, phaseproxy.InventoryIdentity{}); err != nil || guard.identity.Known() || guard.status().Inventory.Reason != phaseproxy.InventoryReasonNoTenant {
-		t.Fatalf("a session the Console did not name: %v", err)
-	}
-	if _, err := nameless.leakGuard(store, leakLoginA); !errors.Is(err, errLeakIdentityChanged) {
-		t.Fatalf("a named session after a nameless one: %v", err)
 	}
 	// A whole session is refused the same way, before anything is served.
 	session := headerInjectionSession(t, "a-decoy-credential-value-0001")
@@ -431,7 +424,7 @@ func TestEngineRefusesASessionOfAnotherIdentity(t *testing.T) {
 	session.Identity = phaseproxy.InventoryIdentity{}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := (&Engine{}).Serve(ctx, session); !errors.Is(err, errNoIdentity) {
+	if err := (&Engine{}).Serve(ctx, session); !errors.Is(err, agentapi.ErrConsoleWithoutAgents) {
 		t.Fatalf("a session the Console named nobody for was served: %v", err)
 	}
 }
@@ -741,40 +734,6 @@ func TestALoginChangeWithTheDaemonAliveIsAGuestOfTheDaemon(t *testing.T) {
 	// Another organisation's proxy loads neither.
 	if status, _ := rawStatus(t, newStoredLeakRigAs(t, store, otherTenantA)); status.SecretsKnown != 0 || status.Inventory.Loaded != 0 || storedRecords(t, store) != 2 {
 		t.Fatalf("another organisation's proxy: %+v", status.Inventory)
-	}
-}
-
-// A proxy whose session the Console did not name has no tenant and no login:
-// it stores nothing, and is to every command what a proxy was before a store.
-func TestAProxyWithNoIdentityKeepsNothingAndProtectsAsBefore(t *testing.T) {
-	store := newTestInventoryStore(t)
-	rig := newStoredLeakRigAs(t, store, phaseproxy.InventoryIdentity{})
-	// One key, whatever a command states.
-	keys := statedKey(t, rig.proxy, phaseproxy.InventoryIdentity{})
-	for _, stated := range []phaseproxy.InventoryIdentity{leakLoginA, otherTenantA, {Tenant: leakLoginA.Tenant}} {
-		if statedKey(t, rig.proxy, stated) != keys {
-			t.Fatal("a proxy with no identity hands commands different keys")
-		}
-	}
-	if keys.Key != base64.StdEncoding.EncodeToString(rig.guard.key.LookupBytes()) || keys.ConfirmKey != base64.StdEncoding.EncodeToString(rig.guard.key.ConfirmBytes()) {
-		t.Fatal("the key it hands out is not its one process key")
-	}
-	for i, stated := range []phaseproxy.InventoryIdentity{leakLoginA, {}, otherTenantA} {
-		values := []leakguard.Value{{Type: "secret", ID: "an-id", Value: leakSecretOne}, {Type: "secret", ID: fmt.Sprintf("id-%d", i), Value: fmt.Sprintf("Zm%dXn8Cb7Va6Sd5Fg4Hj3Kl2Qw1", i)}}
-		if answer := registerThroughControlAs(t, rig.proxy, stated, values, phaseIDs(2)); answer == nil || answer.Added != 2 {
-			t.Fatalf("registration: %+v", answer)
-		}
-	}
-	status, _ := rawStatus(t, rig)
-	if status.SecretsKnown != 4 || status.Inventory.Storage != remoteapi.LeakInventoryMemory || status.Inventory.Reason != phaseproxy.InventoryReasonNoTenant || status.Inventory.Unstored != 0 {
-		t.Fatalf("%+v %+v", status, status.Inventory)
-	}
-	// Ids are written and fragments matched, as they were.
-	if out, _ := rig.guard.index.Redact([]byte("a " + leakSecretOne + " b " + leakSecretOne[:30] + " c Zm2Xn8Cb7Va6Sd5Fg4Hj3Kl2Qw1")); string(out) != "a ph:secret:an-id b ph:secret:an-id c ph:secret:id-2" {
-		t.Fatalf("%q", out)
-	}
-	if _, err := os.Lstat(store.Directory); !os.IsNotExist(err) {
-		t.Fatalf("a proxy with no identity wrote to the store: %v", err)
 	}
 }
 

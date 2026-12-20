@@ -964,6 +964,60 @@ func TestAPIErrorCarriesRetryMetadata(t *testing.T) {
 	}
 }
 
+// A Console with no Agent API answers its routes with a 404 that is not its
+// error envelope: a page, the web framework's own body, or nothing.
+func TestA404WithoutAnErrorCodeSaysToUpgradeTheConsole(t *testing.T) {
+	for _, body := range []string{"<h1>Not Found</h1>", `{"detail":"Not found."}`, ""} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(body))
+		}))
+		client, err := NewClient(server.URL, testToken("pss_agent", 1, ""), server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, identityErr := client.Identity(context.Background())
+		_, accessErr := client.AppAccess(context.Background())
+		_, requestErr := client.PollRequest(context.Background(), "request-123")
+		server.Close()
+		for route, err := range map[string]error{"identity": identityErr, "app-access": accessErr, "requests": requestErr} {
+			if !errors.Is(err, ErrConsoleWithoutAgents) || err.Error() != "This Phase Console doesn't support Phase AI Agents yet. Upgrade the Console to use this feature." {
+				t.Fatalf("%s, a 404 of %q: %v", route, body, err)
+			}
+		}
+	}
+}
+
+// A 404 that is the Console's own error keeps the Console's message.
+func TestA404WithAnErrorCodeKeepsTheConsolesMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		if strings.HasSuffix(r.URL.Path, "/app-access/") {
+			_, _ = w.Write([]byte(`{"error":"No app with that id exists.","code":"environment_not_found"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"error":{"code":"workflow_not_found","message":"The Agent Workflow was not found.","retryable":false,"details":{}}}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, testToken("pss_agent", 1, ""), server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, identityErr := client.Identity(context.Background())
+	_, requestErr := client.PollRequest(context.Background(), "request-123")
+	for route, err := range map[string]error{"identity": identityErr, "requests": requestErr} {
+		var apiErr *Error
+		if errors.Is(err, ErrConsoleWithoutAgents) || !errors.As(err, &apiErr) || apiErr.Code != "workflow_not_found" || apiErr.Message != "The Agent Workflow was not found." {
+			t.Fatalf("%s: %v", route, err)
+		}
+	}
+	_, err = client.AppAccess(context.Background())
+	var refusal *AppSecretsError
+	if errors.Is(err, ErrConsoleWithoutAgents) || !errors.As(err, &refusal) || refusal.Code != "environment_not_found" || refusal.Message != "No app with that id exists." {
+		t.Fatalf("app-access: %v", err)
+	}
+}
+
 // The Console refuses a whole batch of events for the ones it will never take,
 // and says which they are. Only their positions are kept from the details.
 func TestAPIErrorKeepsThePositionsOfTheEventsARefusalNames(t *testing.T) {
@@ -1001,7 +1055,7 @@ func TestAPIErrorKeepsThePositionsOfTheEventsARefusalNames(t *testing.T) {
 	// An answer with no details, or that is not the Console's envelope, names none.
 	for _, body := range []string{`{"error":{"code":"busy","message":"retry later","retryable":true}}`, `not-json`} {
 		var apiErr *Error
-		if err := decodeAPIError(http.StatusNotFound, []byte(body), http.Header{}); !errors.As(err, &apiErr) || apiErr.EventIndexes != nil {
+		if err := decodeAPIError(http.StatusBadRequest, []byte(body), http.Header{}); !errors.As(err, &apiErr) || apiErr.EventIndexes != nil {
 			t.Fatalf("error for %q = %+v, want no positions", body, err)
 		}
 	}

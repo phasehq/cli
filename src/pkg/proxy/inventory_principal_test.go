@@ -57,10 +57,8 @@ func TestInventoryPrincipalsHaveTheirOwnConfirmingKeys(t *testing.T) {
 	if next := principalOf(t, again, inventoryLoginA); next.id != a.id || !bytes.Equal(next.Key().ConfirmBytes(), a.Key().ConfirmBytes()) {
 		t.Fatal("a login's principal changed with the proxy")
 	}
-	// A login the session could not name is this process's alone.
-	one, two := principalOf(t, inv, ""), principalOf(t, inv, "")
-	if one.id == two.id || bytes.Equal(one.Key().ConfirmBytes(), two.Key().ConfirmBytes()) || bytes.Equal(one.Key().ConfirmBytes(), a.Key().ConfirmBytes()) {
-		t.Fatal("unnamed logins share a principal")
+	if _, err := inv.Principal(""); err == nil {
+		t.Fatal("a login with no name was given a principal")
 	}
 	// Another master, other keys throughout.
 	if _, _, err := store.newKey(); err != nil {
@@ -231,13 +229,11 @@ func TestInventoryTenantsShareNothing(t *testing.T) {
 	if status := nextB.Status(); len(loaded) != 1 || loaded[0].Entries.ID != "of-b" || status != (InventoryStatus{Durable: true, Loaded: 1}) || inventoryFileRecords(t, storeB) != 2 || !finds(t, nextB, loaded, value) {
 		t.Fatalf("B's next proxy: %d loaded, %+v", len(loaded), status)
 	}
-	// With no tenant nothing of the user's master is derived or stored.
+	// A store that names no tenant does not open.
 	none := storeA
 	none.Tenant = ""
-	alone, loaded := openInventory(t, none)
-	if status := alone.Status(); status != (InventoryStatus{Reason: InventoryReasonNoTenant}) || len(loaded) != 0 ||
-		bytes.Equal(principalOf(t, alone, inventoryLoginA).Key().LookupBytes(), a.Key().LookupBytes()) {
-		t.Fatalf("a store with no tenant: %+v", status)
+	if inv, _, err := none.Open(); err == nil || inv != nil {
+		t.Fatal("a store with no tenant opened")
 	}
 }
 

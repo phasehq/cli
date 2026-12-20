@@ -75,36 +75,34 @@ func sentFor(t *testing.T, rig *leakRig, content string) string {
 }
 
 // A value a command registers with a running proxy is found by every piece
-// the proxy before a store found it by, hex digits included: for a proxy with
-// no identity, and for the values of an identified proxy's own login.
+// the proxy before a store found it by, hex digits included, for the values
+// of the proxy's own login.
 func TestAValueRegisteredWithARunningProxyIsFoundByItsPieces(t *testing.T) {
-	for name, identity := range map[string]phaseproxy.InventoryIdentity{"a proxy with no identity": {}, "a login's own proxy": leakLoginA} {
-		store := newTestInventoryStore(t)
-		rig := newStoredLeakRigAs(t, store, identity)
-		if result := registerWithClient(t, rig, identity, freshValues); result.Added != len(freshValues) || result.Unprotected != 0 {
-			t.Fatalf("%s: the registration: %+v", name, result)
+	store := newTestInventoryStore(t)
+	rig := newStoredLeakRigAs(t, store, leakLoginA)
+	if result := registerWithClient(t, rig, leakLoginA, freshValues); result.Added != len(freshValues) || result.Unprotected != 0 {
+		t.Fatalf("the registration: %+v", result)
+	}
+	for _, piece := range freshPieces {
+		if sent := sentFor(t, rig, "the key is "+piece.text+" ok"); sent != "the key is ph:secret:"+piece.id+" ok" {
+			t.Errorf("%s: the provider received %q", piece.name, sent)
 		}
-		for _, piece := range freshPieces {
-			if sent := sentFor(t, rig, "the key is "+piece.text+" ok"); sent != "the key is ph:secret:"+piece.id+" ok" {
-				t.Errorf("%s: %s: the provider received %q", name, piece.name, sent)
-			}
-		}
-		if status, _ := rawStatus(t, rig); status.SecretsKnown != len(freshValues) {
-			t.Errorf("%s: %d values are known of %d registered", name, status.SecretsKnown, len(freshValues))
-		}
-		rig.proxy.CloseHijacked()
-		// Only the stored scheme's entries reach the file, and only a login's.
-		_, kept, err := openLeakInventory(store, leakLoginA)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := map[bool]int{true: len(freshValues)}[identity.Known()]; len(kept) != want || storedRecords(t, store) != want {
-			t.Fatalf("%s: the store holds %d values, want %d", name, len(kept), want)
-		}
-		for _, stored := range kept {
-			if stored.Entries.Version != censor.EntriesVersion || !censor.SchemeStorable(stored.Entries.Version) {
-				t.Fatalf("%s: the store holds entries of scheme %d", name, stored.Entries.Version)
-			}
+	}
+	if status, _ := rawStatus(t, rig); status.SecretsKnown != len(freshValues) {
+		t.Errorf("%d values are known of %d registered", status.SecretsKnown, len(freshValues))
+	}
+	rig.proxy.CloseHijacked()
+	// Only the stored scheme's entries reach the file.
+	_, kept, err := openLeakInventory(store, leakLoginA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != len(freshValues) || storedRecords(t, store) != len(freshValues) {
+		t.Fatalf("the store holds %d values, want %d", len(kept), len(freshValues))
+	}
+	for _, stored := range kept {
+		if stored.Entries.Version != censor.EntriesVersion || !censor.SchemeStorable(stored.Entries.Version) {
+			t.Fatalf("the store holds entries of scheme %d", stored.Entries.Version)
 		}
 	}
 }

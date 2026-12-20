@@ -309,10 +309,6 @@ func TestLeakProtectionSummarySaysHowTheInventoryIsKept(t *testing.T) {
 			remoteapi.LeakInventoryStatus{Storage: "stored", Loaded: 2, Unstored: 3},
 			"; inventory kept across restarts (2 loaded at start), 3 registrations from commands of another login, or of none they could state, protected until this proxy exits",
 		},
-		"a session the Console did not name": {
-			remoteapi.LeakInventoryStatus{Storage: "memory", Reason: "no_tenant"},
-			"; inventory kept in memory only (the Console did not say which organisation and login this session is)",
-		},
 		"no store": {
 			remoteapi.LeakInventoryStatus{Storage: "memory", Reason: "not_configured"},
 			"; inventory kept in memory only (no store)",

@@ -13,11 +13,8 @@ import (
 // through the index's own validation, and stores what its own login registers.
 
 // newStoredLeakGuard makes the guard over a store, opened for the tenant of
-// the session the Console named. With no store or identity nothing is kept.
+// the session the Console named. With no store nothing is kept.
 func newStoredLeakGuard(mode string, store *phaseproxy.InventoryStore, identity phaseproxy.InventoryIdentity) (*leakGuard, error) {
-	if !identity.Known() {
-		identity = phaseproxy.InventoryIdentity{}
-	}
 	inventory, loaded, err := openLeakInventory(store, identity)
 	if err != nil {
 		return nil, err
@@ -44,7 +41,7 @@ func openLeakInventory(store *phaseproxy.InventoryStore, identity phaseproxy.Inv
 // load indexes what the store held, the session's own login's first and each
 // newest first, within leakIndexBounds. What is left out is counted.
 func (g *leakGuard) load(loaded []phaseproxy.StoredEntries) {
-	bounds := leakIndexBounds(nil, g.identity.Known())
+	bounds := leakIndexBounds(nil)
 	var all leakShare
 	used := map[[16]byte]*leakShare{}
 	take := func(stored phaseproxy.StoredEntries) {
@@ -96,13 +93,13 @@ func (g *leakGuard) inventoryStatus() *remoteapi.LeakInventoryStatus {
 
 // leakHosts is the guard for a question about hosts alone, which a capture
 // layer may ask before any session is served. The process's guard answers
-// when there is one. Otherwise one that is not kept does, so that the guard
-// made with the first session still opens the store.
+// when there is one. Otherwise one that holds no index and is not kept does,
+// so that the guard made with the first session still opens the store.
 func (e *Engine) leakHosts() (*leakGuard, error) {
 	engineRuntimeInitMu.Lock()
 	defer engineRuntimeInitMu.Unlock()
 	if e.runtime != nil && e.runtime.leak != nil {
 		return e.runtime.leak, nil
 	}
-	return newLeakGuard(os.Getenv(LeakProtectionEnvironmentKey))
+	return &leakGuard{mode: leakModeFrom(os.Getenv(LeakProtectionEnvironmentKey)), hosts: defaultLeakHosts, passing: newUnreadTools()}, nil
 }

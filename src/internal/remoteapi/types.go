@@ -235,7 +235,7 @@ type LeakInventoryStatus struct {
 	Storage string `json:"storage"`
 	// Reason says why the inventory is in memory only: no_keystore,
 	// key_unreadable, key_replaced, newer_store_format, store_unreadable,
-	// store_busy, store_unusable, no_tenant or not_configured.
+	// store_busy, store_unusable or not_configured.
 	Reason string `json:"reason,omitempty"`
 	// Loaded counts the values the proxy knew from the store when it started.
 	Loaded int `json:"loaded"`

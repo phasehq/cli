@@ -35,6 +35,9 @@ const (
 	maxResponseBytes = 4 << 20
 )
 
+// ErrConsoleWithoutAgents is the error of a Console that has no Agent API.
+var ErrConsoleWithoutAgents = sdkagents.ErrConsoleWithoutAgents
+
 type TokenType string
 
 const (
@@ -310,7 +313,11 @@ func decodeAPIError(statusCode int, payload []byte, headers http.Header) error {
 			Details   json.RawMessage `json:"details"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(payload, &envelope); err != nil {
+	unmarshalErr := json.Unmarshal(payload, &envelope)
+	if statusCode == http.StatusNotFound && (unmarshalErr != nil || envelope.Error.Code == "") {
+		return ErrConsoleWithoutAgents
+	}
+	if unmarshalErr != nil {
 		return &Error{
 			Message: http.StatusText(statusCode), StatusCode: statusCode,
 			RetryAfter: parseRetryAfter(headers.Get("Retry-After"), time.Now()),

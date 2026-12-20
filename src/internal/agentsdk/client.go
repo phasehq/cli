@@ -380,6 +380,9 @@ func decodeAPIError(response *http.Response, body []byte) error {
 	if len(body) > 0 && json.Unmarshal(body, &envelope) == nil {
 		payload = envelope.Error
 	}
+	if response.StatusCode == http.StatusNotFound && payload.Code == "" {
+		return ErrConsoleWithoutAgents
+	}
 	message := payload.Message
 	if message == "" {
 		message = http.StatusText(response.StatusCode)

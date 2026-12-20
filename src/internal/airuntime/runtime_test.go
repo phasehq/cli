@@ -79,6 +79,19 @@ func emptyConfig() map[string]any {
 	return map[string]any{"configGeneration": 1, "configEnv": map[string]string{}, "connections": []any{}}
 }
 
+// A person's login with no Workflow set has no Agent to run for: the Console
+// is not asked and the engine is not started.
+func TestAPersonalLoginWithNoWorkflowHasNoAgent(t *testing.T) {
+	console := newTestConsole(t, emptyConfig)
+	runtime := console.runtime(t)
+	runtime.WorkflowID = ""
+	engine := &recordingEngine{}
+	err := runtime.ServeManaged(context.Background(), engine)
+	if !errors.Is(err, ErrNoAgent) || err.Error() != "No Agent has been set up for this login. Set one up in the Phase Console." || len(console.sent()) != 0 || len(engine.sessions) != 0 {
+		t.Fatalf("a personal login with no Workflow: %v", err)
+	}
+}
+
 func TestUnavailableEngineFailsBeforeFetchingAConfig(t *testing.T) {
 	runtime := &Runtime{Client: nil, WorkflowID: "workflow-123"}
 	err := runtime.ServeManaged(context.Background(), UnavailableEngine{})

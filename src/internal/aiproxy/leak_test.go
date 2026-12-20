@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -44,6 +43,13 @@ var neverReadHosts = []string{"*.cursor.sh", "cursor.sh"}
 
 func newTestLeakGuard(t *testing.T, mode string) *leakGuard {
 	t.Helper()
+	return lookForFormats(newShippedTestLeakGuard(t, mode))
+}
+
+// newShippedTestLeakGuard is newTestLeakGuard with the Agent's settings as
+// they ship.
+func newShippedTestLeakGuard(t *testing.T, mode string) *leakGuard {
+	t.Helper()
 	inventory, err := phaseproxy.MemoryInventory()
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +58,7 @@ func newTestLeakGuard(t *testing.T, mode string) *leakGuard {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return lookForFormats(guard)
+	return guard
 }
 
 // lookForFormats turns on the Agent's setting that has known credential
@@ -124,7 +130,7 @@ func TestLeakModeComesFromTheEnvironmentAndDefaultsToCensor(t *testing.T) {
 		}
 	}
 	t.Setenv(LeakProtectionEnvironmentKey, "observe")
-	guard, err := newLeakGuard(os.Getenv(LeakProtectionEnvironmentKey))
+	guard, err := (&Engine{}).leakHosts()
 	if err != nil || guard.mode != leakModeObserve {
 		t.Fatalf("the proxy process's environment was not read: %v %v", guard, err)
 	}

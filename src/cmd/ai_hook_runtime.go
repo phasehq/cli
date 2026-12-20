@@ -502,7 +502,7 @@ func withHookRuntimeLock(directory string, mutate func() error) error {
 }
 
 func recycleRetryable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, agentapi.ErrConsoleWithoutAgents) {
 		return false
 	}
 	var apiErr *agentapi.Error

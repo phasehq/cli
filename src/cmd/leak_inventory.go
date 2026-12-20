@@ -84,8 +84,6 @@ func leakInventorySummary(inventory remoteapi.LeakInventoryStatus) string {
 			why = "the system keystore did not give its key; the key and the stored inventory are left as they are"
 		case phaseproxy.InventoryReasonUnreadable:
 			why = "the inventory file could not be read and is left as it is; phase ai disable removes it"
-		case phaseproxy.InventoryReasonNoTenant:
-			why = "the Console did not say which organisation and login this session is"
 		case phaseproxy.InventoryReasonBusy:
 			why = "another process held the inventory file; the next registration tries again"
 		}

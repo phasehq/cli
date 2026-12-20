@@ -58,7 +58,7 @@ func (h *controlHandler) inventoryKey(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	answer := remoteapi.InventoryKeyResponse{
-		SchemaVersion: agentapi.SchemaVersion, Format: h.leak.entriesScheme(),
+		SchemaVersion: agentapi.SchemaVersion, Format: censor.EntriesVersion,
 		Key:        base64.StdEncoding.EncodeToString(place.key.LookupBytes()),
 		ConfirmKey: base64.StdEncoding.EncodeToString(place.key.ConfirmBytes()),
 		KeyID:      place.keyID(),
@@ -183,7 +183,7 @@ func (h *controlHandler) addInventory(w http.ResponseWriter, req *http.Request) 
 	}
 	// A command that was handed a live key sends, for each of its entries, the
 	// same value's live entries; no other command sends any.
-	if (place.live != nil && !sameValues(entries, live, h.leak.entriesScheme())) || (place.live == nil && len(live) > 0) {
+	if (place.live != nil && !sameValues(entries, live, censor.EntriesVersion)) || (place.live == nil && len(live) > 0) {
 		writeControlError(w, http.StatusBadRequest, "invalid_inventory", invalidInventoryMessage, false)
 		return
 	}

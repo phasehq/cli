@@ -58,7 +58,7 @@ func (c *Client) AppAccess(ctx context.Context) (*AppAccessResponse, error) {
 		return nil, errors.New("token is not a Phase Agent token")
 	}
 	var response AppAccessResponse
-	if _, err := c.doRequest(ctx, http.MethodGet, c.endpoint("app-access"), nil, nil, &response, decodeAppSecretsError); err != nil {
+	if _, err := c.doRequest(ctx, http.MethodGet, c.endpoint("app-access"), nil, nil, &response, decodeAppAccessError); err != nil {
 		return nil, err
 	}
 	if response.SchemaVersion != SchemaVersion {
@@ -144,6 +144,17 @@ func (c *Client) encryptedSecretsEndpoint(appID, env string) string {
 	u.RawQuery = c.environmentQuery(appID, env).Encode()
 	u.Fragment = ""
 	return u.String()
+}
+
+// decodeAppAccessError is decodeAppSecretsError for the Agent route that lists
+// app access.
+func decodeAppAccessError(statusCode int, payload []byte, headers http.Header) error {
+	err := decodeAppSecretsError(statusCode, payload, headers)
+	var refusal *AppSecretsError
+	if statusCode == http.StatusNotFound && errors.As(err, &refusal) && refusal.Code == "" {
+		return ErrConsoleWithoutAgents
+	}
+	return err
 }
 
 // decodeAppSecretsError reads the secrets API's error body, a flat

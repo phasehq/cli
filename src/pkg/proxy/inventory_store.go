@@ -156,9 +156,6 @@ const (
 	InventoryReasonBusy = "store_busy"
 	// InventoryReasonNotConfigured: the proxy was started without a store.
 	InventoryReasonNotConfigured = "not_configured"
-	// InventoryReasonNoTenant: the Console did not say which organisation
-	// and login the session is, so there is no one to keep the inventory for.
-	InventoryReasonNoTenant = "no_tenant"
 )
 
 // NoKeystoreInventoryNotice is what status says of the inventory on a machine
@@ -172,7 +169,6 @@ type InventoryStore struct {
 	Directory string
 	Keyring   PrivateKeyStore
 	// Tenant names whose inventory this is: an InventoryIdentity's Tenant.
-	// Empty shares with nobody: memory only, nothing stored.
 	Tenant string
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
@@ -336,16 +332,10 @@ func MemoryInventory() (*Inventory, error) {
 // Principal is a login's place in the inventory, the same from every proxy
 // while the master lasts: a proxy makes its own session's, and no client's.
 func (inv *Inventory) Principal(login string) (InventoryPrincipal, error) {
-	var id [inventoryTagSize]byte
 	if login == "" {
-		// An empty login gets one this process alone holds.
-		if _, err := rand.Read(id[:]); err != nil {
-			return InventoryPrincipal{}, err
-		}
-	} else {
-		id = inv.tag("principal", []byte(login))
+		return InventoryPrincipal{}, errors.New("the leak protection inventory names no login")
 	}
-	return inv.principal(id)
+	return inv.principal(inv.tag("principal", []byte(login)))
 }
 
 // principal expands the confirming key of a principal id. Only the id goes
@@ -453,15 +443,13 @@ func (inv *Inventory) keyCurrent() (bool, error) {
 
 // Open loads the inventory, making the key on first use, and returns what
 // the file held that this build can match, oldest registration first. It
-// fails only when no key can be made at all. Whatever is wrong with the
-// keystore, the directory or the file leaves an inventory that works from
-// memory, or with what could be read, and says so in its status.
+// fails when the store names no tenant, or when no key can be made at all.
+// Whatever is wrong with the keystore, the directory or the file leaves an
+// inventory that works from memory, or with what could be read, and says so
+// in its status.
 func (s InventoryStore) Open() (*Inventory, []StoredEntries, error) {
-	// A login that names no tenant shares with nobody: nothing is derived
-	// from the user's master for it, and nothing is stored.
 	if s.Tenant == "" {
-		inv, err := memoryInventory(InventoryReasonNoTenant)
-		return inv, nil, err
+		return nil, nil, errors.New("the leak protection inventory names no tenant")
 	}
 	// A machine with no keystore keeps nothing: no key on disk, no file.
 	if !s.KeystoreAvailable() {

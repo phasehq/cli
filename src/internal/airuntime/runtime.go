@@ -21,6 +21,8 @@ var ErrProxyEngineNotReady = errors.New("the Phase AI proxy engine is not availa
 var (
 	ErrSessionReprovisionRequired = errors.New("the Phase AI session must be re-provisioned")
 	ErrAuthenticationRequired     = errors.New("Phase login is invalid or no longer active; log in again with phase auth")
+	// ErrNoAgent is a personal login's start with no Agent Workflow to run for.
+	ErrNoAgent = errors.New("No Agent has been set up for this login. Set one up in the Phase Console.")
 	// ErrAccessRevoked ends a running proxy for good: the Console answered a
 	// config fetch with HTTP 401 or the code agent_access_revoked. Nothing
 	// retries it; a person has to restore the access or sign in again.
@@ -199,7 +201,7 @@ func (r *Runtime) start(ctx context.Context, capabilities EngineCapabilities) (*
 		return nil, agentapi.RuntimeEnvelope{}, errors.New("Phase AI runtime client is unavailable")
 	}
 	if r.Client.TokenType() != agentapi.TokenAgent && r.WorkflowID == "" {
-		return nil, agentapi.RuntimeEnvelope{}, errors.New("an Agent Workflow is required; pass --workflow or set one with phase ai enable --workflow")
+		return nil, agentapi.RuntimeEnvelope{}, ErrNoAgent
 	}
 	run, err := agentapi.NewRunLabel()
 	if err != nil {

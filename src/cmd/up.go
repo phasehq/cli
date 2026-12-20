@@ -133,7 +133,7 @@ func bringTunnelUp(ctx context.Context, out io.Writer, opts tunnelUpOptions) err
 		return err
 	}
 	if runtimeInstance.Client.TokenType() != agentapi.TokenAgent && runtimeInstance.WorkflowID == "" {
-		return errors.New("phase up needs an Agent Workflow for a user login: pass --workflow, or log in with an Agent token")
+		return airuntime.ErrNoAgent
 	}
 	directory, err := tunnelStateDirectory()
 	if err != nil {

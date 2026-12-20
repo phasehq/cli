@@ -174,12 +174,8 @@ command says who it is, and where a registration goes follows from the two:
 | the proxy's tenant and the proxy's login | The stored keys of that login, the tenant's lookup key and the login's confirming key, and a live key of this proxy process. | Matches the values by their entries under the live key, as the proxy did before there was a store, and writes them as `ph:<type>:<id>`; stores their entries under the stored keys, under that login. |
 | anything else: another login of the proxy's tenant, another tenant, nothing, or anything that is not a well-formed identity | Keys of this proxy process alone, with nothing of the store in them. | A guest: protects the values in memory only, until this proxy process exits or the guests' share drops them for newer ones, as `ph:<type>` with no id, in the request and in events. Nothing is stored, for the proxy's login, for the login the command stated or for anyone, and nothing is counted but the registration itself (`unstored`). |
 
-A proxy whose config names no organisation or no principal has no tenant and
-no login to keep apart, so the table does not apply to it. Every command, whatever it states, is handed the one key that
-proxy process made, and its values are held as they were before there was a
-store: with their ids, fragments matched, the whole index theirs, and nothing
-stored. A proxy never hands out the keys of, and never writes into, the
-stored partition of a login other than its own.
+A proxy never hands out the keys of, and never writes into, the stored
+partition of a login other than its own.
 
 What a proxy loads is wider than what it writes. At start it loads the stored
 entries of every login of its tenant, each written by that login's own proxy,
@@ -321,7 +317,8 @@ a reboot still has its values replaced before anything registers them again:
   a token from the environment has a tenant like any other, and so has a
   proxy that serves a peer elsewhere. A config that names no organisation or
   no principal, or a principal of another kind than its token, is refused:
-  the proxy does not start. Nothing is guessed and no other route is tried.
+  the proxy does not start, and says to upgrade the Console. Nothing is
+  guessed and no other route is tried.
 - A registering command fetches no config, and states its own identity: a saved
   login's from its own record, as the Console gave it when it was saved, read
   for the account the command's token was read for; a token from the
@@ -742,8 +739,7 @@ Content-Type: application/json
   while this proxy ran), `store_busy` (another process held the store's lock
   for two seconds the last time this proxy wanted it, or writes were already
   waiting on the store; the next registration tries again), `store_unusable` (the directory or file could not be
-  written), `no_tenant` (the Console did not say which organisation and
-  login the session is, so nothing is kept for it) or `not_configured`. `loaded` is how many values the proxy knew
+  written) or `not_configured`. `loaded` is how many values the proxy knew
   from the store when it started, and `notLoaded` how many more the store
   held that were left out to keep the index room. `unmatchedScheme` counts stored entries of a matching
   scheme this version does not match: they are kept and need registering

@@ -209,10 +209,6 @@ func followLeakSettings(leak *leakGuard, state *runtimeState, config *agentapi.R
 // or login's.
 var errLeakIdentityChanged = errors.New("this Phase AI proxy was started for another Phase login; stop it and start it again")
 
-// errNoIdentity refuses a start whose config did not say which organisation
-// and login it is for.
-var errNoIdentity = errors.New("the Phase Console did not say which organisation and login this Phase AI proxy is for, so it was not started")
-
 // leakGuard returns the process's leak protection, made for the first start's
 // tenant and login. A start for another is refused, never served.
 func (e *Engine) leakGuard(store *phaseproxy.InventoryStore, identity phaseproxy.InventoryIdentity) (*leakGuard, error) {
@@ -220,9 +216,6 @@ func (e *Engine) leakGuard(store *phaseproxy.InventoryStore, identity phaseproxy
 	defer engineRuntimeInitMu.Unlock()
 	if e.runtime == nil {
 		e.runtime = &engineRuntime{}
-	}
-	if !identity.Known() {
-		identity = phaseproxy.InventoryIdentity{}
 	}
 	if e.runtime.leak == nil {
 		guard, err := newStoredLeakGuard(os.Getenv(LeakProtectionEnvironmentKey), store, identity)
@@ -256,9 +249,6 @@ func (e *Engine) finishLeakWrites() {
 func (e *Engine) servesIdentity(identity phaseproxy.InventoryIdentity) error {
 	engineRuntimeInitMu.Lock()
 	defer engineRuntimeInitMu.Unlock()
-	if !identity.Known() {
-		identity = phaseproxy.InventoryIdentity{}
-	}
 	if e.runtime != nil && e.runtime.leak != nil && e.runtime.leak.identity != identity {
 		return errLeakIdentityChanged
 	}
@@ -558,7 +548,7 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 		return errors.New("Agent proxy session is incomplete")
 	}
 	if !session.Identity.Known() {
-		return errNoIdentity
+		return agentapi.ErrConsoleWithoutAgents
 	}
 	// Before anything is opened for it: this process serves one identity.
 	if err := e.servesIdentity(session.Identity); err != nil {

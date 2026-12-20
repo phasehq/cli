@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/phasehq/cli/pkg/censor"
+	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 )
 
 // A rule file without every one of Phase's own token rules does not start the
@@ -14,7 +15,11 @@ func TestAFileWithoutAPhaseTokenRuleDoesNotStartTheProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newLeakGuardWithRules(leakModeCensor, rules); err == nil || !strings.Contains(err.Error(), "phase-") {
+	inventory, err := phaseproxy.MemoryInventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newLeakGuardWithInventory(leakModeCensor, rules, inventory, leakTestIdentity); err == nil || !strings.Contains(err.Error(), "phase-") {
 		t.Fatalf("the guard started without Phase's token rules: %v", err)
 	}
 }
