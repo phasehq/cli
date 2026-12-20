@@ -296,10 +296,8 @@ func TestARegistrationIsAnsweredWithoutWaitingOnTheStore(t *testing.T) {
 		t.Fatalf("%d records were stored while the keystore had not answered", records)
 	}
 	// Once the keystore answers, what was acknowledged is stored after all.
-	for deadline := time.Now().Add(10 * time.Second); storedRecords(t, store) != 1; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the value was never stored after the keystore answered")
-		}
+	if !guard.inventory.Finish(10*time.Second) || storedRecords(t, store) != 1 {
+		t.Fatal("the value was never stored after the keystore answered")
 	}
 	next, err := newStoredLeakGuard(leakModeCensor, store, leakTestIdentity)
 	if err != nil {

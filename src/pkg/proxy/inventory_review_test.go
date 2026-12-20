@@ -524,7 +524,9 @@ func TestInventoryAddWithinDoesNotHoldItsCallerForTheStore(t *testing.T) {
 		t.Fatalf("%d records were written without the lock", records)
 	}
 	unlock()
-	eventually(t, "the write behind the answer", func() bool { return inventoryFileRecords(t, store) == 1 })
+	if !inv.Finish(10*time.Second) || inventoryFileRecords(t, store) != 1 {
+		t.Fatal("the write behind the answer never stored the value")
+	}
 	eventually(t, "the store's place given back", func() bool { return len(inv.behind) == 0 })
 	if status := inv.Status(); !status.Durable {
 		t.Fatalf("after the write behind the answer: %+v", status)
