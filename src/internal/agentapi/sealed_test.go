@@ -2,7 +2,6 @@ package agentapi
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/phasehq/cli/internal/agentapi/e2etest"
 	"github.com/phasehq/golang-sdk/v2/phase/crypto"
 )
 
@@ -27,48 +27,13 @@ type agentKeyFixture struct {
 	wrappedKeyShare string
 }
 
-func randomHex(t *testing.T, size int) string {
-	t.Helper()
-	value := make([]byte, size)
-	if _, err := rand.Read(value); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(value)
-}
-
 func newAgentKeyFixture(t *testing.T) agentKeyFixture {
 	t.Helper()
-	pair, err := crypto.RandomKeyPair()
-	if err != nil {
-		t.Fatal(err)
+	key := e2etest.NewAgentKey()
+	return agentKeyFixture{
+		token: key.Token, publicKey: key.PublicKey, privateKey: key.PrivateKey,
+		shareA: key.ShareA, wrapKey: key.WrapKey, wrappedKeyShare: key.WrappedKeyShare,
 	}
-	fixture := agentKeyFixture{
-		publicKey: hex.EncodeToString(pair.PublicKey[:]), privateKey: hex.EncodeToString(pair.SecretKey[:]),
-		shareA: randomHex(t, 32), wrapKey: randomHex(t, 32),
-	}
-	// share_b = private XOR share_a, wrapped with the token's wrap key.
-	shareB, err := crypto.ReconstructSecret(fixture.privateKey, fixture.shareA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.wrappedKeyShare = wrapShare(t, shareB, fixture.wrapKey)
-	fixture.token = "pss_agent:v1:" + randomHex(t, 32) + ":" + fixture.publicKey + ":" + fixture.shareA + ":" + fixture.wrapKey
-	return fixture
-}
-
-func wrapShare(t *testing.T, shareHex, wrapKeyHex string) string {
-	t.Helper()
-	wrapKeyBytes, err := hex.DecodeString(wrapKeyHex)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wrapKey [32]byte
-	copy(wrapKey[:], wrapKeyBytes)
-	wrapped, err := crypto.EncryptRaw(shareHex, wrapKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(wrapped)
 }
 
 // sealValue does what a member's browser and the Console do: a keypair for the
@@ -432,26 +397,6 @@ func TestSealedLaneCoversEveryInjectionField(t *testing.T) {
 	// The username is an identifier, not a sealed field.
 	if password, _ := response.Connections[1].SecretMaterial.Get("password"); password != "live-sealed-password" || response.Connections[1].MaterialUnavailable() {
 		t.Fatalf("a complete value was refused: %q", response.Connections[1].MaterialFailure())
-	}
-}
-
-func TestOnlyAnAgentTokenCanOpenSealedMaterial(t *testing.T) {
-	for prefix, want := range map[string]bool{"pss_agent": true, "pss_user": false} {
-		client, err := NewClient("https://console.phase.dev", testToken(prefix, 1, ""), http.DefaultClient)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if client.CanOpenSealedMaterial() != want {
-			t.Fatalf("%s: CanOpenSealedMaterial() = %t, want %t", prefix, !want, want)
-		}
-	}
-	serviceAccount, err := NewClient("https://console.phase.dev", testToken("pss_service", 2, ""), http.DefaultClient)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var missing *Client
-	if serviceAccount.CanOpenSealedMaterial() || missing.CanOpenSealedMaterial() {
-		t.Fatal("only an Agent token carries the Agent key shares")
 	}
 }
 

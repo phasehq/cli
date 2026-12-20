@@ -1073,20 +1073,12 @@ func TestAConnectionHostNobodyReadsIsLookedUpOnce(t *testing.T) {
 	setup.counts(map[string]int{"proxy_by_tls_name": 1})
 }
 
-// A flow from another peer is that peer's to vouch for: no program here is looked up.
-func TestAnotherPeersFlowToAConnectionHostNeedsNoLookup(t *testing.T) {
+// A flow from another peer is given nothing only the proxy has: it goes on unread,
+// and no program here is looked up for it.
+func TestAnotherPeersFlowToAConnectionHostGoesOnUnread(t *testing.T) {
 	setup := newReadSetup(t, Rule{ConnectionID: "api", Protocol: "http", Host: agentapi.HostRule{Match: "exact", Value: plainHost, Port: 443}})
-	upstream, err := net.Dial("tcp", setup.ends.destination)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setup.run(plainHost, Flow{
-		Source: netip.AddrPortFrom(LocalAddress, uint16(50000+nextSourcePort.Add(1))), Dest: netip.MustParseAddrPort("203.0.113.7:443"),
-		Peer: "sandbox-1", Prepared: upstream,
-	})
-	if seen := setup.arrives(setup.ends.atProxy); seen.authority != plainHost+":443" {
-		t.Fatalf("CONNECT %s", seen.authority)
-	}
+	setup.openFrom("sandbox-1", plainHost)
+	wholeHello(t, setup.arrives(setup.ends.atDestination).hello, plainHost)
 	if asked := setup.owners.lookups(); len(asked) != 0 {
 		t.Fatalf("the flow's program was looked up: %v", asked)
 	}

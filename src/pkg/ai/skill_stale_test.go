@@ -8,7 +8,7 @@ import (
 )
 
 func staleForTest(configured ...string) []StaleSkill {
-	return staleSkillsAmong(SkillTargets(), configured)
+	return staleSkillsAmong(staleSkillTargets(), configured)
 }
 
 func writeReleasedSkill(t *testing.T, path string, claude bool, body string) {
@@ -109,5 +109,35 @@ func TestStaleSkillsDoesNotFollowSymlinks(t *testing.T) {
 	}
 	if stale := staleForTest(); len(stale) != 0 {
 		t.Fatalf("symlinked skill reported: %+v", stale)
+	}
+}
+
+// The released CLI installed the OpenCode skill under ~/.config/opencode. With
+// OPENCODE_CONFIG_DIR or XDG_CONFIG_HOME pointing elsewhere it is still
+// reported until updated, and removed.
+func TestTheReleasedOpenCodeSkillIsFoundWhereItWasInstalled(t *testing.T) {
+	for _, variable := range []string{"OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Run(variable, func(t *testing.T) {
+			home := useSkillTestHome(t)
+			t.Setenv(variable, filepath.Join(t.TempDir(), "elsewhere"))
+			body := useReleasedSkillFixture(t)
+			released := filepath.Join(home, ".config", "opencode", "skills", SkillName, "SKILL.md")
+			if current, _ := SkillTargetByID(HarnessOpenCode); current.Path == released {
+				t.Fatalf("the OpenCode target is still %s", released)
+			}
+			writeReleasedSkill(t, released, false, body)
+			if stale := staleForTest(); len(stale) != 1 || stale[0].Path != released || stale[0].Harness != "OpenCode" {
+				t.Fatalf("stale = %+v", stale)
+			}
+			if err := RefreshSkill(released); err != nil {
+				t.Fatal(err)
+			}
+			if stale := staleForTest(); len(stale) != 0 {
+				t.Fatalf("stale after a refresh = %+v", stale)
+			}
+			if removed, err := UninstallSkills(); err != nil || len(removed) != 1 || removed[0] != released {
+				t.Fatalf("removed %v, %v", removed, err)
+			}
+		})
 	}
 }

@@ -57,7 +57,7 @@ which says nothing of what an Agent did with a Connection.
 | `phase ai exec --connection <id>` (the CLI, not the Agent) | `GET /v1/connections/{id}/environment` | Builds the per-Connection process environment (decoys + scoped proxy URL) for one command. Sensitive: contains the proxy password. |
 | Hook wrapper `phase ai __harness-exec` and `phase ai exec` attach | `GET /.well-known/agents` (manifest) | Right before running a wrapped command, to fetch the exact process environment of the live runtime. Sensitive; the skill forbids the Agent from fetching it. |
 | Claude Code hooks in transparent mode | nothing | SessionStart and heartbeat read local files only; the shell sources `~/.phase/ai/env.sh`. |
-| `phase ai disable` and daemon replacement on Windows, and the CLI stopping a daemon an earlier build left running | `POST /v1/stop` | Authenticated local stop, where the CLI does not signal the daemon's process: the proxy stops. The Console is asked nothing. |
+| `phase ai disable` and daemon replacement on Windows | `POST /v1/stop` | Authenticated local stop, where the CLI does not signal the daemon's process: the proxy stops. The Console is asked nothing. |
 | A CLI command that hands out secret values (`phase run`, `phase secrets export` and `get`, a lease) | `POST /v1/inventory/key`, `POST /v1/inventory`, then for an Agent-token login `POST /v1/interception` | Before any value leaves the command: the values are registered with every proxy found, and an Agent is handed them when one of those proxies says its interception is working. |
 | Nothing today | `GET /v1/discover` | A diagnostic route kept for tooling and tests. |
 
@@ -174,12 +174,8 @@ command says who it is, and where a registration goes follows from the two:
 | the proxy's tenant and the proxy's login | The stored keys of that login, the tenant's lookup key and the login's confirming key, and a live key of this proxy process. | Matches the values by their entries under the live key, as the proxy did before there was a store, and writes them as `ph:<type>:<id>`; stores their entries under the stored keys, under that login. |
 | anything else: another login of the proxy's tenant, another tenant, nothing, or anything that is not a well-formed identity | Keys of this proxy process alone, with nothing of the store in them. | A guest: protects the values in memory only, until this proxy process exits or the guests' share drops them for newer ones, as `ph:<type>` with no id, in the request and in events. Nothing is stored, for the proxy's login, for the login the command stated or for anyone, and nothing is counted but the registration itself (`unstored`). |
 
-A proxy whose config names no organisation or no principal has no tenant and
-no login to keep apart, so the table does not apply to it. Every command, whatever it states, is handed the one key that
-proxy process made, and its values are held as they were before there was a
-store: with their ids, fragments matched, the whole index theirs, and nothing
-stored. A proxy never hands out the keys of, and never writes into, the
-stored partition of a login other than its own.
+A proxy never hands out the keys of, and never writes into, the stored
+partition of a login other than its own.
 
 What a proxy loads is wider than what it writes. At start it loads the stored
 entries of every login of its tenant, each written by that login's own proxy,
@@ -303,24 +299,16 @@ a reboot still has its values replaced before anything registers them again:
   cannot be read for any other reason (a locked keychain, a refused prompt, a
   value this version cannot parse), the proxy runs from memory
   (`key_unreadable`) and writes neither the keystore nor the file.
-- Everything is kept apart by tenant. A tenant is a Console and an
-  organisation id, and a Console is the whole address it is served at:
-  scheme, host, port and the path it is served under. A login is its kind
+- Everything is kept apart by tenant. A tenant is a Console, by its origin
+  (scheme, host and port), and an organisation id. A login is its kind
   (`user`, `service_account` or `agent`, the principal types of a config)
   and its id: an Agent's id, a service account's, and for a user the
-  organisation member's id. One function writes both, for the proxy, for
-  every registering command and for a logout
+  organisation member's id. One function writes both, for the proxy
+  (`agentapi.Client.Host`), for every registering command and for a logout
   (`phaseproxy.NewInventoryIdentity`): the address is parsed, so its scheme
-  and name in any case, a default port written or not, a trailing slash or
-  dot, and the API's own path written after it (`/service/public`,
-  `/service/public/v1/agents`) are one tenant. Another host, port, scheme or
-  path is another: two Consoles served under different paths of one origin
-  share nothing, even with the same organisation and account ids, as a
-  copied database has. The path is read as the client that fetches the
-  config reads it (`agentapi.DeploymentPath`), so the proxy
-  (`agentapi.Client.Host`) and a command say the same of one login. An
-  address that can be read two ways (one that ends in the API's path twice)
-  names no tenant, and nothing is kept for such a login.
+  and name in any case, a default port written or not, and a trailing slash
+  or dot are one tenant. Another host, port or scheme is another. An address
+  with a path names no tenant, and nothing is kept for such a login.
 - The proxy's identity is what the config it started with says
   (`airuntime.Runtime`): the Console's answer to the config call carries
   `"organisation":{"id":...}` and `"principal":{"type":"agent"|"user","id":...}`,
@@ -328,11 +316,9 @@ a reboot still has its values replaced before anything registers them again:
   member's. The proxy asks no other route for it and reads no login file, so
   a token from the environment has a tenant like any other, and so has a
   proxy that serves a peer elsewhere. A config that names no organisation or
-  no principal, or a principal of another kind than its token, gives the
-  proxy no identity: its inventory is in memory only
-  (`no_tenant`), nothing is read from or written to the store, and every
-  command is its own (above). Nothing is guessed and no other route is
-  tried. A runtime whose first config named nobody stays so for its life.
+  no principal, or a principal of another kind than its token, is refused:
+  the proxy does not start, and says to upgrade the Console. Nothing is
+  guessed and no other route is tried.
 - A registering command fetches no config, and states its own identity: a saved
   login's from its own record, as the Console gave it when it was saved, read
   for the account the command's token was read for; a token from the
@@ -450,8 +436,8 @@ a reboot still has its values replaced before anything registers them again:
   its values are held in memory only, and status says `store_busy` until a
   later registration is stored.
 - Only entries of scheme 2 are stored. Scheme 1 entries, which a running
-  proxy matches by and an older client may register, carry whole rolling
-  hashes: they are matched while the proxy runs and never written.
+  proxy matches by, carry whole rolling hashes: they are matched while the
+  proxy runs and never written.
 - No record replaces another's. A `type` and `id` may name several values (a
   key name is shared across apps and environments): each is its own record,
   and a record goes when it has not been registered for 30 days, or when its
@@ -620,7 +606,7 @@ Entries this version stores are scheme 2. Scheme 1 entries hold the whole
 rolling hash, from which a 12-character chunk is found in about 2^36 steps,
 and their confirming hash is keyed from the lookup key: they exist only in
 the memory of a running proxy, under a key of that process alone (its live
-key, or the one key of a proxy with no identity), and are never stored.
+key or a guest's), and are never stored.
 
 Every caller reaches the control API through one client,
 `phaseproxy.ControlClient`: `phase ai status`, the hooks and this registration.
@@ -644,11 +630,9 @@ login, `key` is that tenant's lookup key and `confirmKey` that login's
 confirming key. For any other command both are keys of this proxy process
 alone: the lookup key its guests share, and a confirming key of the identity
 the command stated or, when it stated none, the one every such command is
-handed. A proxy with no identity hands every command its one key. The answer
-never holds the master, a confirming key of a login that is not the proxy's
-own, or anything derived for a stored tenant or login the command is not of.
-A client indexes with both keys; `confirmKey` is left out only by a proxy
-that reads scheme 1 alone, whose one key did both.
+handed. The answer never holds the master, a confirming key of a login that
+is not the proxy's own, or anything derived for a stored tenant or login the
+command is not of. A client indexes with both keys.
 
 `liveKey` is in the answer to a command of the proxy's own login, and in no
 other: a lookup key the proxy process drew when it started, kept nowhere and
@@ -656,8 +640,7 @@ derived from nothing stored, with `liveFormat` the scheme of entries made
 under it (1, which confirms with the lookup key and needs no other). The
 command indexes each value under it as well and sends those entries as
 `liveEntries` (below). A guest is handed none: its values are matched whole
-or not at all, which every scheme does alike. A proxy with no identity
-hands none either: its one key is its process's already, and `format` is 1.
+or not at all, which every scheme does alike.
 
 `keyId` names the keys without giving any. A registration sends it
 back, and the proxy refuses entries made under keys it does not hand that
@@ -665,14 +648,11 @@ command (409 `inventory_key_changed`, nothing added): entries under other
 keys would be held and never matched. A proxy that starts again has another
 live key, so the `keyId` of its own login's keys is another too. The client
 fetches the key again and registers again, once. A registration that sends
-no `keyId` is taken as made under the keys the proxy hands that command.
-Entries of scheme 1 are held in memory, as a guest's at a proxy with an
-identity, and are never stored.
+no `keyId` is 400 `invalid_inventory`.
 
 `format` is the matching scheme of the entries a command makes under `key`:
-the one a store keeps (`censor.EntriesVersion`, 2) from a proxy with an
-identity, and 1 from a proxy with none, which stores nothing and matches as
-before there was a store. The proxy takes entries of every scheme it still
+the one a store keeps (`censor.EntriesVersion`, 2). The proxy takes entries
+of every scheme it still
 matches (1 and 2), each as it was made; `pkg/censor`'s documentation says what
 a scheme covers. A client indexes under `format`, and under `liveFormat`
 when it was handed a live key, whenever its own version knows that scheme,
@@ -701,10 +681,9 @@ Content-Type: application/json
   `entries`, in the same order and of the same `type` and `id`. The proxy
   matches the value by these and stores the member of `entries`, which it
   does not index. From any other command, of another length, of other names
-  or in another scheme they are 400 `invalid_inventory`. Left out by a
-  command of the proxy's own login, as by a client older than live keys, the
-  `entries` are matched and stored: such a value has the limit of a stored
-  one on pieces of hex digits from the start. The two sets of one value are
+  or in another scheme they are 400 `invalid_inventory`, and so is a
+  registration of the proxy's own login that leaves them out or sends
+  `entries` in another scheme than `format`. The two sets of one value are
   under the body's limit together; a value whose entries are too large for
   that is matched by the running proxy and not stored.
 - Body ≤ 4 MiB (413 `inventory_too_large`), at most 4096 entries; unknown
@@ -760,8 +739,7 @@ Content-Type: application/json
   while this proxy ran), `store_busy` (another process held the store's lock
   for two seconds the last time this proxy wanted it, or writes were already
   waiting on the store; the next registration tries again), `store_unusable` (the directory or file could not be
-  written), `no_tenant` (the Console did not say which organisation and
-  login the session is, so nothing is kept for it) or `not_configured`. `loaded` is how many values the proxy knew
+  written) or `not_configured`. `loaded` is how many values the proxy knew
   from the store when it started, and `notLoaded` how many more the store
   held that were left out to keep the index room. `unmatchedScheme` counts stored entries of a matching
   scheme this version does not match: they are kept and need registering
@@ -1799,7 +1777,7 @@ Pending (the normal first answer):
   "credentialProvider": "github",
   "credentialName": "GitHub release automation for agent",
   "serviceType": "github",
-  "approvalUrl": "https://console.example.com/acme/agents/requests?request=req_01HZXB7Q9D",
+  "approvalUrl": "https://console.example.com/acme/requests?request=req_01HZXB7Q9D&action=setup",
   "pollUrl": "http://phase.invalid/v1/requests/req_01HZXB7Q9D",
   "progress": { "stage": "awaiting_approval" },
   "requestExpiresAt": "2026-10-18T09:00:00Z"
@@ -1903,7 +1881,7 @@ Pending requests of this Workflow, for resuming after a restart or compaction.
       "credentialProvider": "github",
       "credentialName": "GitHub release automation for agent",
       "serviceType": "github",
-      "approvalUrl": "https://console.example.com/acme/agents/requests?request=req_01HZXB7Q9D",
+      "approvalUrl": "https://console.example.com/acme/requests?request=req_01HZXB7Q9D&action=setup",
       "pollUrl": "http://phase.invalid/v1/requests/req_01HZXB7Q9D"
     }
   ]
@@ -2065,9 +2043,8 @@ its command ends, or until the Console says its access is revoked.
 
 No body; requires `X-Phase-Control: 1`. Stops this proxy. It is how the CLI
 stops its own background proxy where it does not signal the process: on
-Windows for `phase ai disable` and a hook replacing an outdated daemon, and
-everywhere for a daemon an earlier build left running. The Console is asked
-nothing.
+Windows, for `phase ai disable` and a hook replacing an outdated daemon. The
+Console is asked nothing.
 
 ```json
 { "schemaVersion": 1, "stopping": true }

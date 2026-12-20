@@ -156,7 +156,7 @@ func GenerateCA(validity time.Duration) (ca *CA, certPEM, keyPEM []byte, err err
 }
 
 // LoadCA reconstructs a CA from a PEM certificate and a matching PEM P-256
-// private key. SEC1 and PKCS#8 private keys are accepted for compatibility.
+// SEC1 private key.
 func LoadCA(certPEM, keyPEM []byte) (*CA, error) {
 	certBlock, certRest := pem.Decode(certPEM)
 	if certBlock == nil || certBlock.Type != "CERTIFICATE" || len(bytes.TrimSpace(certRest)) != 0 {
@@ -209,22 +209,10 @@ func newCA(cert *x509.Certificate, key *ecdsa.PrivateKey, der []byte) *CA {
 }
 
 func parseECDSAPrivateKey(block *pem.Block) (*ecdsa.PrivateKey, error) {
-	switch block.Type {
-	case "EC PRIVATE KEY":
-		return x509.ParseECPrivateKey(block.Bytes)
-	case "PRIVATE KEY":
-		key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-		if err != nil {
-			return nil, err
-		}
-		ecdsaKey, ok := key.(*ecdsa.PrivateKey)
-		if !ok {
-			return nil, errors.New("PKCS#8 key is not ECDSA")
-		}
-		return ecdsaKey, nil
-	default:
+	if block.Type != "EC PRIVATE KEY" {
 		return nil, fmt.Errorf("unsupported private key PEM type %q", block.Type)
 	}
+	return x509.ParseECPrivateKey(block.Bytes)
 }
 
 func randomSerial(bits uint) (*big.Int, error) {

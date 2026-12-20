@@ -95,13 +95,7 @@ func runAIDisable(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if cfg != nil {
-		pluginPaths := cfg.OpenCodePlugins
-		if len(pluginPaths) == 0 && cfg.HarnessConfigured(ai.HarnessOpenCode) {
-			if path, err := ai.DefaultOpenCodePluginPath(); err == nil {
-				pluginPaths = []string{path}
-			}
-		}
-		for _, pluginPath := range pluginPaths {
+		for _, pluginPath := range cfg.OpenCodePlugins {
 			_, statErr := os.Stat(pluginPath)
 			if err := ai.UninstallOpenCodePlugin(pluginPath); err != nil {
 				cleanupErrors = append(cleanupErrors, fmt.Errorf("remove OpenCode Phase plugin: %w", err))

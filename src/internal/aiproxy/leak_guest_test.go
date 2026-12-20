@@ -296,48 +296,27 @@ func TestCommandsThatStateNothingAreOneGuest(t *testing.T) {
 	}
 }
 
-// A command that states no identity, indexes under scheme 1 with the one key
-// it reads, and names no key id and no kinds: taken, in memory only.
-func TestARegistrationThatNamesNoKeyStillRegisters(t *testing.T) {
-	for name, identity := range map[string]phaseproxy.InventoryIdentity{"a proxy the Console named": leakLoginA, "a proxy it named nobody for": {}} {
-		store := newTestInventoryStore(t)
-		rig := newStoredLeakRigAs(t, store, identity)
-		recorder := controlCall(rig.proxy, http.MethodPost, "/v1/inventory/key", "application/json", []byte(`{"schemaVersion":1}`))
-		var answer struct {
-			Key    string `json:"key"`
-			Format int    `json:"format"`
-		}
-		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil {
-			t.Fatalf("%s: the key: HTTP %d", name, recorder.Code)
-		}
-		raw, _ := base64.StdEncoding.DecodeString(answer.Key)
-		key, err := censor.LookupKeyFromBytes(raw)
+// A registration names the keys its entries were made under: one that names
+// none is refused, and nothing of it is kept.
+func TestARegistrationThatNamesNoKeyIsRefused(t *testing.T) {
+	store := newTestInventoryStore(t)
+	rig := newStoredLeakRigAs(t, store, leakLoginA)
+	for name, stated := range map[string]phaseproxy.InventoryIdentity{"the proxy's own login": leakLoginA, "nobody": {}} {
+		keys := statedKey(t, rig.proxy, stated)
+		made, err := censor.IndexValueScheme(answeredKey(t, keys), keys.Format, "secret", "an-id", leakSecretOne)
 		if err != nil {
 			t.Fatal(err)
 		}
-		made, err := censor.IndexValueScheme(key, 1, "secret", "an-id", leakSecretOne)
-		if err != nil {
-			t.Fatal(err)
-		}
-		encoded, _ := made.Marshal()
-		// All such a client sends: no identity, no key id, no kinds.
-		body, _ := json.Marshal(map[string]any{"schemaVersion": 1, "entries": []json.RawMessage{encoded}})
-		recorder = controlCall(rig.proxy, http.MethodPost, "/v1/inventory", "application/json", body)
-		var added remoteapi.InventoryResponse
-		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &added) != nil || added.Added != 1 {
+		if recorder := postInventory(t, rig.proxy, stated, "", made); recorder.Code != http.StatusBadRequest || errorCode(recorder) != "invalid_inventory" {
 			t.Fatalf("%s: a registration that names no key: HTTP %d %s", name, recorder.Code, recorder.Body.String())
 		}
-		want := "a ph:secret b"
-		if !identity.Known() {
-			want = "a ph:secret:an-id b"
-		}
-		if out, _ := rig.guard.index.Redact([]byte("a " + leakSecretOne + " b")); string(out) != want {
-			t.Fatalf("%s: the value it registered: %q", name, out)
-		}
-		rig.proxy.CloseHijacked()
-		if storedRecords(t, store) != 0 {
-			t.Fatalf("%s: entries of scheme 1 were stored", name)
-		}
+	}
+	if stats := rig.guard.index.Stats(); stats.Secrets != 0 || stats.Guests != 0 {
+		t.Fatalf("a refused registration was indexed: %+v", stats)
+	}
+	rig.proxy.CloseHijacked()
+	if storedRecords(t, store) != 0 {
+		t.Fatal("a refused registration was stored")
 	}
 }
 

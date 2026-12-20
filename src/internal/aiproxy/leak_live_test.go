@@ -558,14 +558,11 @@ func TestLiveLeakProxy(t *testing.T) {
 	var guard *leakGuard
 	switch mode := os.Getenv(liveModeEnvironmentKey); mode {
 	case "":
-		guard, err = newLeakGuard(os.Getenv(LeakProtectionEnvironmentKey))
+		guard = newShippedTestLeakGuard(t, os.Getenv(LeakProtectionEnvironmentKey))
 	case leakModeCensor, leakModeObserve:
-		guard, err = newLeakGuard(mode)
+		guard = newShippedTestLeakGuard(t, mode)
 	default:
 		t.Fatalf("%s must be censor or observe", liveModeEnvironmentKey)
-	}
-	if err != nil {
-		t.Fatal(err)
 	}
 	values := append(liveManifest(t, os.Getenv(liveManifestEnvironmentKey)), liveValues(t, os.Getenv(liveValuesEnvironmentKey))...)
 	entries, unprotected := liveRegister(t, guard, values)

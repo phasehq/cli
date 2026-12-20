@@ -330,28 +330,6 @@ func TestWebSocketRejectsHandshakeAcrossBindingGenerationChange(t *testing.T) {
 	}
 }
 
-func TestConnectionAuthorizationContractFailsClosed(t *testing.T) {
-	base := agentapi.Connection{
-		GrantID: "grant-1", ConnectionID: "connection-1", CredentialID: "credential-1",
-		CredentialProvider: "github", CredentialName: "GitHub test credential", ServiceType: "github", Protocol: "http",
-		Hosts:     []agentapi.HostRule{{Match: "exact", Value: "api.example.test", Port: 443}},
-		Injection: agentapi.Injection{Action: "set_header"},
-	}
-	if _, err := parseBindings([]agentapi.Connection{base}); err == nil {
-		t.Fatal("missing connection authorization was accepted")
-	}
-	unknown := base
-	unknown.Authorization = agentapi.ConnectionAuthorization{Version: 1, Mode: "operation", AccessMode: "allow", State: "allowed"}
-	if _, err := parseBindings([]agentapi.Connection{unknown}); err == nil {
-		t.Fatal("unknown connection authorization mode was accepted")
-	}
-	unsupported := base
-	unsupported.Authorization = agentapi.ConnectionAuthorization{Version: 1, Mode: "connection", AccessMode: "future_mode", State: "future_state"}
-	if _, err := parseBindings([]agentapi.Connection{unsupported}); err == nil {
-		t.Fatal("unsupported connection authorization was accepted")
-	}
-}
-
 func TestAWSConnectionDeniedErrorUsesNativeXML(t *testing.T) {
 	binding := &binding{connection: agentapi.Connection{
 		GrantID: "grant-aws", ConnectionID: "connection-aws",

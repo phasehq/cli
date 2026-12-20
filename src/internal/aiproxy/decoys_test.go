@@ -34,7 +34,7 @@ func headerInjectionSession(t *testing.T, decoy string) *airuntime.ProxySession 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
+	return &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}
 }
 
 func postgresSession(t *testing.T, decoy string) *airuntime.ProxySession {
@@ -62,7 +62,7 @@ func postgresSession(t *testing.T, decoy string) *airuntime.ProxySession {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
+	return &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}
 }
 
 func TestDecoyHistoryRemembersGenerationsPerConnection(t *testing.T) {

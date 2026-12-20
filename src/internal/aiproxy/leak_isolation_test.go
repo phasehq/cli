@@ -137,15 +137,6 @@ func TestWhatATenantReadsNeverDependsOnAnotherTenant(t *testing.T) {
 			phaseproxy.NewInventoryIdentity("https://console.test", organisation, phaseproxy.InventoryLoginUser, account),
 			phaseproxy.NewInventoryIdentity("https://phase.other.test", organisation, phaseproxy.InventoryLoginUser, account),
 		},
-		// Two Consoles of one origin, with the ids a copied database has.
-		"the same organisation and login ids under another path of the origin": {
-			phaseproxy.NewInventoryIdentity("https://console.test/one", organisation, phaseproxy.InventoryLoginUser, account),
-			phaseproxy.NewInventoryIdentity("https://console.test/two", organisation, phaseproxy.InventoryLoginUser, account),
-		},
-		"the same ids at the origin's root and under a path of it": {
-			phaseproxy.NewInventoryIdentity("https://console.test", organisation, phaseproxy.InventoryLoginUser, account),
-			phaseproxy.NewInventoryIdentity("https://console.test/one", organisation, phaseproxy.InventoryLoginUser, account),
-		},
 	}
 	// What the other registers before the tenant's proxy starts, while it
 	// runs, and before it starts again.
@@ -305,10 +296,8 @@ func TestARegistrationIsAnsweredWithoutWaitingOnTheStore(t *testing.T) {
 		t.Fatalf("%d records were stored while the keystore had not answered", records)
 	}
 	// Once the keystore answers, what was acknowledged is stored after all.
-	for deadline := time.Now().Add(10 * time.Second); storedRecords(t, store) != 1; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the value was never stored after the keystore answered")
-		}
+	if !guard.inventory.Finish(10*time.Second) || storedRecords(t, store) != 1 {
+		t.Fatal("the value was never stored after the keystore answered")
 	}
 	next, err := newStoredLeakGuard(leakModeCensor, store, leakTestIdentity)
 	if err != nil {

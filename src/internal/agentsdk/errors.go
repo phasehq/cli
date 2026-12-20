@@ -2,10 +2,15 @@ package agentsdk
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 )
+
+// ErrConsoleWithoutAgents is what a Console that has no Agent API answers:
+// a 404 that is not its error envelope.
+var ErrConsoleWithoutAgents = errors.New("This Phase Console doesn't support Phase AI Agents yet. Upgrade the Console to use this feature.")
 
 // ErrorResponse is the canonical error envelope returned by the Agent API.
 type ErrorResponse struct {

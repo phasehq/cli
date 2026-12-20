@@ -50,7 +50,6 @@ func TestAccessPolicyEvaluation(t *testing.T) {
 		allowedBy string
 	}{
 		// The default, with and without rules that do not match.
-		{name: "empty policy allows", policy: `{}`, method: "DELETE", path: "/x", class: "delete", effect: "allow", ruleIndex: -1},
 		{name: "default allow", policy: `{"version":1,"default":"allow","rules":[]}`, method: "GET", path: "/x", class: "read", effect: "allow", ruleIndex: -1},
 		{name: "default left out is allow", policy: `{"version":1,"rules":[{"class":"delete","effect":"block"}]}`, method: "GET", path: "/x", class: "read", effect: "allow", ruleIndex: -1},
 		{name: "default ask", policy: `{"version":1,"default":"ask","rules":[]}`, method: "GET", path: "/x", class: "read", effect: "ask", ruleIndex: -1},
@@ -191,7 +190,6 @@ func TestPolicyAppliesToEveryHTTPConnectionWithARestrictingPolicy(t *testing.T) 
 		"aws with a restricting policy":         {agentapi.Connection{ServiceType: "aws", Protocol: "http", Policy: restricting}, true},
 		"no policy":                             {agentapi.Connection{ServiceType: "http", Protocol: "http"}, false},
 		"a policy that only allows":             {agentapi.Connection{ServiceType: "aws", Protocol: "http", Policy: onlyAllows}, false},
-		"an empty policy":                       {agentapi.Connection{ServiceType: "http", Protocol: "http", Policy: testPolicy(t, `{}`)}, false},
 		"another packaged HTTP service":         {agentapi.Connection{ServiceType: "github", Protocol: "http", Policy: restricting}, true},
 		"postgres":                              {agentapi.Connection{ServiceType: "postgres", Protocol: "postgres", Policy: restricting}, false},
 	}

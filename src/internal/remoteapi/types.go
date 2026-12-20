@@ -87,7 +87,7 @@ type InventoryKeyResponse struct {
 	// the proxy's own login, and one of this proxy process alone for any other.
 	Key string `json:"key"`
 	// ConfirmKey is the proxy's own login's confirming key for such a command,
-	// and a guest's of this process for any other. Scheme 1 uses none.
+	// and a guest's of this process for any other.
 	ConfirmKey string `json:"confirmKey,omitempty"`
 	Format     int    `json:"format"`
 	// LiveKey is a key of this proxy process alone, handed to a command of
@@ -235,7 +235,7 @@ type LeakInventoryStatus struct {
 	Storage string `json:"storage"`
 	// Reason says why the inventory is in memory only: no_keystore,
 	// key_unreadable, key_replaced, newer_store_format, store_unreadable,
-	// store_busy, store_unusable, no_tenant or not_configured.
+	// store_busy, store_unusable or not_configured.
 	Reason string `json:"reason,omitempty"`
 	// Loaded counts the values the proxy knew from the store when it started.
 	Loaded int `json:"loaded"`

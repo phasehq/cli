@@ -9,12 +9,25 @@ import (
 func TestAppSecretsContractFixtures(t *testing.T) {
 	t.Run("app access response", func(t *testing.T) {
 		value := fixtureRoundTrip[AppAccessResponse](t, "app_access_response.json")
-		if len(value.Apps) != 1 || len(value.Expired) != 1 {
+		if len(value.Apps) != 2 || len(value.Expired) != 1 {
 			t.Fatalf("apps = %d, expired = %d", len(value.Apps), len(value.Expired))
 		}
 		app := value.Apps[0]
 		if app.App.Name != "orders-service" || len(app.Environments) != 2 || app.Environments[1].EnvType != "staging" {
 			t.Fatalf("app connection did not decode: %+v", app)
+		}
+		for _, environment := range app.Environments {
+			if app.Encryption != AppEncryptionE2E || len(environment.IdentityKey) != 64 ||
+				!strings.HasPrefix(environment.WrappedSalt.Reveal(), "ph:v1:") || !strings.HasPrefix(environment.WrappedSeed.Reveal(), "ph:v1:") {
+				t.Fatalf("the environment key of an end-to-end encrypted app did not decode: %s", environment.Name)
+			}
+		}
+		if value.AgentKey == nil || value.AgentKey.WrappedKeyShare.Reveal() == "" {
+			t.Fatal("the Agent key share did not decode")
+		}
+		if sse := value.Apps[1]; sse.Encryption != AppEncryptionSSE || sse.Environments[0].IdentityKey != "" ||
+			sse.Environments[0].WrappedSalt != "" || sse.Environments[0].WrappedSeed != "" {
+			t.Fatalf("a server-side encrypted app carries a key: %s", sse.App.Name)
 		}
 		if app.Access[ClassCreate].Effect != PolicyAllow || app.Access[ClassCreate].Until == nil ||
 			app.Access[ClassUpdate].Effect != PolicyAsk || app.Access[ClassDelete].Effect != PolicyBlock || app.GrantExpiresAt != nil {

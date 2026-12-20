@@ -113,7 +113,6 @@ var protectedEnvironmentKeys = map[string]struct{}{
 	"PHASE_AGENT_TOKEN":                {},
 	"PHASE_AI_ENABLED":                 {},
 	"PHASE_AI_CA_BUNDLE":               {},
-	"PHASE_AI_CONTROL_URL":             {},
 	ReservedEnvironmentKey:             {},
 	RunEnvironmentKey:                  {},
 	"HTTP_PROXY":                       {},

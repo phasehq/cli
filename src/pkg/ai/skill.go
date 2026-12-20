@@ -162,6 +162,16 @@ func skillTargetsIn(home, openCodeRoot, skillName string) []SkillTarget {
 	}
 }
 
+// ReleasedOpenCodeSkillPath is where the released application-secrets skill
+// was installed for OpenCode, whatever OpenCode's config directory is now.
+func ReleasedOpenCodeSkillPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".config", "opencode", "skills", SkillName, "SKILL.md")
+}
+
 func SkillTargetByPath(path string) (SkillTarget, bool) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -283,7 +293,7 @@ func harnessForVariant(variant skillVariant) string {
 }
 
 // recognizedPhaseSkill reports whether content is a skill file Phase wrote and
-// nobody has edited since: any generated skill carrying a matching ownership
+// nobody has edited since: the generated skill carrying a matching ownership
 // hash, or the released application-secrets skill.
 func recognizedPhaseSkill(content string) (skillVariant, bool) {
 	if variant, ok := recognizedOwnedSkill(content); ok {
@@ -308,13 +318,13 @@ func recognizedOwnedSkill(content string) (skillVariant, bool) {
 				return 0, false
 			}
 			kind, expectedDigest = parseOwnerHeader(line)
-			if kind == "" {
+			if kind != skillKind {
 				return 0, false
 			}
 			ownerIndex = index
 		}
 	}
-	if versionIndex < 0 || ownerIndex != versionIndex+1 || kind == "" {
+	if versionIndex < 0 || ownerIndex != versionIndex+1 {
 		return 0, false
 	}
 	unsigned := append([]string(nil), lines[:ownerIndex]...)
@@ -350,9 +360,6 @@ func recognizedReleasedSkill(content string) (skillVariant, bool) {
 		{"", skillVariantPlain},
 		{releasedSkillStandardFrontmatter, skillVariantStandard},
 		{releasedSkillClaudeFrontmatter, skillVariantUserInvocable},
-		// Development builds installed the same body under phase/.
-		{strings.Replace(releasedSkillStandardFrontmatter, "name: phase-cli", "name: phase", 1), skillVariantStandard},
-		{strings.Replace(releasedSkillClaudeFrontmatter, "name: phase-cli", "name: phase", 1), skillVariantUserInvocable},
 	} {
 		if !strings.HasPrefix(content, candidate.frontmatter) {
 			continue
@@ -454,6 +461,9 @@ func UninstallSkills(extraPaths ...string) ([]string, error) {
 	var paths []string
 	for _, target := range SkillTargets() {
 		paths = append(paths, target.Path)
+	}
+	if released := ReleasedOpenCodeSkillPath(); released != "" {
+		paths = append(paths, released)
 	}
 	paths = append(paths, extraPaths...)
 	seen := make(map[string]struct{}, len(paths))

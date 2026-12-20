@@ -88,8 +88,6 @@ type relayConsole struct {
 	// wrappedFor, when set, makes the whole answer from the session key the
 	// CLI sent.
 	wrappedFor func(sessionKeyHex string) string
-	// payloadExtras is added to the payload beside pss and email.
-	payloadExtras map[string]any
 	// offlineAccess is the token's offline_access as the Console reports it,
 	// or empty for a Console older than the setting.
 	offlineAccess string
@@ -250,9 +248,6 @@ func (c *relayConsole) payload() string {
 	payload["pss"] = relaySeal(c.t, c.token, key, relaySessionID, "pss")
 	if c.email != "" {
 		payload["email"] = relaySeal(c.t, c.email, key, relaySessionID, "email")
-	}
-	for name, value := range c.payloadExtras {
-		payload[name] = value
 	}
 	encoded, _ := json.Marshal(payload)
 	return string(encoded)
@@ -570,8 +565,6 @@ func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
 
 func TestRelayedLoginStoresAPersonalAccessToken(t *testing.T) {
 	console := newRelayConsole(t)
-	lifetime := int64(2592000)
-	console.payloadExtras = map[string]any{"pinned": true, "lifetime": lifetime}
 	console.pollAnswers = []relayAnswer{
 		{status: 200, body: `{"status":"pending","wrappedPayload":null}`},
 		{status: 200, body: `{"status":"pending","wrappedPayload":null}`},
@@ -688,7 +681,6 @@ func TestRelayedLoginStoresAPersonalAccessToken(t *testing.T) {
 func TestRelayedLoginSendsWhatTheFlagsAskFor(t *testing.T) {
 	console := newRelayConsole(t)
 	console.token, console.email = relayServiceToken, ""
-	console.payloadExtras = map[string]any{"pinned": false, "lifetime": int64(0)}
 	isolateLogin(t, console.server.URL)
 
 	stdout, stderr, err := runPhaseCommand(t, "", "auth", "--token-type", "service-account", "--token-name", "  ci-prod-api  ", "--token-lifetime", "30d")
@@ -796,7 +788,6 @@ func TestRelayedLoginRefusesBadFlagsBeforeAskingTheConsole(t *testing.T) {
 func TestRelayedLoginStoresAnAgentTokenTheWayTokenModeDoes(t *testing.T) {
 	console := newRelayConsole(t)
 	console.token, console.email = agentTestToken(), ""
-	console.payloadExtras = map[string]any{"pinned": false, "lifetime": int64(86400)}
 	isolateLogin(t, console.server.URL)
 
 	stdout, stderr, err := runPhaseCommand(t, "", "auth", "--token-type", "agent")
@@ -1570,6 +1561,11 @@ func TestOlderConsoleFallsBackToTheListenerLogin(t *testing.T) {
 		if login.Email != "ada@example.invalid" || login.Host != console.server.URL {
 			t.Fatalf("HTTP %d: saved login = %+v", status, login)
 		}
+		// The Console does not say whether the token may be used offline, so
+		// the key share is kept.
+		if login.WrappedKeyShare == nil || *login.WrappedKeyShare != "share" {
+			t.Fatalf("HTTP %d: saved key share = %v", status, login.WrappedKeyShare)
+		}
 		if token, err := keyring.GetCredentials(); err != nil || token != relayUserToken {
 			t.Fatalf("HTTP %d: the token is not in the keystore: %v", status, err)
 		}
@@ -2037,7 +2033,7 @@ func TestAuthHasTheLoginFlags(t *testing.T) {
 }
 
 // The login's record keeps the key share only for a token the Console lets be
-// used offline; a Console older than that setting keeps it, as before.
+// used offline.
 func TestRelayedLoginKeepsTheKeyShareOnlyWithOfflineAccess(t *testing.T) {
 	for _, test := range []struct {
 		offlineAccess string
@@ -2045,7 +2041,6 @@ func TestRelayedLoginKeepsTheKeyShareOnlyWithOfflineAccess(t *testing.T) {
 	}{
 		{"false", false},
 		{"true", true},
-		{"", true},
 	} {
 		console := newRelayConsole(t)
 		console.offlineAccess = test.offlineAccess

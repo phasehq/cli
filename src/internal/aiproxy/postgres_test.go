@@ -397,7 +397,7 @@ func postgresProxySession(t *testing.T, client *agentapi.Client, generation int,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
+	return &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}
 }
 
 func TestPGStartupPacketForwardsClientSettingsDeterministically(t *testing.T) {

@@ -36,7 +36,6 @@ func TestParseDurableTokenCompatibility(t *testing.T) {
 		want  TokenType
 	}{
 		{testToken("pss_user", 1, ""), TokenUser},
-		{testToken("pss_user", 2, ""), TokenUser},
 		{testToken("pss_service", 2, ""), TokenServiceAccount},
 		{testToken("pss_agent", 1, ""), TokenAgent},
 	}
@@ -54,6 +53,7 @@ func TestParseDurableTokenCompatibility(t *testing.T) {
 		"pss_agent:v1:" + strings.Repeat("a:", 4) + "a",
 		"pss_agent:v1:" + strings.Repeat("a", 64),
 		testToken("pss_agent", 2, ""),
+		testToken("pss_user", 2, ""),
 		testToken("pss_service", 1, ""),
 		"pss_user:v1:not-hex",
 	} {
@@ -180,7 +180,7 @@ func TestRuntimeCallsCarryTheEnvelopeAndNoOtherCredential(t *testing.T) {
 	ctx := context.Background()
 	envelope := RuntimeEnvelope{
 		WorkflowID: "workflow-123", Run: testRun, HarnessLabel: "claude-code",
-		Client: ClientCapabilities{Name: "phase-cli", Version: "test", SupportedSchemaVersions: []int{1}, Protocols: []string{"http"}, InjectionActions: []string{"set_header"}, Features: []string{FeatureAccessPolicy}},
+		Client: ClientCapabilities{Name: "phase-cli", Version: "test", SupportedSchemaVersions: []int{1}, Protocols: []string{"http"}, InjectionActions: []string{"set_header"}, Features: []string{"a_feature"}},
 	}
 	config, err := client.FetchConfig(ctx, envelope)
 	if err != nil || config.ConfigGeneration != 4 || config.Run != testRun {
@@ -306,13 +306,13 @@ func TestRequestRoutesUseSharedSDKWithoutChangingForwardingContract(t *testing.T
 				t.Errorf("shared SDK marker = %q", got)
 			}
 			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/requests/") {
-				_, _ = w.Write([]byte(`{"schemaVersion":1,"requests":[{"schemaVersion":1,"id":"request-123","status":"pending","kind":"setup","credentialProvider":"aws","credentialName":"AWS - EC2, RDS, S3 full access","serviceType":"aws","markdown":"Set up AWS deployment access","approvalUrl":"https://console.phase.dev/phase/agents/requests?request=request-123"}]}`))
+				_, _ = w.Write([]byte(`{"schemaVersion":1,"requests":[{"schemaVersion":1,"id":"request-123","status":"pending","kind":"setup","credentialProvider":"aws","credentialName":"AWS - EC2, RDS, S3 full access","serviceType":"aws","markdown":"Set up AWS deployment access","approvalUrl":"https://console.phase.dev/phase/requests?request=request-123"}]}`))
 				return
 			}
 			if r.Method == http.MethodPost {
 				w.WriteHeader(http.StatusCreated)
 			}
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"id":"request-123","status":"approved","kind":"setup","credentialProvider":"aws","credentialName":"AWS - EC2, RDS, S3 full access","serviceType":"aws","credentialId":"credential-123","connectionId":"connection-123","grantId":"grant-123","markdown":"Set up AWS deployment access","approvalUrl":"https://console.phase.dev/phase/agents/requests?request=request-123","runtimeAction":"restart_required"}`))
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"id":"request-123","status":"approved","kind":"setup","credentialProvider":"aws","credentialName":"AWS - EC2, RDS, S3 full access","serviceType":"aws","credentialId":"credential-123","connectionId":"connection-123","grantId":"grant-123","markdown":"Set up AWS deployment access","approvalUrl":"https://console.phase.dev/phase/requests?request=request-123","runtimeAction":"restart_required"}`))
 		default:
 			t.Errorf("unexpected route %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -434,35 +434,29 @@ func TestClientNeverFollowsSameOrCrossOriginRedirects(t *testing.T) {
 }
 
 func TestAgentAPIBasePathNormalization(t *testing.T) {
-	tests := []struct {
-		host string
-		want string
-	}{
-		{"https://console.phase.dev", "/service/public/v1/agents/runtime/config/"},
-		{"https://example.test/phase", "/phase/service/public/v1/agents/runtime/config/"},
-		{"https://example.test/phase/service/public", "/phase/service/public/v1/agents/runtime/config/"},
-		{"https://example.test/phase/service/public/v1/agents", "/phase/service/public/v1/agents/runtime/config/"},
-	}
-	for _, test := range tests {
-		client, err := NewClient(test.host, testToken("pss_agent", 1, ""), http.DefaultClient)
+	for _, host := range []string{"https://console.phase.dev", "https://console.phase.dev/"} {
+		client, err := NewClient(host, testToken("pss_agent", 1, ""), http.DefaultClient)
 		if err != nil {
-			t.Fatalf("NewClient(%q): %v", test.host, err)
+			t.Fatalf("NewClient(%q): %v", host, err)
 		}
 		endpoint, err := url.Parse(client.endpoint("runtime", "config"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if endpoint.Path != test.want {
-			t.Fatalf("host %q path = %q, want %q", test.host, endpoint.Path, test.want)
+		if endpoint.Path != "/service/public/v1/agents/runtime/config/" || client.Host() != "https://console.phase.dev" {
+			t.Fatalf("host %q: path %q, client host %q", host, endpoint.Path, client.Host())
 		}
 	}
 	for _, invalid := range []string{
 		"https://user:pass@example.test",
 		"https://example.test?tenant=one",
 		"https://example.test#fragment",
+		"https://example.test/phase",
+		"https://example.test/service/public",
+		"https://example.test/service/public/v1/agents",
 	} {
 		if _, err := NewClient(invalid, testToken("pss_agent", 1, ""), http.DefaultClient); err == nil {
-			t.Fatalf("expected unsafe host rejection for %q", invalid)
+			t.Fatalf("expected host rejection for %q", invalid)
 		}
 	}
 }
@@ -548,10 +542,6 @@ func TestFetchConfigParsesConsoleGoldenContractAndRedacts(t *testing.T) {
 	if token, ok := LookupMaterial(response.Connections[0].DecoyMaterial, "session_token"); !ok || token != "phx_aws_session_REDACTED_DECOY" {
 		t.Fatalf("config fixture did not retain AWS session-token decoy material: %q, %t", token, ok)
 	}
-	if response.Connections[0].Authorization.Version != 1 || response.Connections[0].Authorization.Mode != "connection" ||
-		response.Connections[0].Authorization.AccessMode != "allow" || response.Connections[0].Authorization.State != "allowed" {
-		t.Fatalf("config authorization was dropped: %+v", response.Connections[0].Authorization)
-	}
 	secret, ok := response.Connections[0].SecretMaterial.Get("secretAccessKey")
 	if !ok || secret != "REDACTED_PROXY_ONLY" {
 		t.Fatal("proxy-only secret material was not decoded")
@@ -626,12 +616,8 @@ func TestDiscoverIsTheHeldConfigWithoutSecretMaterial(t *testing.T) {
 		connection.DecoyMaterial["sessionToken"] != "phx_aws_session_REDACTED_DECOY" {
 		t.Fatalf("discover dropped AWS session-token decoy state: %+v", connection)
 	}
-	if connection.Injection.Action != "aws_sigv4" || connection.OnRefresh != "none" || connection.ConnectionConfig["region"] != "us-east-1" {
+	if connection.Injection.Action != "aws_sigv4" || connection.ConnectionConfig["region"] != "us-east-1" {
 		t.Fatalf("discover execution metadata was dropped: %+v", connection)
-	}
-	if connection.Authorization.Version != 1 || connection.Authorization.Mode != "connection" ||
-		connection.Authorization.AccessMode != "allow" || connection.Authorization.State != "allowed" {
-		t.Fatalf("discover connection authorization was dropped: %+v", connection.Authorization)
 	}
 	encoded, err := json.Marshal(response)
 	if err != nil {
@@ -899,7 +885,7 @@ func TestAgentIdentityUsesAgentOnlyEndpoint(t *testing.T) {
 }
 
 func TestAgentIdentityRejectsNonAgentTokensAndIncompleteResponses(t *testing.T) {
-	userClient, err := NewClient("https://console.phase.dev", testToken("pss_user", 2, ""), nil)
+	userClient, err := NewClient("https://console.phase.dev", testToken("pss_user", 1, ""), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -978,6 +964,60 @@ func TestAPIErrorCarriesRetryMetadata(t *testing.T) {
 	}
 }
 
+// A Console with no Agent API answers its routes with a 404 that is not its
+// error envelope: a page, the web framework's own body, or nothing.
+func TestA404WithoutAnErrorCodeSaysToUpgradeTheConsole(t *testing.T) {
+	for _, body := range []string{"<h1>Not Found</h1>", `{"detail":"Not found."}`, ""} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(body))
+		}))
+		client, err := NewClient(server.URL, testToken("pss_agent", 1, ""), server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, identityErr := client.Identity(context.Background())
+		_, accessErr := client.AppAccess(context.Background())
+		_, requestErr := client.PollRequest(context.Background(), "request-123")
+		server.Close()
+		for route, err := range map[string]error{"identity": identityErr, "app-access": accessErr, "requests": requestErr} {
+			if !errors.Is(err, ErrConsoleWithoutAgents) || err.Error() != "This Phase Console doesn't support Phase AI Agents yet. Upgrade the Console to use this feature." {
+				t.Fatalf("%s, a 404 of %q: %v", route, body, err)
+			}
+		}
+	}
+}
+
+// A 404 that is the Console's own error keeps the Console's message.
+func TestA404WithAnErrorCodeKeepsTheConsolesMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		if strings.HasSuffix(r.URL.Path, "/app-access/") {
+			_, _ = w.Write([]byte(`{"error":"No app with that id exists.","code":"environment_not_found"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"error":{"code":"workflow_not_found","message":"The Agent Workflow was not found.","retryable":false,"details":{}}}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, testToken("pss_agent", 1, ""), server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, identityErr := client.Identity(context.Background())
+	_, requestErr := client.PollRequest(context.Background(), "request-123")
+	for route, err := range map[string]error{"identity": identityErr, "requests": requestErr} {
+		var apiErr *Error
+		if errors.Is(err, ErrConsoleWithoutAgents) || !errors.As(err, &apiErr) || apiErr.Code != "workflow_not_found" || apiErr.Message != "The Agent Workflow was not found." {
+			t.Fatalf("%s: %v", route, err)
+		}
+	}
+	_, err = client.AppAccess(context.Background())
+	var refusal *AppSecretsError
+	if errors.Is(err, ErrConsoleWithoutAgents) || !errors.As(err, &refusal) || refusal.Code != "environment_not_found" || refusal.Message != "No app with that id exists." {
+		t.Fatalf("app-access: %v", err)
+	}
+}
+
 // The Console refuses a whole batch of events for the ones it will never take,
 // and says which they are. Only their positions are kept from the details.
 func TestAPIErrorKeepsThePositionsOfTheEventsARefusalNames(t *testing.T) {
@@ -1015,7 +1055,7 @@ func TestAPIErrorKeepsThePositionsOfTheEventsARefusalNames(t *testing.T) {
 	// An answer with no details, or that is not the Console's envelope, names none.
 	for _, body := range []string{`{"error":{"code":"busy","message":"retry later","retryable":true}}`, `not-json`} {
 		var apiErr *Error
-		if err := decodeAPIError(http.StatusNotFound, []byte(body), http.Header{}); !errors.As(err, &apiErr) || apiErr.EventIndexes != nil {
+		if err := decodeAPIError(http.StatusBadRequest, []byte(body), http.Header{}); !errors.As(err, &apiErr) || apiErr.EventIndexes != nil {
 			t.Fatalf("error for %q = %+v, want no positions", body, err)
 		}
 	}

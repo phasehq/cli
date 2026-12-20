@@ -46,7 +46,7 @@ func KeyFromBytes(lookup, confirm []byte) (*Key, error) {
 }
 
 // LookupKeyFromBytes rebuilds a lookup key alone. It finds chunks and confirms
-// none but those of scheme 1, which is all a daemon of that time handed out.
+// none but those of scheme 1.
 func LookupKeyFromBytes(lookup []byte) (*Key, error) {
 	raw, err := keyPart(lookup)
 	if err != nil {

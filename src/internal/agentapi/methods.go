@@ -221,8 +221,8 @@ func requestResponseFromSDK(response *sdkagents.AgentRequest) *RequestResponse {
 }
 
 func mapSDKError(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, ErrConsoleWithoutAgents) {
+		return err
 	}
 	var apiErr *sdkagents.APIError
 	if errors.As(err, &apiErr) {

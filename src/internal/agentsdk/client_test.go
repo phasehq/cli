@@ -242,7 +242,7 @@ func TestCreateSetupRequestRequiresProviderNameAndService(t *testing.T) {
 }
 
 func TestCredentialRequestEndpointsPreserveStatusAndFulfillmentContract(t *testing.T) {
-	const approvalURL = "https://console.example/phase/agents/requests?request=request-credential&action=setup"
+	const approvalURL = "https://console.example/phase/requests?request=request-credential&action=setup"
 	var creates atomic.Int32
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

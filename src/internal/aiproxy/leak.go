@@ -56,7 +56,7 @@ type leakGuard struct {
 	mode  string
 	hosts leakHostTable
 	// identity is who the session is, as the Console said: the tenant whose
-	// stored values are matched and the login whose ids are written, or neither.
+	// stored values are matched and the login whose ids are written.
 	identity phaseproxy.InventoryIdentity
 	// principal is that login's place in the inventory, and key what a
 	// command of that login, and no other, indexes with.
@@ -64,7 +64,7 @@ type leakGuard struct {
 	key       *censor.Key
 	// live is a key of this process alone that such a command indexes under
 	// as well, in leakLiveScheme: what the running proxy matches its values
-	// by. Nil with no identity, whose one key is the process's already.
+	// by.
 	live  *censor.Key
 	index *censor.Index
 	// inventory is where registered values are stored, and loaded is how
@@ -171,20 +171,6 @@ type leakMatchKey struct {
 	peer, tool, capture, host string
 }
 
-func newLeakGuard(mode string) (*leakGuard, error) {
-	return newLeakGuardWithRules(mode, censor.DefaultRules())
-}
-
-// newLeakGuardWithRules makes the guard for a rule file, which has to hold
-// every one of Phase's own token rules.
-func newLeakGuardWithRules(mode string, rules *censor.Rules) (*leakGuard, error) {
-	inventory, err := phaseproxy.MemoryInventory()
-	if err != nil {
-		return nil, err
-	}
-	return newLeakGuardWithInventory(mode, rules, inventory, phaseproxy.InventoryIdentity{})
-}
-
 // leakIndexMaxSecrets is how many values the guard's index holds; 0 is the
 // index's own default. Tests lower it.
 var leakIndexMaxSecrets = 0
@@ -198,9 +184,8 @@ type leakIndexShares struct {
 
 type leakShare struct{ secrets, chunks int }
 
-// leakIndexBounds are the bounds of a guard's index. A proxy with no identity
-// shares it with nobody: the whole of it is its one key's.
-func leakIndexBounds(rules *censor.Rules, named bool) leakIndexShares {
+// leakIndexBounds are the bounds of a guard's index.
+func leakIndexBounds(rules *censor.Rules) leakIndexShares {
 	secrets, chunks := leakIndexMaxSecrets, censor.DefaultMaxChunks
 	if secrets <= 0 {
 		secrets = censor.DefaultMaxSecrets
@@ -209,27 +194,21 @@ func leakIndexBounds(rules *censor.Rules, named bool) leakIndexShares {
 		options: censor.IndexOptions{Rules: rules, MaxSecrets: secrets, MaxChunks: chunks, Public: defaultLeakHosts.publicTexts()},
 		load:    leakShare{max(1, secrets/2), chunks / 2}, loadPerLogin: leakShare{max(1, secrets/4), chunks / 4},
 	}
-	if named {
-		shares.options.MaxKeySecrets, shares.options.MaxKeyChunks = max(2, secrets/2), chunks/2
-		shares.options.MaxGuestSecrets, shares.options.MaxGuestChunks = max(1, secrets/4), chunks/4
-	}
+	shares.options.MaxKeySecrets, shares.options.MaxKeyChunks = max(2, secrets/2), chunks/2
+	shares.options.MaxGuestSecrets, shares.options.MaxGuestChunks = max(1, secrets/4), chunks/4
 	return shares
 }
 
 // newLeakGuardWithInventory makes the guard for a session: what its own login
 // registers is hashed with, and stored under, that login's principal.
 func newLeakGuardWithInventory(mode string, rules *censor.Rules, inventory *phaseproxy.Inventory, identity phaseproxy.InventoryIdentity) (*leakGuard, error) {
-	if !identity.Known() {
-		identity = phaseproxy.InventoryIdentity{}
-	}
-	// The one principal this proxy makes: its session's own login's. An
-	// unknown session's is this process's alone, and every command's.
+	// The one principal this proxy makes: its session's own login's.
 	principal, err := inventory.Principal(identity.Login)
 	if err != nil {
 		return nil, err
 	}
 	key := principal.Key()
-	index, err := censor.NewIndex(key, leakIndexBounds(rules, identity.Known()).options)
+	index, err := censor.NewIndex(key, leakIndexBounds(rules).options)
 	if err != nil {
 		return nil, err
 	}
@@ -250,10 +229,8 @@ func newLeakGuardWithInventory(mode string, rules *censor.Rules, inventory *phas
 	if err := guard.guests.start(); err != nil {
 		return nil, err
 	}
-	if identity.Known() {
-		if guard.live, err = censor.NewKey(); err != nil {
-			return nil, err
-		}
+	if guard.live, err = censor.NewKey(); err != nil {
+		return nil, err
 	}
 	return guard, nil
 }
@@ -263,15 +240,6 @@ func newLeakGuardWithInventory(mode string, rules *censor.Rules, inventory *phas
 // so find shorter pieces of hex digits. The store's scheme cuts hex forms into
 // longer chunks, and is for what a proxy only remembers.
 const leakLiveScheme = 1
-
-// entriesScheme is the scheme of the entries a command makes under the key
-// it is handed: the store's, or the live one where nothing is stored.
-func (g *leakGuard) entriesScheme() int {
-	if !g.identity.Known() {
-		return leakLiveScheme
-	}
-	return censor.EntriesVersion
-}
 
 // leakGuests are the keys handed to every command that is not of the session's
 // own login: made when the process starts, from nothing kept, never stored under.
@@ -312,7 +280,7 @@ func (l *leakGuests) key(stated phaseproxy.InventoryIdentity) (*censor.Key, erro
 type leakPlace struct {
 	key *censor.Key
 	// live is the process key the session's own login's values are matched
-	// under while the proxy runs. Nil for a guest, and with no identity.
+	// under while the proxy runs. Nil for a guest.
 	live *censor.Key
 	// own says the command is of the session's own login: its entries are
 	// stored and its ids written. Any other is a guest of this process.
@@ -332,9 +300,7 @@ func (p leakPlace) keyID() string {
 // place decides where a registration belongs from what the command stated;
 // the proxy's own identity is the Console's word. CONTROL_API.md has the table.
 func (g *leakGuard) place(stated phaseproxy.InventoryIdentity) (leakPlace, error) {
-	// A proxy the Console named nobody for has one key for every command and
-	// keeps nothing; every command is its own, fragments and ids included.
-	if !g.identity.Known() || stated.Is(g.identity) {
+	if stated.Is(g.identity) {
 		return leakPlace{key: g.key, live: g.live, own: true}, nil
 	}
 	// Anyone else, another login of the tenant included: this process only,

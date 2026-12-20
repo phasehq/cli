@@ -217,9 +217,6 @@ func (e *Engine) leakGuard(store *phaseproxy.InventoryStore, identity phaseproxy
 	if e.runtime == nil {
 		e.runtime = &engineRuntime{}
 	}
-	if !identity.Known() {
-		identity = phaseproxy.InventoryIdentity{}
-	}
 	if e.runtime.leak == nil {
 		guard, err := newStoredLeakGuard(os.Getenv(LeakProtectionEnvironmentKey), store, identity)
 		if err != nil {
@@ -252,9 +249,6 @@ func (e *Engine) finishLeakWrites() {
 func (e *Engine) servesIdentity(identity phaseproxy.InventoryIdentity) error {
 	engineRuntimeInitMu.Lock()
 	defer engineRuntimeInitMu.Unlock()
-	if !identity.Known() {
-		identity = phaseproxy.InventoryIdentity{}
-	}
 	if e.runtime != nil && e.runtime.leak != nil && e.runtime.leak.identity != identity {
 		return errLeakIdentityChanged
 	}
@@ -290,9 +284,6 @@ func (e *Engine) Capabilities() airuntime.EngineCapabilities {
 		InjectionActions: []string{
 			"set_header", "replace_header", "remove_header", "set_param", "set_path", "replace_path_regex", "aws_sigv4", "pg_handshake", "basic_auth",
 		},
-		// sealed_material is what this engine can do with the right login; the
-		// runtime advertises it only when the client holds an Agent token.
-		Features: []string{agentapi.FeatureInjectionList, agentapi.FeatureWhenAbsent, agentapi.FeatureSealedMaterial, agentapi.FeatureAccessPolicy, agentapi.FeatureProviderRules},
 	}
 }
 
@@ -555,6 +546,9 @@ func (e *Engine) execute(parent context.Context, session *airuntime.ProxySession
 	}
 	if session == nil || session.Config == nil {
 		return errors.New("Agent proxy session is incomplete")
+	}
+	if !session.Identity.Known() {
+		return agentapi.ErrConsoleWithoutAgents
 	}
 	// Before anything is opened for it: this process serves one identity.
 	if err := e.servesIdentity(session.Identity); err != nil {

@@ -71,8 +71,7 @@ func TestConfigChangeClassification(t *testing.T) {
 			injection["whenAbsent"] = "block"
 			c["injections"] = []any{injection}
 		},
-		"single injection mirror": func(c map[string]any) { c["injection"] = bearerAttachInjection() },
-		"plain HTTP":              func(c map[string]any) { c["allowPlainHttp"] = true },
+		"plain HTTP": func(c map[string]any) { c["allowPlainHttp"] = true },
 	}
 	for name, mutate := range inPlace {
 		change := classify([]*binding{custom(nil), packaged(nil)}, []*binding{custom(mutate), packaged(nil)})
@@ -318,7 +317,7 @@ func TestSealedHostChangeInPlaceStillNeedsTheSecretAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, "runtime-sealed-reshape")
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}, "runtime-sealed-reshape")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +386,7 @@ func TestManifestToleratesOnlyVariablesOfRemovedCustomConnections(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
+	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}
 	state, err := newRuntimeStateWithCapability(proxySession, "runtime-manifest")
 	if err != nil {
 		t.Fatal(err)
@@ -537,7 +536,7 @@ func TestExposedCustomValueIsWithheldOnRefreshWithoutEndingTheSession(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, "runtime-exposed")
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}, "runtime-exposed")
 	if err != nil {
 		t.Fatal(err)
 	}

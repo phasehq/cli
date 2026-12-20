@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,9 +31,6 @@ const (
 	// wide: a long-running proxy keeps its place until this many others have
 	// started since it last published.
 	maxMemoryCertificates = 64
-	// obsoleteCAKeyFile is where earlier builds wrote the CA private key when
-	// no keystore was usable. Ensure and the sweep delete it.
-	obsoleteCAKeyFile = "ca-key.pem"
 )
 
 type PrivateKeyStore interface {
@@ -193,9 +189,6 @@ func (s CAStore) Ensure() (*CA, CAPaths, error) {
 		Certificate: filepath.Join(directory, "ca.pem"),
 		Bundle:      filepath.Join(directory, "ca-bundle.pem"),
 	}
-	if err := removeObsoleteCAKey(directory); err != nil {
-		return nil, CAPaths{}, err
-	}
 	if ca := memoryCA(directory); ca != nil {
 		return s.publishMemoryCA(ca, paths)
 	}
@@ -208,10 +201,7 @@ func (s CAStore) Ensure() (*CA, CAPaths, error) {
 	keystoreUsable := keyErr == nil || errors.Is(keyErr, gokeyring.ErrNotFound)
 	if certErr == nil && keyErr == nil && keyPEM != "" {
 		if ca, certPEM := storedCA(certPEM, []byte(keyPEM)); ca != nil {
-			// Renew inside the window, and also when the certificate outlives
-			// the configured validity: that is a CA issued under an older,
-			// longer policy, which must not keep its old lifetime.
-			if remaining := time.Until(ca.cert.NotAfter); remaining > renewalWindow(validity) && remaining <= validity+renewalWindow(validity) {
+			if time.Until(ca.cert.NotAfter) > renewalWindow(validity) {
 				if err := writePublicCAFiles(paths, certPEM); err != nil {
 					return nil, CAPaths{}, err
 				}
@@ -306,34 +296,10 @@ func (s CAStore) publishMemoryCA(ca *CA, paths CAPaths) (*CA, CAPaths, error) {
 	return ca, paths, nil
 }
 
-// removeObsoleteCAKey deletes a CA private key an earlier build wrote to disk.
-func removeObsoleteCAKey(directory string) error {
-	path := filepath.Join(directory, obsoleteCAKeyFile)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("inspect obsolete proxy CA private key: %w", err)
-	}
-	if info.IsDir() {
-		return nil
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove obsolete proxy CA private key: %w", err)
-	}
-	return nil
-}
-
-// obsoleteCAFiles are names earlier builds wrote beside the CA that nothing
-// reads any more: the plaintext key, the Java trust stores, and the CA copy
-// the removed sandbox bootstrap wrote.
-var obsoleteCAFiles = []string{obsoleteCAKeyFile, "java-truststore.p12", "runtime-java-truststore.p12", "phase-ca.pem"}
-
-// SweepCAFiles removes obsolete CA files and the temporary files an
-// interrupted CA publication left behind. Every writer of those temporary
-// files holds ca.lock, so under the lock any of them is stale. Only regular
-// files directly in directory are removed; symlinks and other names are left.
+// SweepCAFiles removes the temporary files an interrupted CA publication left
+// behind. Every writer of those temporary files holds ca.lock, so under the
+// lock any of them is stale. Only regular files directly in directory are
+// removed; symlinks and other names are left.
 func SweepCAFiles(directory string) error {
 	info, err := os.Lstat(directory)
 	if errors.Is(err, os.ErrNotExist) {
@@ -354,7 +320,7 @@ func SweepCAFiles(directory string) error {
 	var errs []error
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.Type().IsRegular() || !(slices.Contains(obsoleteCAFiles, name) || strings.HasPrefix(name, ".phase-ca-")) {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(name, ".phase-ca-") {
 			continue
 		}
 		if err := os.Remove(filepath.Join(directory, name)); err != nil && !errors.Is(err, os.ErrNotExist) {

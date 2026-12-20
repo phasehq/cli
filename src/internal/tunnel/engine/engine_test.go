@@ -128,6 +128,9 @@ func testEnvelope() agentapi.RuntimeEnvelope {
 	return agentapi.RuntimeEnvelope{SchemaVersion: agentapi.SchemaVersion, WorkflowID: "workflow-test", Run: testRun}
 }
 
+// testIdentity is whose the test proxy is.
+var testIdentity = phaseproxy.NewInventoryIdentity("https://console.test", "test-organisation", phaseproxy.InventoryLoginUser, "test-account")
+
 // fakeRuntime hands the engine a config directly, as Console would.
 type fakeRuntime struct {
 	session *agentapi.RuntimeConfig
@@ -138,7 +141,7 @@ type fakeRuntime struct {
 
 func (r fakeRuntime) ServeManaged(ctx context.Context, engine airuntime.Engine) error {
 	copy := *r.session
-	return engine.Serve(ctx, &airuntime.ProxySession{Envelope: testEnvelope(), Config: &copy, Client: r.client, CA: r.ca, CAPaths: r.paths})
+	return engine.Serve(ctx, &airuntime.ProxySession{Envelope: testEnvelope(), Identity: testIdentity, Config: &copy, Client: r.client, CA: r.ca, CAPaths: r.paths})
 }
 
 func testSession(t *testing.T) *agentapi.RuntimeConfig {

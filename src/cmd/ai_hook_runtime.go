@@ -502,7 +502,7 @@ func withHookRuntimeLock(directory string, mutate func() error) error {
 }
 
 func recycleRetryable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, agentapi.ErrConsoleWithoutAgents) {
 		return false
 	}
 	var apiErr *agentapi.Error
@@ -1067,7 +1067,7 @@ func claimHookRuntimeLock(path, generation string) (bool, error) {
 			if existing.PID == 0 && time.Since(existing.CreatedAt) < hookStartTimeout {
 				return nil
 			}
-		case !errors.Is(err, os.ErrNotExist) && !abandonedHookRuntimeLock(path, err):
+		case !errors.Is(err, os.ErrNotExist):
 			return err
 		}
 		setup, free, err := tryLockLeaseFile(filepath.Join(filepath.Dir(path), hookSetupLockFile))
@@ -1084,19 +1084,6 @@ func claimHookRuntimeLock(path, generation string) (bool, error) {
 		})
 	})
 	return claimed && err == nil, err
-}
-
-// abandonedHookRuntimeLock reports a lock that cannot be parsed and is older
-// than any startup: an earlier build was interrupted while writing it.
-func abandonedHookRuntimeLock(path string, readErr error) bool {
-	var syntaxErr *json.SyntaxError
-	var typeErr *json.UnmarshalTypeError
-	if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) &&
-		!errors.As(readErr, &syntaxErr) && !errors.As(readErr, &typeErr) {
-		return false
-	}
-	info, err := os.Lstat(path)
-	return err == nil && time.Since(info.ModTime()) > hookStartTimeout
 }
 
 func updateHookRuntimeLock(path, generation string, update func(*hookRuntimeLock)) error {
@@ -1116,10 +1103,10 @@ func releaseHookRuntimeLock(path, generation string) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		if err != nil && !abandonedHookRuntimeLock(path, err) {
+		if err != nil {
 			return err
 		}
-		if err == nil && lock.Generation != generation {
+		if lock.Generation != generation {
 			return nil
 		}
 		return os.Remove(path)
@@ -1240,7 +1227,7 @@ func stopHookRuntime(ctx context.Context) error {
 		if errors.Is(lockErr, os.ErrNotExist) {
 			return nil
 		}
-		if lockErr != nil && !abandonedHookRuntimeLock(lockPath, lockErr) {
+		if lockErr != nil {
 			return lockErr
 		}
 		if lock.PID > 0 && processIsAlive(lock.PID) {

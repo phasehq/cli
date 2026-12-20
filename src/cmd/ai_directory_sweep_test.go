@@ -126,11 +126,7 @@ func TestSweepRemovesLeftoversAndKeepsLiveAndUnknownFiles(t *testing.T) {
 	}
 	removed := []string{
 		stalePath,
-		write("ca-key.pem", "-----BEGIN EC PRIVATE KEY-----\n"),
 		write(".phase-ca-123", "partial"),
-		write("java-truststore.p12", "p12"),
-		write("runtime-java-truststore.p12", "p12"),
-		write("phase-ca.pem", "certificate"),
 		write("runtime-fedcba9876543210fedcba9876543210.error.json", `{}`),
 	}
 	staleTemporary := write(".phase-runtime-old", "partial")
@@ -160,14 +156,10 @@ func TestSweepRemovesLeftoversAndKeepsLiveAndUnknownFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" {
-		if err := os.Remove(filepath.Join(directory, "java-truststore.p12")); err != nil {
+		if err := os.Symlink(outside, filepath.Join(directory, ".phase-ca-link")); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(outside, filepath.Join(directory, "java-truststore.p12")); err != nil {
-			t.Fatal(err)
-		}
-		removed = slices.DeleteFunc(removed, func(path string) bool { return filepath.Base(path) == "java-truststore.p12" })
-		kept = append(kept, filepath.Join(directory, "java-truststore.p12"), outside)
+		kept = append(kept, filepath.Join(directory, ".phase-ca-link"), outside)
 	}
 
 	if err := sweepAIDirectory(directory); err != nil {

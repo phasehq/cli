@@ -166,8 +166,8 @@ func startLeakEngine(t *testing.T, routes []string) (*running, *modelProvider) {
 func (e *running) registerHandedOut(t *testing.T, id, value string) {
 	t.Helper()
 	client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{DialContext: e.program.DialContext, DisableKeepAlives: true}}
-	// A program that states no login is who the key request names: nobody.
-	asked, err := json.Marshal(remoteapi.InventoryKeyRequest{SchemaVersion: agentapi.SchemaVersion})
+	// The program is of the proxy's own login.
+	asked, err := json.Marshal(remoteapi.InventoryKeyRequest{SchemaVersion: agentapi.SchemaVersion, Tenant: testIdentity.Tenant, Login: testIdentity.Login})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,6 +206,7 @@ func (e *running) registerHandedOut(t *testing.T, id, value string) {
 	}
 	request := remoteapi.InventoryRequest{
 		SchemaVersion: agentapi.SchemaVersion, Entries: []json.RawMessage{encoded}, IDKinds: []string{remoteapi.InventoryIDPhase}, KeyID: answer.KeyID,
+		Tenant: testIdentity.Tenant, Login: testIdentity.Login,
 	}
 	if answer.LiveKey != "" {
 		// Handed a live key too: what the running proxy matches the value by.

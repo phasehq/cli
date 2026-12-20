@@ -45,7 +45,7 @@ func TestControlStatusIsAuthenticatedSafePrintableAndNoStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, "runtime-status-capability")
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}, "runtime-status-capability")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestLocalDiscoverIsAnsweredFromTheHeldConfigAfterARefresh(t *testing.T) {
 	connection := discover["connections"].([]any)[0].(map[string]any)
 	if discover["schemaVersion"] != float64(1) || discover["configGeneration"] != float64(1) || connection["connectionId"] != "connection-pg" ||
 		connection["decoyMaterial"].(map[string]any)["password"] != "pg-decoy" || connection["identifiers"].(map[string]any)["username"] != "db-user" ||
-		connection["authorization"].(map[string]any)["state"] != "allowed" || len(discover["expiredConnections"].([]any)) != 1 {
+		len(discover["expiredConnections"].([]any)) != 1 {
 		t.Fatalf("discover = %s", recorder.Body.String())
 	}
 	for _, withheld := range []string{
@@ -403,7 +403,7 @@ func TestControlRequestWaitReturnsPollURLAndRefreshesCredentialUpdate(t *testing
 		}
 	}))
 	defer console.Close()
-	approvalURL = console.URL + "/Agent%20REST%20org/agents/requests?request=request-1&action=setup"
+	approvalURL = console.URL + "/Agent%20REST%20org/requests?request=request-1&action=setup"
 	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
 	if err != nil {
 		t.Fatal(err)
@@ -531,20 +531,20 @@ func TestValidApprovalURL(t *testing.T) {
 		requestKind string
 		want        bool
 	}{
-		{name: "canonical encoded organisation", value: "https://console.example/R%26D%20%2F%20Ops/agents/requests?request=request-1", requestKind: "setup", want: true},
-		{name: "arbitrary canonical https origin", value: "https://ui.other-origin.example/phase/agents/requests?request=request-1", requestKind: "credential_update", want: true},
-		{name: "loopback development", value: "http://localhost:3000/phase/agents/requests?request=request-1", requestKind: "setup", want: true},
-		{name: "setup fulfillment action", value: "https://console.example/phase/agents/requests?request=request-1&action=setup", requestKind: "setup", want: true},
-		{name: "setup fulfillment action on update", value: "https://console.example/phase/agents/requests?request=request-1&action=setup", requestKind: "credential_update", want: true},
-		{name: "setup action on unknown request kind", value: "https://console.example/phase/agents/requests?request=request-1&action=setup", requestKind: "unsupported"},
-		{name: "plain link on unknown request kind", value: "https://console.example/phase/agents/requests?request=request-1", requestKind: "unsupported"},
-		{name: "unknown credential action", value: "https://console.example/phase/agents/requests?request=request-1&action=create", requestKind: "setup"},
-		{name: "non-loopback http", value: "http://console.example/phase/agents/requests?request=request-1", requestKind: "setup"},
-		{name: "credentials", value: "https://user:password@console.example/phase/agents/requests?request=request-1", requestKind: "setup"},
-		{name: "wrong route", value: "https://console.example/phase/agents/all?request=request-1", requestKind: "setup"},
-		{name: "wrong request", value: "https://console.example/phase/agents/requests?request=request-2", requestKind: "setup"},
-		{name: "extra query", value: "https://console.example/phase/agents/requests?request=request-1&token=secret", requestKind: "setup"},
-		{name: "fragment", value: "https://console.example/phase/agents/requests?request=request-1#secret", requestKind: "setup"},
+		{name: "canonical encoded organisation", value: "https://console.example/R%26D%20%2F%20Ops/requests?request=request-1", requestKind: "setup", want: true},
+		{name: "arbitrary canonical https origin", value: "https://ui.other-origin.example/phase/requests?request=request-1", requestKind: "credential_update", want: true},
+		{name: "loopback development", value: "http://localhost:3000/phase/requests?request=request-1", requestKind: "setup", want: true},
+		{name: "setup fulfillment action", value: "https://console.example/phase/requests?request=request-1&action=setup", requestKind: "setup", want: true},
+		{name: "setup fulfillment action on update", value: "https://console.example/phase/requests?request=request-1&action=setup", requestKind: "credential_update", want: true},
+		{name: "setup action on unknown request kind", value: "https://console.example/phase/requests?request=request-1&action=setup", requestKind: "unsupported"},
+		{name: "plain link on unknown request kind", value: "https://console.example/phase/requests?request=request-1", requestKind: "unsupported"},
+		{name: "unknown credential action", value: "https://console.example/phase/requests?request=request-1&action=create", requestKind: "setup"},
+		{name: "non-loopback http", value: "http://console.example/phase/requests?request=request-1", requestKind: "setup"},
+		{name: "credentials", value: "https://user:password@console.example/phase/requests?request=request-1", requestKind: "setup"},
+		{name: "wrong route", value: "https://console.example/phase/agents/requests?request=request-1", requestKind: "setup"},
+		{name: "wrong request", value: "https://console.example/phase/requests?request=request-2", requestKind: "setup"},
+		{name: "extra query", value: "https://console.example/phase/requests?request=request-1&token=secret", requestKind: "setup"},
+		{name: "fragment", value: "https://console.example/phase/requests?request=request-1#secret", requestKind: "setup"},
 		{name: "non web scheme", value: "javascript:alert(1)", requestKind: "setup"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -585,14 +585,14 @@ func TestControlPollRejectsChangedApprovalURL(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":          "request-1",
 				"status":      "pending",
-				"approvalUrl": "https://console.example/phase/agents/requests?request=request-2",
+				"approvalUrl": "https://console.example/phase/requests?request=request-2",
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer console.Close()
-	approvalURL = console.URL + "/phase/agents/requests?request=request-1"
+	approvalURL = console.URL + "/phase/requests?request=request-1"
 	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
 	if err != nil {
 		t.Fatal(err)
@@ -933,7 +933,7 @@ func controlRuntimeState(t *testing.T, client *agentapi.Client, payload map[stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}, agentapi.SensitiveString(capability))
+	state, err := newRuntimeStateWithCapability(&airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}, agentapi.SensitiveString(capability))
 	if err != nil {
 		t.Fatal(err)
 	}

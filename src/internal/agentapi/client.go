@@ -1,6 +1,6 @@
-// Package agentapi contains the CLI's narrow v1 Agent runtime facade. Shared
-// token parsing and Agent request calls live in the Go SDK; proxy, CA, decoy,
-// and runtime lifecycle behavior remains CLI-owned.
+// Package agentapi is the CLI's client for the Console's Agent API and for
+// the secrets an Agent token reads and writes. Token parsing and Agent
+// request calls come from internal/agentsdk.
 package agentapi
 
 import (
@@ -34,6 +34,9 @@ const (
 	SchemaVersion    = 1
 	maxResponseBytes = 4 << 20
 )
+
+// ErrConsoleWithoutAgents is the error of a Console that has no Agent API.
+var ErrConsoleWithoutAgents = sdkagents.ErrConsoleWithoutAgents
 
 type TokenType string
 
@@ -80,15 +83,15 @@ func (e *Error) Error() string {
 
 type Client struct {
 	baseURL       *url.URL
-	deployment    string // the path the Console is served under, before its API's
 	authorization string
 	tokenType     TokenType
 	httpClient    *http.Client
 	userAgent     string
 	requestClient *sdkagents.Client
 	// agentKey is set only for an Agent token: it is what lets this client
-	// open sealed Connection material. wrappedKeyShare is the server's half,
-	// taken from the latest config payload that carried one.
+	// open what is sealed to the Agent's key. wrappedKeyShare is the server's
+	// half, taken from the latest config payload or access listing that
+	// carried one.
 	agentKey        *agentKeyShares
 	keyMu           sync.RWMutex
 	wrappedKeyShare SensitiveString
@@ -111,20 +114,10 @@ func NewClient(host, durableToken string, httpClient *http.Client) (*Client, err
 	if baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" {
 		return nil, fmt.Errorf("Phase host must not contain user information, a query, or a fragment")
 	}
-	deployment := DeploymentPath(baseURL.Path)
-	basePath := strings.TrimSuffix(baseURL.Path, "/")
-	sdkBasePath := basePath
-	switch {
-	case strings.HasSuffix(basePath, "/service/public/v1/agents"):
-		sdkBasePath = strings.TrimSuffix(basePath, "/v1/agents")
-	case strings.HasSuffix(basePath, "/service/public"):
-		sdkBasePath = basePath
-		basePath = path.Join(basePath, "v1", "agents")
-	default:
-		sdkBasePath = path.Join(basePath, "service", "public")
-		basePath = path.Join(sdkBasePath, "v1", "agents")
+	if strings.Trim(baseURL.Path, "/") != "" {
+		return nil, fmt.Errorf("Phase host must be the Console's address with no path")
 	}
-	baseURL.Path = basePath
+	baseURL.Path, baseURL.RawPath = "/service/public/v1/agents", ""
 	authentication, tokenType, lookup, err := parseAuthentication(durableToken)
 	if err != nil {
 		return nil, err
@@ -162,7 +155,7 @@ func NewClient(host, durableToken string, httpClient *http.Client) (*Client, err
 	clonedHTTPClient.Transport = devicekey.Transport(clonedHTTPClient.Transport)
 	userAgent := network.GetUserAgent()
 	sdkBaseURL := *baseURL
-	sdkBaseURL.Path = sdkBasePath
+	sdkBaseURL.Path = "/service/public"
 	// Preserve the CLI's explicit loopback spelling compatibility. The SDK
 	// validates localhost itself, but URL.Hostname retains a legal trailing
 	// DNS dot that its stricter validator does not currently normalize.
@@ -180,7 +173,6 @@ func NewClient(host, durableToken string, httpClient *http.Client) (*Client, err
 	}
 	return &Client{
 		baseURL:       baseURL,
-		deployment:    deployment,
 		authorization: fmt.Sprintf("Bearer %s %s", tokenType, lookup),
 		tokenType:     tokenType,
 		httpClient:    &clonedHTTPClient,
@@ -201,16 +193,14 @@ func agentAPILoopbackHost(host string) bool {
 
 func (c *Client) TokenType() TokenType { return c.tokenType }
 
-// ParseDurableToken uses the shared SDK parser for current Agent, Personal
-// Access, and Service Account tokens.
+// ParseDurableToken reads an Agent, Personal Access or Service Account token.
 func ParseDurableToken(token string) (TokenType, string, error) {
 	_, tokenType, lookup, err := parseAuthentication(token)
 	return tokenType, lookup, err
 }
 
 func parseAuthentication(token string) (sdkagents.Authentication, TokenType, string, error) {
-	token = strings.TrimSpace(token)
-	authentication, err := sdkagents.AuthenticationFromPhaseToken(token)
+	authentication, err := sdkagents.AuthenticationFromPhaseToken(strings.TrimSpace(token))
 	if err == nil {
 		switch authentication.Type {
 		case sdkagents.AuthenticationAgent:
@@ -219,25 +209,6 @@ func parseAuthentication(token string) (sdkagents.Authentication, TokenType, str
 			return authentication, TokenUser, authentication.Token.Reveal(), nil
 		case sdkagents.AuthenticationServiceAccount:
 			return authentication, TokenServiceAccount, authentication.Token.Reveal(), nil
-		default:
-			return sdkagents.Authentication{}, "", "", errors.New("invalid Phase token")
-		}
-	}
-
-	// The core SDK still accepts newer User token versions and v2 Service
-	// Account tokens in the pss_service form; read them at the CLI boundary.
-	if matches := misc.PssUserPattern.FindStringSubmatch(token); len(matches) == 6 {
-		version, versionErr := strconv.Atoi(matches[1])
-		if versionErr == nil && version >= 1 {
-			authentication = sdkagents.UserAuthentication(matches[2])
-			return authentication, TokenUser, matches[2], nil
-		}
-	}
-	if matches := misc.PssServicePattern.FindStringSubmatch(token); len(matches) == 6 {
-		version, versionErr := strconv.Atoi(matches[1])
-		if versionErr == nil && version == 2 {
-			authentication = sdkagents.ServiceAccountAuthentication(matches[2])
-			return authentication, TokenServiceAccount, matches[2], nil
 		}
 	}
 	return sdkagents.Authentication{}, "", "", errors.New("invalid Phase token")
@@ -256,7 +227,7 @@ func (c *Client) endpoint(segments ...string) string {
 }
 
 func (c *Client) do(ctx context.Context, method, endpoint string, requestBody, responseBody any) error {
-	_, err := c.doRequest(ctx, method, endpoint, requestBody, responseBody, decodeAPIError)
+	_, err := c.doRequest(ctx, method, endpoint, nil, requestBody, responseBody, decodeAPIError)
 	return err
 }
 
@@ -264,7 +235,7 @@ func (c *Client) do(ctx context.Context, method, endpoint string, requestBody, r
 // through: the token in the Authorization header and nothing else to say who
 // is calling, no redirects, the response cap and bounded errors. decodeError
 // turns a non-2xx body into an error that never carries the body itself.
-func (c *Client) doRequest(ctx context.Context, method, endpoint string, requestBody, responseBody any,
+func (c *Client) doRequest(ctx context.Context, method, endpoint string, headers http.Header, requestBody, responseBody any,
 	decodeError func(int, []byte, http.Header) error) (int, error) {
 	var body io.Reader
 	var requestPayload []byte
@@ -280,6 +251,9 @@ func (c *Client) doRequest(ctx context.Context, method, endpoint string, request
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return 0, fmt.Errorf("create Agent request: %w", err)
+	}
+	for name, values := range headers {
+		req.Header[name] = values
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", c.authorization)
@@ -339,7 +313,11 @@ func decodeAPIError(statusCode int, payload []byte, headers http.Header) error {
 			Details   json.RawMessage `json:"details"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(payload, &envelope); err != nil {
+	unmarshalErr := json.Unmarshal(payload, &envelope)
+	if statusCode == http.StatusNotFound && (unmarshalErr != nil || envelope.Error.Code == "") {
+		return ErrConsoleWithoutAgents
+	}
+	if unmarshalErr != nil {
 		return &Error{
 			Message: http.StatusText(statusCode), StatusCode: statusCode,
 			RetryAfter: parseRetryAfter(headers.Get("Retry-After"), time.Now()),

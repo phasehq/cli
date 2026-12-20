@@ -212,6 +212,11 @@ func runAIEnable(cmd *cobra.Command, args []string) error {
 			keptModified = append(keptModified, result.Path)
 		}
 	}
+	if released := ai.ReleasedOpenCodeSkillPath(); released != "" {
+		if err := ai.RefreshSkill(released); err != nil {
+			fmt.Printf("   Could not update the Phase skill at %s: %v\n", released, err)
+		}
+	}
 	fmt.Printf("🪄 Phase skill %s (v%s) installed to: %s\n", ai.SkillName, ai.SkillVersion(), filepath.Dir(filepath.Dir(installPath)))
 	for _, path := range keptModified {
 		fmt.Printf("   Kept your edited skill at %s; delete it and rerun `phase ai enable` to install the current one.\n", path)
@@ -564,7 +569,7 @@ func installConfiguredAIHarnessAdapters(ctx context.Context, cfg *config.AIConfi
 			paths := slices.Clone(cfg.OpenCodePlugins)
 			// Enabling another harness may run without OpenCode's environment, so
 			// only OpenCode's own enable adds the current environment's root.
-			if harness == selected || len(paths) == 0 {
+			if harness == selected {
 				path, err := ai.DefaultOpenCodePluginPath()
 				if err != nil {
 					return nil, nil, err
@@ -614,19 +619,20 @@ func resolveAIEnableCATrust(flagChanged, flagValue, interactive, toolAvailable b
 	return trust, true, err
 }
 
-// offerTunnel is the last step of phase ai enable on a Mac: the hooks alone
-// never see the harness's own model traffic, so without the tunnel a value
-// Phase hands out can reach a model unmasked. It brings the tunnel up when
-// the human wants it, and reports whether it is up: that is what the config
-// remembers, so the hooks bring the tunnel back only where it once worked.
-// Elsewhere there is no tunnel, and nothing is asked.
+// offerTunnel is the last step of phase ai enable where the tunnel runs: the
+// hooks alone never see the harness's own model traffic, so without the tunnel
+// a value Phase hands out can reach a model unmasked. It brings the tunnel up
+// when the human wants it, and reports whether it is up: that is what the
+// config remembers, so the hooks bring the tunnel back only where it once
+// worked. Elsewhere there is no tunnel, and nothing is asked.
 func offerTunnel(ctx context.Context, out io.Writer, cfg *config.AIConfig, principal *config.UserConfig, flagChanged, flagValue, interactive bool) (bool, error) {
+	machine := strings.ToUpper(upWords.machine[:1]) + upWords.machine[1:]
 	// The tunnel runs for a Workflow. A personal login with no default one has
 	// none to run for, so there is nothing to offer yet: say what is missing,
 	// in enable's own words, before asking for anything.
 	if helper.Supported() && tunnelNeedsWorkflow(cfg, principal) && !(flagChanged && !flagValue) {
 		fmt.Fprintln(out, "\n🚇 Model traffic")
-		fmt.Fprintln(out, "   This Mac's model traffic is not read yet. The tunnel that reads it runs for a Workflow, and this login has no default one.")
+		fmt.Fprintf(out, "   %s's model traffic is not read yet. The tunnel that reads it runs for a Workflow, and this login has no default one.\n", machine)
 		fmt.Fprintln(out, "   Set one with `phase ai enable --workflow <id>`, or log in with an Agent token; enable then offers the tunnel.")
 		return false, nil
 	}
@@ -636,7 +642,7 @@ func offerTunnel(ctx context.Context, out io.Writer, cfg *config.AIConfig, princ
 	}
 	if !want {
 		if prompted || flagChanged {
-			fmt.Fprintln(out, "   This Mac's model traffic is not read. Run phase up any time to turn that on.")
+			fmt.Fprintf(out, "   %s's model traffic is not read. Run phase up any time to turn that on.\n", machine)
 		}
 		return false, nil
 	}

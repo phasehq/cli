@@ -192,10 +192,8 @@ type webAuthOpened struct {
 	interval time.Duration
 }
 
-// webAuthPayload is what the CLI reads of what the browser wrote for it. PSS
-// and Email are sealed to this login's session key. The browser also says
-// whether the token is pinned and how long it lives, which the CLI does not
-// use.
+// webAuthPayload is what the browser wrote for the CLI. PSS and Email are
+// sealed to this login's session key.
 type webAuthPayload struct {
 	PSS   string `json:"pss"`
 	Email string `json:"email"`

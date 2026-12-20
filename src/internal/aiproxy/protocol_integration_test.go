@@ -165,7 +165,7 @@ func TestOneSessionHTTPAndPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() {
-		done <- engine.Serve(ctx, &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}})
+		done <- engine.Serve(ctx, &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}})
 	}()
 	var endpoints Endpoints
 	select {

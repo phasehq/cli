@@ -1,7 +1,5 @@
 package agentapi
 
-import "strings"
-
 // The kinds of login the Console tells apart, named as a config's principal
 // type names them: a proxy and a command then say the same of one login.
 const (
@@ -24,26 +22,9 @@ func (t TokenType) IdentityKind() string {
 	return ""
 }
 
-// publicAPIPaths are the paths of the public API a host may be given with,
-// longest first: what stands before one is where the Console is served.
-var publicAPIPaths = []string{"/service/public/v1/agents", "/service/public"}
-
-// DeploymentPath is the path a Console is served under, of a host's path as
-// NewClient reads it: "" at an origin's root, whatever of the API's follows.
-func DeploymentPath(hostPath string) string {
-	hostPath = strings.TrimSuffix(hostPath, "/")
-	for _, api := range publicAPIPaths {
-		if strings.HasSuffix(hostPath, api) {
-			return strings.TrimSuffix(hostPath, api)
-		}
-	}
-	return hostPath
-}
-
-// Host is the Console this client talks to: its scheme, host and port, and
-// the path it is served under. Two Consoles of one origin differ by that path.
+// Host is the Console this client talks to: its scheme, host and port.
 func (c *Client) Host() string {
 	console := *c.baseURL
-	console.Path, console.RawPath, console.RawQuery, console.Fragment = c.deployment, "", "", ""
+	console.Path, console.RawPath, console.RawQuery, console.Fragment = "", "", "", ""
 	return console.String()
 }

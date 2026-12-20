@@ -22,11 +22,21 @@ type StaleSkill struct {
 // as enable and uninstall, so a file someone edited is never reported. Any
 // failure to look yields no result: the notice is a courtesy, not a check.
 func StaleSkills() []StaleSkill {
-	targets := SkillTargets()
+	targets := staleSkillTargets()
 	if len(targets) == 0 {
 		return nil
 	}
 	return staleSkillsAmong(targets, config.LoadAIConfig().ConfiguredSkillInstallPaths())
+}
+
+// staleSkillTargets are the targets, and where the released skill was
+// installed for OpenCode.
+func staleSkillTargets() []SkillTarget {
+	targets := SkillTargets()
+	if released := ReleasedOpenCodeSkillPath(); released != "" && len(targets) > 0 {
+		targets = append(targets, SkillTarget{ID: HarnessOpenCode, Name: "OpenCode", Path: released})
+	}
+	return targets
 }
 
 func staleSkillsAmong(targets []SkillTarget, configured []string) []StaleSkill {

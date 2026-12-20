@@ -1,20 +1,51 @@
 {
   "schemaVersion": 1,
+  "agentKey": {
+    "wrappedKeyShare": "126bfa25f550a50fad04da0c4943dc9d2b5f71843fda562ba3cc7258f80583d6bd863afb301f216729d709785a63c689e773006786d6e985e5c1461d8c6ac3967417e76ddbcd37090961917ae62b74cf8f0402f58bb5d0664c44daa46c3d2493238778666fbb38ae"
+  },
   "apps": [
     {
       "connectionId": "c0a80101-0000-4000-8000-0000000000c1",
       "connectionName": "orders-service secrets (Development, Staging)",
       "grantId": "c0a80101-0000-4000-8000-0000000000d1",
       "app": {"id": "c0a80101-0000-4000-8000-0000000000e1", "name": "orders-service"},
+      "encryption": "E2E",
       "environments": [
-        {"id": "c0a80101-0000-4000-8000-0000000000f1", "name": "Development", "envType": "dev"},
-        {"id": "c0a80101-0000-4000-8000-0000000000f2", "name": "Staging", "envType": "staging"}
+        {
+          "id": "c0a80101-0000-4000-8000-0000000000f1", "name": "Development", "envType": "dev",
+          "identityKey": "a87c81e6b363d340ff3d3278740f03edd749b3fec2ca1b4119b949f7cc4ddac8",
+          "wrappedSalt": "ph:v1:a6f9f1c47707f277961b3469ce6b6fabca59a0088fa2ff8ce06735e335156390:rt5tjhmc9HeemE6lFccX83qx+ViDkOg1UM02GmrUFTnBlkqnneY260+TLJGxJQhLk5nh1lQRbD3QNvhEUmHTffYsjvPTrfj0OOPT7ath1MHEWNWNL0J/jA==",
+          "wrappedSeed": "ph:v1:4e832a379ffe744dc934574e8c55371e108a5bc2eb328336461f68893bdde68f:yf4ivMlg5SsHshwg6QdJYfZgGzSyB+on49vdpMyDVYtg0b24li5b54ymSQqayY/dRydIyo5MWASCkl+Ns01FQ711ckct+418KK0g+4bIKgQ02KQxmE+j3w=="
+        },
+        {
+          "id": "c0a80101-0000-4000-8000-0000000000f2", "name": "Staging", "envType": "staging",
+          "identityKey": "841d501c6a59cf996ba4b92e6573397043935cac1cef8220f70aee748b5aa250",
+          "wrappedSalt": "ph:v1:73520ccd683d3ff6286fa14adbd6f979e8531126d700650f7a3aad81731a1f60:/cl3TawC8aQpkvbi5Ge2yt9XfsQU2fNm1+79hPH3KYl0ukv2yU1jOT1AppCtr8QsR/sbVmNiCx/eIDRMb7i+jdwLXKy3Dp2y5KFP+DpEHM5ye0TUAu7nqw==",
+          "wrappedSeed": "ph:v1:d1ff6c9bb26268ab15d9608338b82344b1fd20822804ee3f2d97cbc2f20f2516:A1D4i2rT2ipjfyXu1cQSiSKCVUyqUL1IncqARxf/fka5LVQQI9Dbplrt0y5fIeX+re2cMpoJ59fvF6Wxij3+fPldOB9Rj1PGTNbZrmkKr2A+dSwDXKalGQ=="
+        }
       ],
       "access": {
         "read": {"effect": "allow"},
         "create": {"effect": "allow", "until": "2026-11-17T12:00:00Z"},
         "update": {"effect": "ask"},
         "delete": {"effect": "block"}
+      },
+      "grantExpiresAt": null
+    },
+    {
+      "connectionId": "c0a80101-0000-4000-8000-0000000000c3",
+      "connectionName": "storefront secrets (Production)",
+      "grantId": "c0a80101-0000-4000-8000-0000000000d3",
+      "app": {"id": "c0a80101-0000-4000-8000-0000000000e3", "name": "storefront"},
+      "encryption": "SSE",
+      "environments": [
+        {"id": "c0a80101-0000-4000-8000-0000000000f3", "name": "Production", "envType": "prod"}
+      ],
+      "access": {
+        "read": {"effect": "allow"},
+        "create": {"effect": "ask"},
+        "update": {"effect": "ask"},
+        "delete": {"effect": "ask"}
       },
       "grantExpiresAt": null
     }

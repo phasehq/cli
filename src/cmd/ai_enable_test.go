@@ -228,14 +228,6 @@ func TestInstallConfiguredAIHarnessAdaptersRefreshesEveryHelper(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	claudeRoot, err := ai.DefaultClaudeBootstrapPluginPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cursorRoot, err := ai.DefaultCursorBootstrapPluginPath()
-	if err != nil {
-		t.Fatal(err)
-	}
 	want, err := os.ReadFile(source)
 	if err != nil {
 		t.Fatal(err)
@@ -247,15 +239,6 @@ func TestInstallConfiguredAIHarnessAdaptersRefreshesEveryHelper(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("shared helper %s was not refreshed from the current executable", helper)
-	}
-	legacyName := "phase-hook"
-	if runtime.GOOS == "windows" {
-		legacyName += ".exe"
-	}
-	for _, legacy := range []string{filepath.Join(claudeRoot, "bin", legacyName), filepath.Join(cursorRoot, "bin", legacyName)} {
-		if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-			t.Fatalf("legacy per-harness helper remains at %s: %v", legacy, err)
-		}
 	}
 }
 

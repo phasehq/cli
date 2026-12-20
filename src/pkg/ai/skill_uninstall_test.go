@@ -240,16 +240,6 @@ func TestInstallRefusesASymlinkedSkillPath(t *testing.T) {
 	}
 }
 
-// signForTest writes a generated skill with a former ownership kind, the way
-// earlier builds signed theirs.
-func signForTest(frontmatter, kind, body string) string {
-	unsigned := frontmatter + versionHeader() + "\n" + body
-	normalized := strings.Replace(unsigned, versionHeader(), versionHeaderFor(skillNormalizedVersion), 1)
-	digest := sha256.Sum256([]byte(normalized))
-	owner := skillOwnerHeaderPrefix + kind + skillOwnerHeaderHashMarker + hex.EncodeToString(digest[:]) + skillHeaderSuffix
-	return frontmatter + versionHeader() + "\n" + owner + "\n" + body
-}
-
 func TestUninstallSkillsLeavesALinkedSkillDirectory(t *testing.T) {
 	home := useSkillTestHome(t)
 	shared := filepath.Join(home, "dotfiles", "phase-cli")

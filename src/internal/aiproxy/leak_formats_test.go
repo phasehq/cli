@@ -92,10 +92,7 @@ func TestCredentialFormatsFollowEachRefreshedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer state.destroy()
-	guard, err := newLeakGuard(leakModeCensor)
-	if err != nil {
-		t.Fatal(err)
-	}
+	guard := newShippedTestLeakGuard(t, leakModeCensor)
 	match := guard.hosts.lookup("api.anthropic.com")
 	check := func(want bool, when string) {
 		t.Helper()

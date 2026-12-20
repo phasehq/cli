@@ -96,7 +96,7 @@ func TestExecutableProxyCONNECTInjectionPolicyControlAndEventRedaction(t *testin
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "request-1", "status": "pending",
-				"approvalUrl": approvalOrigin + "/phase/agents/requests?request=request-1",
+				"approvalUrl": approvalOrigin + "/phase/requests?request=request-1",
 			})
 		default:
 			t.Errorf("unexpected console route: %s", r.URL.Path)
@@ -147,7 +147,7 @@ func TestExecutableProxyCONNECTInjectionPolicyControlAndEventRedaction(t *testin
 	if err := os.WriteFile(bundlePath, certPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
+	proxySession := &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca, CAPaths: phaseproxy.CAPaths{Certificate: certificatePath, Bundle: bundlePath}}
 
 	engine := New()
 	engine.ListenAddress = unusedTestListenAddresses(t, "127.0.0.1")[0]
@@ -604,7 +604,7 @@ func TestControlRequestAPIRejectsBrowserWorkflowScopeAndUnsafeContext(t *testing
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id": "request-credential", "status": "pending", "kind": "setup",
 					"credentialProvider": "github", "credentialName": "GitHub production", "serviceType": "github",
-					"approvalUrl": approvalOrigin + "/phase/agents/requests?request=request-credential&action=setup",
+					"approvalUrl": approvalOrigin + "/phase/requests?request=request-credential&action=setup",
 				})
 				return
 			}
@@ -613,7 +613,7 @@ func TestControlRequestAPIRejectsBrowserWorkflowScopeAndUnsafeContext(t *testing
 				"id": "request-1", "status": "pending", "kind": "credential_update",
 				"connectionId": "connection-1", "credentialId": "credential-1", "credentialProvider": "aws", "credentialName": "AWS production", "grantId": "grant-1",
 				"markdown":    "Update AWS deployment permissions",
-				"approvalUrl": approvalOrigin + "/phase/agents/requests?request=request-1&action=setup",
+				"approvalUrl": approvalOrigin + "/phase/requests?request=request-1&action=setup",
 			})
 		case strings.HasSuffix(r.URL.Path, "/runtime/context/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -756,7 +756,7 @@ func emptyProxySession(t *testing.T, client *agentapi.Client) *airuntime.ProxySe
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &airuntime.ProxySession{Envelope: testEnvelope(), Config: session, Client: client, CA: ca}
+	return &airuntime.ProxySession{Envelope: testEnvelope(), Identity: leakTestIdentity, Config: session, Client: client, CA: ca}
 }
 
 // assertTunnelAnswersExpectContinue behaves like the AWS CLI: it sends the

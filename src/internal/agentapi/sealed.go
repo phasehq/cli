@@ -126,13 +126,6 @@ func (s *agentKeyShares) privateKey(wrappedKeyShare string) (string, error) {
 	return crypto.ReconstructSecret(s.shareA, string(shareB))
 }
 
-// CanOpenSealedMaterial reports whether this client was built from an Agent
-// token, the only credential the Agent key can be rebuilt from. It decides
-// whether the sealed_material feature is advertised.
-func (c *Client) CanOpenSealedMaterial() bool {
-	return c != nil && c.agentKey != nil
-}
-
 // prepareMaterial runs on every config payload, at start and on each refresh,
 // before anything else reads it: sealed values are opened, then any custom
 // Connection value that would leak into the Agent's view is withheld.
@@ -150,11 +143,7 @@ func (c *Client) prepareMaterial(config *RuntimeConfig) {
 // that cannot be opened leaves only that Connection without material.
 func (c *Client) openSealedMaterial(config *RuntimeConfig) {
 	if config.AgentKey != nil {
-		if share := config.AgentKey.WrappedKeyShare; share.Reveal() != "" {
-			c.keyMu.Lock()
-			c.wrappedKeyShare = share
-			c.keyMu.Unlock()
-		}
+		c.keepKeyShare(config.AgentKey.WrappedKeyShare)
 		config.AgentKey = nil
 	}
 	agentPrivateKey, keyFailure, rebuilt := "", "", false
@@ -181,6 +170,15 @@ func (c *Client) openSealedMaterial(config *RuntimeConfig) {
 	}
 }
 
+func (c *Client) keepKeyShare(share SensitiveString) {
+	if share.Reveal() == "" {
+		return
+	}
+	c.keyMu.Lock()
+	c.wrappedKeyShare = share
+	c.keyMu.Unlock()
+}
+
 func (c *Client) rebuildAgentKey() (string, string) {
 	if c.agentKey == nil {
 		return "", SealedFailureAgentKey
@@ -196,6 +194,19 @@ func (c *Client) rebuildAgentKey() (string, string) {
 		return "", SealedFailureAgentKey
 	}
 	return privateKey, ""
+}
+
+// OpenSealed opens a value sealed to the Agent's key.
+func (c *Client) OpenSealed(sealed string) (string, error) {
+	privateKey, failure := c.rebuildAgentKey()
+	if failure != "" {
+		return "", errors.New("the Agent's key could not be rebuilt from this token")
+	}
+	plaintext, err := crypto.DecryptAsymmetric(sealed, privateKey, c.agentKey.kxPublicKey)
+	if err != nil {
+		return "", errors.New("the value is not sealed to this Agent's key")
+	}
+	return plaintext, nil
 }
 
 // sealedValue is the plaintext a member's browser sealed to the Connection

@@ -58,7 +58,7 @@ func (h *controlHandler) inventoryKey(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	answer := remoteapi.InventoryKeyResponse{
-		SchemaVersion: agentapi.SchemaVersion, Format: h.leak.entriesScheme(),
+		SchemaVersion: agentapi.SchemaVersion, Format: censor.EntriesVersion,
 		Key:        base64.StdEncoding.EncodeToString(place.key.LookupBytes()),
 		ConfirmKey: base64.StdEncoding.EncodeToString(place.key.ConfirmBytes()),
 		KeyID:      place.keyID(),
@@ -71,7 +71,7 @@ func (h *controlHandler) inventoryKey(w http.ResponseWriter, req *http.Request) 
 	h.writeForward(w, answer, nil)
 }
 
-const invalidInventoryMessage = "The inventory must be {\"schemaVersion\":1,\"entries\":[...]} with at most 4096 entries; idKinds, when sent, says phase_id or key_name for each entry; liveEntries, when the key route gave a live key, holds one entry for each of entries; tenant, login and keyId are as the key route took and gave them."
+const invalidInventoryMessage = "The inventory must be {\"schemaVersion\":1,\"entries\":[...],\"keyId\":\"...\"} with at most 4096 entries; idKinds, when sent, says phase_id or key_name for each entry; liveEntries, when the key route gave a live key, holds one entry for each of entries, and entries are then in the key route's format; tenant, login and keyId are as the key route took and gave them."
 
 // inventoryKeyNamed reads what a registration says of its ids: for each
 // entry, whether the id is a secret's key name. The client says so; nothing
@@ -114,13 +114,14 @@ func parsedEntries(sent []json.RawMessage) ([]*censor.Entries, bool) {
 }
 
 // sameValues reports whether live holds, entry by entry, the live scheme's
-// entries of the values entries are of, as far as their names say.
-func sameValues(entries, live []*censor.Entries) bool {
+// entries of the values entries are of, as far as their names say, and
+// whether entries are of scheme.
+func sameValues(entries, live []*censor.Entries, scheme int) bool {
 	if len(entries) != len(live) {
 		return false
 	}
 	for i, entry := range entries {
-		if live[i].Version != leakLiveScheme || live[i].Type != entry.Type || live[i].ID != entry.ID {
+		if entry.Version != scheme || live[i].Version != leakLiveScheme || live[i].Type != entry.Type || live[i].ID != entry.ID {
 			return false
 		}
 	}
@@ -151,8 +152,8 @@ func (h *controlHandler) addInventory(w http.ResponseWriter, req *http.Request) 
 	var request remoteapi.InventoryRequest
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&request) != nil || decoder.Decode(&struct{}{}) != io.EOF ||
-		request.SchemaVersion != agentapi.SchemaVersion || len(request.Entries) > maxInventoryEntries || len(request.LiveEntries) > maxInventoryEntries {
+	if decoder.Decode(&request) != nil || decoder.Decode(&struct{}{}) != io.EOF || request.SchemaVersion != agentapi.SchemaVersion ||
+		request.KeyID == "" || len(request.Entries) > maxInventoryEntries || len(request.LiveEntries) > maxInventoryEntries {
 		writeControlError(w, http.StatusBadRequest, "invalid_inventory", invalidInventoryMessage, false)
 		return
 	}
@@ -171,8 +172,8 @@ func (h *controlHandler) addInventory(w http.ResponseWriter, req *http.Request) 
 	// and never from what an earlier one did.
 	place, err := h.leak.place(phaseproxy.InventoryIdentity{Tenant: request.Tenant, Login: request.Login})
 	// Entries made under other keys than this place's would be held and never
-	// matched: the command fetches the key again. A command may name no key.
-	if err == nil && request.KeyID != "" && request.KeyID != place.keyID() {
+	// matched: the command fetches the key again.
+	if err == nil && request.KeyID != place.keyID() {
 		writeControlError(w, http.StatusConflict, "inventory_key_changed", "The entries were made under a key this proxy does not use for this command. Fetch the key again and register again.", true)
 		return
 	}
@@ -180,9 +181,9 @@ func (h *controlHandler) addInventory(w http.ResponseWriter, req *http.Request) 
 		writeControlError(w, http.StatusServiceUnavailable, "leak_protection_unavailable", "Leak protection could not make a key.", false)
 		return
 	}
-	// Live entries come only from a command that was handed a live key: one
-	// for each of the others, of the same value, in the live scheme.
-	if len(live) > 0 && (place.live == nil || !sameValues(entries, live)) {
+	// A command that was handed a live key sends, for each of its entries, the
+	// same value's live entries; no other command sends any.
+	if (place.live != nil && !sameValues(entries, live, censor.EntriesVersion)) || (place.live == nil && len(live) > 0) {
 		writeControlError(w, http.StatusBadRequest, "invalid_inventory", invalidInventoryMessage, false)
 		return
 	}

@@ -174,6 +174,7 @@ func (r *runUnderTest) serveConsole(w http.ResponseWriter, request *http.Request
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"schemaVersion": 1, "run": envelope.Run, "configGeneration": published.generation,
 			"configEnv": map[string]string{}, "connections": published.connections,
+			"organisation": map[string]string{"id": "org-1"}, "principal": map[string]string{"type": "user", "id": "member-1"},
 		})
 	case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/registry/"):
 		// The preset list a refusal's advice is built from. This Console has none.

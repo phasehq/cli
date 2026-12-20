@@ -83,14 +83,6 @@ func assertNoPrivateKeyOnDisk(t *testing.T, directory string) {
 func TestCAStoreKeepsTheKeyInMemoryWithoutAKeystore(t *testing.T) {
 	directory := t.TempDir()
 	t.Cleanup(func() { forgetMemoryCA(t, directory) })
-	// A key file left by an earlier build is removed, never read.
-	_, _, leftoverKey, err := GenerateCA(time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(directory, "ca-key.pem"), leftoverKey, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	store := CAStore{Directory: directory, Keyring: unusableKeyring{}}
 	if store.KeystoreAvailable() {
 		t.Fatal("a failing keystore was reported as available")
@@ -101,9 +93,6 @@ func TestCAStoreKeepsTheKeyInMemoryWithoutAKeystore(t *testing.T) {
 	}
 	if !paths.MemoryOnly || paths.Renewed {
 		t.Fatalf("paths = %+v, want memory-only", paths)
-	}
-	if _, err := os.Lstat(filepath.Join(directory, "ca-key.pem")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("leftover ca-key.pem was not deleted: %v", err)
 	}
 	assertNoPrivateKeyOnDisk(t, directory)
 	second, _, err := store.Ensure()
@@ -308,25 +297,6 @@ func TestCAStoreRenewsCertificateNearExpiryAndKeepsFreshOnes(t *testing.T) {
 	}
 	if defaultCAValidity != 90*24*time.Hour {
 		t.Fatalf("default CA validity = %s, want 90 days", defaultCAValidity)
-	}
-
-	// A CA issued under the old ten-year policy is replaced on first use.
-	legacy := t.TempDir()
-	legacyKeyring := &memoryKeyring{values: make(map[string]string)}
-	old, oldPEM, oldKey, err := GenerateCA(10 * 365 * 24 * time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacy, "ca.pem"), oldPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	legacyKeyring.values[caKeyringService+"/"+caKeyringUser] = string(oldKey)
-	replaced, replacedPaths, err := (CAStore{Directory: legacy, Keyring: legacyKeyring}).Ensure()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !replacedPaths.Renewed || replaced.cert.SerialNumber.Cmp(old.cert.SerialNumber) == 0 || replacedPaths.NotAfter.After(time.Now().Add(91*24*time.Hour)) {
-		t.Fatalf("legacy long-lived CA was kept: renewed=%v notAfter=%s", replacedPaths.Renewed, replacedPaths.NotAfter)
 	}
 }
 
