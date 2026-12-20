@@ -553,6 +553,31 @@ func TestFailedExtraRefreshLeavesTheSessionAsItWas(t *testing.T) {
 	}
 }
 
+// A periodic refresh the Console turns away for its rate limit keeps a config
+// it gave in the last two minutes; an older one goes unhealthy as before.
+func TestAThrottledRefreshKeepsARecentConfig(t *testing.T) {
+	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer console.Close()
+	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := controlRuntimeState(t, client, customConfigPayload(1,
+		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-throttled")
+	defer state.destroy()
+	if stop := refreshFromMonitor(context.Background(), state, true); stop || state.availability() != nil {
+		t.Fatalf("a throttled refresh dropped a recent config: stop=%t availability=%v", stop, state.availability())
+	}
+	state.mu.Lock()
+	state.validatedAt = time.Now().Add(-throttledConfigLifetime - time.Second)
+	state.mu.Unlock()
+	if stop := refreshFromMonitor(context.Background(), state, true); stop || state.availability() == nil {
+		t.Fatalf("a throttled refresh kept an old config: stop=%t availability=%v", stop, state.availability())
+	}
+}
+
 func controlGet(t *testing.T, proxy *httpProxy, capability, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, phaseproxy.ControlURL+path, nil)

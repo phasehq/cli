@@ -44,7 +44,9 @@ type runtimeState struct {
 	configEnv         map[string]string
 	bindings          []*binding
 	healthy           bool
-	changed           chan struct{}
+	// validatedAt is when the Console last gave a config this proxy took.
+	validatedAt time.Time
+	changed     chan struct{}
 	// decoys is shared with the owning Engine so credential generations issued
 	// to earlier starts of the proxy in the same process stay translatable.
 	decoys *decoyHistory
@@ -105,6 +107,7 @@ func newRuntimeStateWithCapability(session *airuntime.ProxySession, runtimeCapab
 		configEnv:         cloneStringMap(session.Config.ConfigEnv),
 		bindings:          bindings,
 		healthy:           true,
+		validatedAt:       time.Now(),
 		changed:           make(chan struct{}),
 		refreshRequests:   make(chan struct{}, 1),
 		expired:           append([]agentapi.ExpiredConnection(nil), session.Config.ExpiredConnections...),
@@ -506,6 +509,7 @@ func (s *runtimeState) replaceConfig(config *agentapi.RuntimeConfig) error {
 	s.generation = config.ConfigGeneration
 	s.configEnv = cloneStringMap(config.ConfigEnv)
 	s.healthy = true
+	s.validatedAt = time.Now()
 	leakSettings := s.leakSettings
 	s.notifyLocked()
 	s.mu.Unlock()
@@ -754,6 +758,22 @@ func (s *runtimeState) retiredEnvironmentValue(name string) (string, bool) {
 	defer s.mu.RUnlock()
 	value, retired := s.retiredEnvironment[name]
 	return value, retired
+}
+
+// throttledConfigLifetime is how long a proxy keeps serving its config while
+// the Console turns its refreshes away for its rate limit.
+const throttledConfigLifetime = 2 * time.Minute
+
+// throttledWhileFresh reports a refresh the Console refused for its rate
+// limit while this proxy's config is still recent.
+func (s *runtimeState) throttledWhileFresh(err error) bool {
+	var apiErr *agentapi.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return !s.validatedAt.IsZero() && time.Since(s.validatedAt) < throttledConfigLifetime
 }
 
 func (s *runtimeState) setUnhealthy() {

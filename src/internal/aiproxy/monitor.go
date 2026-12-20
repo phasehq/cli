@@ -46,7 +46,7 @@ func refreshFromMonitor(ctx context.Context, state *runtimeState, periodic bool)
 	if state.settleRefresh(err) {
 		return true
 	}
-	if periodic {
+	if periodic && !state.throttledWhileFresh(err) {
 		state.setUnhealthy()
 	}
 	return false

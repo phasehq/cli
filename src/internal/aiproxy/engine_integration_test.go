@@ -455,18 +455,20 @@ func TestRefreshEndsTheProxyWhenTheConsoleSaysAccessIsRevoked(t *testing.T) {
 }
 
 // Any other failed refresh is transient. The proxy stops serving while the
-// Console cannot confirm its config, keeps running, and serves again with the
+// Console cannot confirm its config, unless the Console only rate-limited the
+// refresh of a recent config; it keeps running, and serves again with the
 // first refresh that succeeds.
 func TestTransientRefreshFailureDoesNotEndTheProxy(t *testing.T) {
 	for name, answer := range map[string]struct {
 		status int
 		body   string
+		serves bool
 	}{
-		"the config changed while it was built": {http.StatusConflict, `{"error":{"code":"agent_config_changed","message":"Fetch the config again.","retryable":true,"details":{}}}`},
-		"the Console is unavailable":            {http.StatusServiceUnavailable, `{"error":{"code":"unavailable","message":"unavailable","retryable":true,"details":{}}}`},
-		"rate limited":                          {http.StatusTooManyRequests, `{"error":{"code":"throttled","message":"slow down","retryable":true,"details":{}}}`},
-		"the Workflow is not this caller's":     {http.StatusForbidden, `{"error":{"code":"agent_workflow_forbidden","message":"forbidden","retryable":false,"details":{}}}`},
-		"an answer that is not JSON":            {http.StatusBadGateway, `<html>bad gateway</html>`},
+		"the config changed while it was built": {http.StatusConflict, `{"error":{"code":"agent_config_changed","message":"Fetch the config again.","retryable":true,"details":{}}}`, false},
+		"the Console is unavailable":            {http.StatusServiceUnavailable, `{"error":{"code":"unavailable","message":"unavailable","retryable":true,"details":{}}}`, false},
+		"rate limited":                          {http.StatusTooManyRequests, `{"error":{"code":"throttled","message":"slow down","retryable":true,"details":{}}}`, true},
+		"the Workflow is not this caller's":     {http.StatusForbidden, `{"error":{"code":"agent_workflow_forbidden","message":"forbidden","retryable":false,"details":{}}}`, false},
+		"an answer that is not JSON":            {http.StatusBadGateway, `<html>bad gateway</html>`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var failing atomic.Bool
@@ -509,8 +511,8 @@ func TestTransientRefreshFailureDoesNotEndTheProxy(t *testing.T) {
 			if fetches.Load() < 5 {
 				t.Fatalf("the monitor stopped refreshing after %d failures", fetches.Load())
 			}
-			if state.availability() == nil {
-				t.Fatal("the proxy served on a config the Console could not confirm")
+			if served := state.availability() == nil; served != answer.serves {
+				t.Fatalf("served on a config the Console did not confirm: %t, want %t", served, answer.serves)
 			}
 			failing.Store(false)
 			for state.availability() != nil && time.Now().Before(deadline) {
