@@ -92,6 +92,11 @@ func runAWSIAMAuth(cmd *cobra.Command, host string) error {
 	}
 
 	noStore, _ := cmd.Flags().GetBool("no-store")
+	if !noStore {
+		if err := requireLoginKeystore(cmd); err != nil {
+			return err
+		}
+	}
 
 	ctx := context.Background()
 	region, endpoint, err := resolveRegionAndEndpoint(ctx)

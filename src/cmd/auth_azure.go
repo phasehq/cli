@@ -23,6 +23,11 @@ func runAzureAuth(cmd *cobra.Command, host string) error {
 	}
 
 	noStore, _ := cmd.Flags().GetBool("no-store")
+	if !noStore {
+		if err := requireLoginKeystore(cmd); err != nil {
+			return err
+		}
+	}
 	resource, _ := cmd.Flags().GetString("azure-resource")
 
 	// SDK handles everything: DefaultAzureCredential → get JWT → POST to Phase API

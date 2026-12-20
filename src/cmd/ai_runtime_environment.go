@@ -327,7 +327,11 @@ func inspectHookRuntime(directory string) hookRuntimeHealth {
 	failures, _ := filepath.Glob(filepath.Join(directory, "runtime-*.error.json"))
 	for _, path := range failures {
 		var failure hookRuntimeFailure
-		if readOwnerOnlyJSON(path, &failure) == nil && failure.Reason == "authentication" {
+		if readOwnerOnlyJSON(path, &failure) != nil {
+			continue
+		}
+		switch failure.Reason {
+		case "authentication", "no_agent", "console_without_agents":
 			health.reason = failure.Reason
 		}
 	}
@@ -390,8 +394,11 @@ func kickHarnessRuntime(ctx context.Context, directory, harness, sessionID strin
 	}
 	kickContext, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	_ = ensureHarnessRuntimeReady(kickContext)
+	readyErr := ensureHarnessRuntimeReady(kickContext)
 	health := inspectHookRuntime(directory)
+	if !health.ready && !health.starting && health.reason == "" {
+		health.reason = hookFailureReason(readyErr)
+	}
 	if health.ready || health.starting {
 		_ = registerHarnessLease(harness, sessionID, time.Now().UTC().Add(harnessSessionLeaseTTL))
 		// The login works, so the tunnel's engine can too: bring it back where
@@ -437,6 +444,10 @@ func runtimeStatusLine(health hookRuntimeHealth) string {
 		return "Phase AI: proxy ready. Shell commands automatically use Phase-managed credentials for: " + strings.Join(names, ", ") + ". Run provider tools directly; no wrapper or phase ai exec is needed." + sessionRefreshNotice(health.refreshedAt, health.refreshReason) + modelTrafficNotice(health)
 	case health.starting:
 		return "Phase AI: proxy is starting. A Phase-managed provider command issued before it is ready fails with a credential error; retry it. Other work is unaffected."
+	case health.reason == "no_agent":
+		return "Phase AI: not running, because this machine is logged in to Phase with a personal or service account login and no Agent Workflow is set. Phase-managed credentials (Connections) are not available in this session; everything else works, and phase secrets and phase run keep working with that login. To use Phase AI, the human sets up an Agent in the Phase Console, then either logs this machine in as that Agent (phase auth --token-type agent) or sets its Workflow (phase ai enable --workflow <id>). If they don't want Phase AI here, phase ai disable, run in their own terminal, turns it off. Tell the human this once; do not substitute other credentials."
+	case health.reason == "console_without_agents":
+		return "Phase AI: not running, because the Phase Console this machine is logged in to does not support Phase AI Agents yet. Phase-managed credentials (Connections) are not available in this session; other work is unaffected. Whoever runs that Phase Console has to upgrade it before Phase AI can be used. If the human doesn't want Phase AI here until then, phase ai disable, run in their own terminal, turns it off. Tell the human this once; do not retry, substitute other credentials, or change Phase's settings."
 	case health.reason == "authentication":
 		return "Phase AI: unavailable because the Phase login is invalid or expired; run phase auth and give the human the link it prints, which they approve in a browser. Phase-managed provider commands fail until then, other work is unaffected. Do not substitute other credentials."
 	default:

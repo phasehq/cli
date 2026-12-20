@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/aiproxy"
+	"github.com/phasehq/cli/internal/airuntime"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 )
 
@@ -409,6 +412,34 @@ func TestInspectHookRuntimeAndStatusLines(t *testing.T) {
 	line := runtimeStatusLine(inspectHookRuntime(directory))
 	if !strings.Contains(line, "conn-1 (aws), analytics (postgres)") || strings.Contains(line, "capability") {
 		t.Fatalf("ready status = %q", line)
+	}
+}
+
+// A start that only a person can fix says why, in the status line and in the
+// failure a waiting hook reads, and is not retried.
+func TestAStartOnlyAPersonCanFixSaysWhy(t *testing.T) {
+	for _, c := range []struct {
+		err          error
+		reason, says string
+	}{
+		{fmt.Errorf("start: %w", airuntime.ErrNoAgent), "no_agent", "no Agent Workflow is set"},
+		{fmt.Errorf("config: %w", agentapi.ErrConsoleWithoutAgents), "console_without_agents", "does not support Phase AI Agents yet"},
+	} {
+		if got := hookFailureReason(c.err); got != c.reason {
+			t.Fatalf("%v names %q, want %q", c.err, got, c.reason)
+		}
+		if recycleRetryable(c.err) {
+			t.Fatalf("%s is retried", c.reason)
+		}
+		if got := hookFailureReason(hookRuntimeFailureError(c.reason)); got != c.reason {
+			t.Fatalf("the failure a waiting hook reads for %s names %q", c.reason, got)
+		}
+		directory := withHookRuntimeDirectory(t)
+		writeHookRuntimeFailure(hookRuntimeFailurePath(directory, "generation-one"), "generation-one", c.reason)
+		line := runtimeStatusLine(inspectHookRuntime(directory))
+		if !strings.Contains(line, c.says) || strings.Contains(line, "proxy unavailable") {
+			t.Fatalf("%s status = %q", c.reason, line)
+		}
 	}
 }
 

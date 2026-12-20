@@ -303,7 +303,7 @@ func savedKeyShare(userData *misc.AppKeyResponse) *string {
 func storeLoginToken(set func(accountID, token string) error, accountID, token string, insecureStorage bool) (inConfig bool, err error) {
 	if err := set(accountID, token); err != nil {
 		if !insecureStorage {
-			return false, fmt.Errorf("store the token in the system keystore: %w; if this machine has no keystore, rerun with --insecure-storage to store the token in plain text in the Phase config file", err)
+			return false, fmt.Errorf("store the token in the system keystore: %w. %s", err, keystoreFix())
 		}
 		return true, nil
 	}

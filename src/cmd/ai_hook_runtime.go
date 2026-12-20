@@ -331,9 +331,9 @@ func runAIRuntimeDaemon(cmd *cobra.Command, args []string) error {
 
 	runtimeInstance, err := hookNewRuntime()
 	if err != nil {
-		reason := "runtime"
-		if errors.Is(err, airuntime.ErrAuthenticationRequired) {
-			reason = "authentication"
+		reason := hookFailureReason(err)
+		if reason == "" {
+			reason = "runtime"
 		}
 		writeHookRuntimeFailure(failurePath, generation, reason)
 		appendLifecycleEvent(directory, "startup_failed", reason)
@@ -463,11 +463,11 @@ func runAIRuntimeDaemon(cmd *cobra.Command, args []string) error {
 		}
 
 		if !started && err != nil {
-			reason := "runtime"
-			if errors.Is(err, airuntime.ErrAuthenticationRequired) {
-				reason = "authentication"
-			} else if publishErr != nil {
+			reason := hookFailureReason(err)
+			if reason == "" && publishErr != nil {
 				reason = "state_publish"
+			} else if reason == "" {
+				reason = "runtime"
 			}
 			writeHookRuntimeFailure(failurePath, generation, reason)
 			appendLifecycleEvent(directory, "startup_failed", reason)
@@ -502,7 +502,7 @@ func withHookRuntimeLock(directory string, mutate func() error) error {
 }
 
 func recycleRetryable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, agentapi.ErrConsoleWithoutAgents) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, agentapi.ErrConsoleWithoutAgents) || errors.Is(err, airuntime.ErrNoAgent) {
 		return false
 	}
 	var apiErr *agentapi.Error

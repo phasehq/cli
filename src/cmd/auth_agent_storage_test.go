@@ -32,6 +32,25 @@ func TestStoreLoginTokenNeedsAKeystoreUnlessInsecureStorageIsChosen(t *testing.T
 	}
 }
 
+// A login that could not keep its token is refused before the Console is
+// asked for one, and is told both ways out; --insecure-storage lets it on.
+func TestALoginIsRefusedBeforeTheConsoleWhenNoKeystoreCanKeepIt(t *testing.T) {
+	t.Cleanup(gokeyring.MockInit)
+	gokeyring.MockInitWithError(errors.New("secret service unreachable"))
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("insecure-storage", false, "")
+	err := requireLoginKeystore(cmd)
+	if err == nil || !strings.Contains(err.Error(), "--insecure-storage") || !strings.Contains(err.Error(), keystoreFix()) {
+		t.Fatalf("err = %v, want the login refused with both ways out", err)
+	}
+	if err := cmd.Flags().Set("insecure-storage", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireLoginKeystore(cmd); err != nil {
+		t.Fatalf("--insecure-storage: %v", err)
+	}
+}
+
 // A personal or service login never falls back to the config file on its own:
 // a failed keystore write fails the login and leaves no token on disk.
 func TestSaveUserLoginRefusesPlainTextWithoutTheFlag(t *testing.T) {

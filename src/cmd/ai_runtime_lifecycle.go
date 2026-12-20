@@ -9,6 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/phasehq/cli/internal/agentapi"
+	"github.com/phasehq/cli/internal/airuntime"
 )
 
 // refreshNoticeWindow bounds how long after a recycle the hook keeps telling
@@ -102,7 +105,8 @@ func validLifecycleRecord(event, reason string) bool {
 	case "session_retry":
 		return reason == "backend_unavailable"
 	case "startup_failed":
-		return reason == "authentication" || reason == "fingerprint" || reason == "runtime" || reason == "state_publish"
+		return reason == "authentication" || reason == "no_agent" || reason == "console_without_agents" ||
+			reason == "fingerprint" || reason == "runtime" || reason == "state_publish"
 	case "daemon_stopped":
 		return reason == "shutdown" || reason == "fatal"
 	default:
@@ -188,8 +192,26 @@ func hookRuntimeFailureMessage(reason string) string {
 }
 
 func hookRuntimeFailureError(reason string) error {
-	if reason == "authentication" {
+	switch reason {
+	case "authentication":
 		return errRuntimeAuthenticationRequired
+	case "no_agent":
+		return airuntime.ErrNoAgent
+	case "console_without_agents":
+		return agentapi.ErrConsoleWithoutAgents
 	}
 	return errors.New(hookRuntimeFailureMessage(reason))
+}
+
+// hookFailureReason names a failed start that only a person can fix, or "".
+func hookFailureReason(err error) string {
+	switch {
+	case errors.Is(err, errRuntimeAuthenticationRequired), errors.Is(err, airuntime.ErrAuthenticationRequired):
+		return "authentication"
+	case errors.Is(err, airuntime.ErrNoAgent):
+		return "no_agent"
+	case errors.Is(err, agentapi.ErrConsoleWithoutAgents):
+		return "console_without_agents"
+	}
+	return ""
 }

@@ -149,6 +149,10 @@ func renderAIStatus(ctx context.Context) string {
 			out.WriteString("Proxy:       starting\n")
 		case health.reason == "authentication":
 			out.WriteString("Proxy:       stopped; the saved login was rejected (run phase auth)\n")
+		case health.reason == "no_agent":
+			out.WriteString("Proxy:       not running; no Agent has been set up for this login (set one up in the Phase Console, then phase auth --token-type agent, or phase ai enable --workflow <id>)\n")
+		case health.reason == "console_without_agents":
+			out.WriteString("Proxy:       not running; this Phase Console doesn't support Phase AI Agents yet, so it needs upgrading\n")
 		default:
 			out.WriteString("Proxy:       not running (starts on the next harness prompt or phase ai exec)\n")
 		}

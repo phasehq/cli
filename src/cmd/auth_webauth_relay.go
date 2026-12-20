@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -715,6 +716,27 @@ func webAuthDeviceKey(cmd *cobra.Command) *devicekey.Key {
 	return key
 }
 
+// requireLoginKeystore refuses a login whose token could not be kept, before
+// the Console is asked for one, unless --insecure-storage is set.
+func requireLoginKeystore(cmd *cobra.Command) error {
+	if insecureStorage, _ := cmd.Flags().GetBool("insecure-storage"); insecureStorage {
+		return nil
+	}
+	if err := loginKeystoreReachable(); err != nil {
+		return fmt.Errorf("the system keystore cannot be reached: %w. %s", err, keystoreFix())
+	}
+	return nil
+}
+
+// keystoreFix is what a person can do about a keystore that refused a login.
+func keystoreFix() string {
+	fix := "unlock the system keystore"
+	if goruntime.GOOS == "linux" {
+		fix = "install and start a Secret Service keystore, such as GNOME Keyring or KWallet"
+	}
+	return "To keep this login, " + fix + ", or rerun with --insecure-storage to store the token in plain text in the Phase config file."
+}
+
 // loginKeystoreReachable asks the system keystore for an item that is not
 // there: a keystore that answers "not found" can be reached.
 func loginKeystoreReachable() error {
@@ -758,10 +780,8 @@ func runRelayedWebAuth(cmd *cobra.Command, host string) error {
 	}
 	// The token goes to the system keystore. A machine without one is told
 	// now, before anyone is asked to approve a login that cannot be kept.
-	if insecureStorage, _ := cmd.Flags().GetBool("insecure-storage"); !insecureStorage {
-		if err := loginKeystoreReachable(); err != nil {
-			return fmt.Errorf("the system keystore cannot be reached: %w; if this machine has no keystore, rerun with --insecure-storage to store the token in plain text in the Phase config file", err)
-		}
+	if err := requireLoginKeystore(cmd); err != nil {
+		return err
 	}
 	ctx := cmd.Context()
 	if ctx == nil {
