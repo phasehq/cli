@@ -22,7 +22,9 @@
 // or the token that is its user, is indexed on its own too. Names, comments,
 // headers and the text as a whole are not. Structure (PEM armour, a token's
 // type prefix, a URL's scheme and host, a JWT's header and claims, chunks under
-// 2.8 bits per byte) never makes a partial match alone. A value under 12 bytes
+// 2.8 bits per byte, chunks of printable text with no digit and letters of one
+// case, and all of an http or https URL with no credential, query, fragment or
+// token in it) never makes a partial match alone. A value under 12 bytes
 // or 2.5 bits per byte is not indexed and is listed as unprotected; so are a
 // short JSON string or line, a URL with no credential, an email address and a
 // certificate. A value that stands whole in one of IndexOptions.Public is

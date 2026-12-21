@@ -386,7 +386,7 @@ func TestAPartialMatchIsWidenedByLessThanAChunk(t *testing.T) {
 	// The first chunk is found alone below, so it must not be one of the few
 	// that are too plain to count.
 	value := randomString(t, alnum, 256)
-	for entropy(value[:chunkSize]) < weakChunkEntropy {
+	for weakChunk([]byte(value[:chunkSize])) {
 		value = randomString(t, alnum, 256)
 	}
 	ix := build(t, secret{ID: "big", Value: value})

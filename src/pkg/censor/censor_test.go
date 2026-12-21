@@ -125,7 +125,7 @@ func everyChunkCounts(t testing.TB, alphabet string, n int) string {
 		value := randomString(t, alphabet, n)
 		plain := false
 		for at := 0; at+chunkSize <= n; at += chunkSize {
-			plain = plain || entropy(value[at:at+chunkSize]) < weakChunkEntropy
+			plain = plain || weakChunk([]byte(value[at:at+chunkSize]))
 		}
 		if !plain {
 			return value
@@ -166,34 +166,69 @@ func TestPartialLeaks(t *testing.T) {
 
 // A chunk too plain to count carries no partial match alone, so a piece of a
 // value is caught for certain from 23 bytes only where the chunk it holds whole
-// is not such a one. Random values have one about once in 140, and this is
-// what it does.
+// is not such a one: one of low entropy, which random values have about once
+// in 140, or one that reads as words do.
 func TestAPlainChunkCarriesNoPieceAlone(t *testing.T) {
-	plain := "aabbccaabbcc"
-	if entropy(plain) >= weakChunkEntropy {
-		t.Fatalf("the test's chunk has %.2f bits a byte", entropy(plain))
-	}
 	head, tail := fixedText("plain chunk head", alnum, 24), fixedText("plain chunk tail", alnum, 24)
 	for _, chunk := range []string{head[:12], head[12:], tail[:12], tail[12:]} {
-		if entropy(chunk) < weakChunkEntropy {
+		if weakChunk([]byte(chunk)) {
 			t.Fatalf("the test's chunk %s is plain too", chunk)
 		}
 	}
-	value := head + plain + tail
-	ix := build(t, secret{ID: "token", Value: value})
-	for offset := 0; offset+23 <= len(value); offset++ {
-		piece := value[offset : offset+23]
-		result := apply(ix, []byte("the value starts with "+piece+" and that's all"))
-		// The plain chunk is the third: a piece of 23 bytes holds it whole,
-		// and no other, from offset 13 to 24.
-		if alone := offset >= 13 && offset <= 24; alone != (len(result.Hits) == 0) {
-			t.Errorf("the piece at offset %d: %d hits", offset, len(result.Hits))
+	for _, plain := range []string{"aabbccaabbcc", "service-name"} {
+		if !weakChunk([]byte(plain)) {
+			t.Fatalf("the test's chunk %s counts", plain)
+		}
+		value := head + plain + tail
+		ix := build(t, secret{ID: "token", Value: value})
+		for offset := 0; offset+23 <= len(value); offset++ {
+			piece := value[offset : offset+23]
+			result := apply(ix, []byte("the value starts with "+piece+" and that's all"))
+			// The plain chunk is the third: a piece of 23 bytes holds it whole,
+			// and no other, from offset 13 to 24.
+			if alone := offset >= 13 && offset <= 24; alone != (len(result.Hits) == 0) {
+				t.Errorf("%s: the piece at offset %d: %d hits", plain, offset, len(result.Hits))
+			}
+		}
+		// With a chunk that counts beside it, and in the whole value, it is found.
+		for _, piece := range []string{value[12:36], value[24:48], value} {
+			if result := apply(ix, []byte("the value starts with "+piece+" and that's all")); len(result.Hits) != 1 || string(result.Out) != "the value starts with ph:secret:token and that's all" {
+				t.Errorf("%s: %d bytes of the value: %q", plain, len(piece), result.Out)
+			}
 		}
 	}
-	// With a chunk that counts beside it, and in the whole value, it is found.
-	for _, piece := range []string{value[12:36], value[24:48], value} {
-		if result := apply(ix, []byte("the value starts with "+piece+" and that's all")); len(result.Hits) != 1 || string(result.Out) != "the value starts with ph:secret:token and that's all" {
-			t.Errorf("%d bytes of the value: %q", len(piece), result.Out)
+}
+
+// Text that only begins as a stored URL, host name or name does is left as it
+// is. The value itself is replaced wherever it stands whole.
+func TestTextThatBeginsLikeAStoredNameIsLeftAlone(t *testing.T) {
+	ix := build(t,
+		secret{ID: "NEXTAUTH_URL", Value: "http://localhost:3000"},
+		secret{ID: "METRICS_URL", Value: "http://127.0.0.1:9090"},
+		secret{ID: "API_BASE_URL", Value: "https://api.acme.com/v1"},
+		secret{ID: "REDIS_HOST", Value: "production-database.internal.acme.com"},
+		secret{ID: "APP_NAME", Value: "customer-dashboard-service"},
+	)
+	for _, text := range []string{
+		"open http://localhost:8080/docs in the browser",
+		"the exporter listens on http://127.0.0.1:9100/metrics",
+		"curl https://api.github.com/repos/acme/app/pulls",
+		"run the production-deploy job after the production-docker image is built",
+		"the customer-dashboards table",
+	} {
+		if result := apply(ix, []byte(text)); len(result.Hits) != 0 || string(result.Out) != text {
+			t.Errorf("%q became %q", text, result.Out)
+		}
+	}
+	for text, want := range map[string]string{
+		"open http://localhost:3000/docs in the browser":   "open ph:secret:NEXTAUTH_URL/docs in the browser",
+		"scrape http://127.0.0.1:9090 every minute":        "scrape ph:secret:METRICS_URL every minute",
+		"call https://api.acme.com/v1/orders":              "call ph:secret:API_BASE_URL/orders",
+		"connect to production-database.internal.acme.com": "connect to ph:secret:REDIS_HOST",
+		"the customer-dashboard-service-worker pod":        "the ph:secret:APP_NAME-worker pod",
+	} {
+		if result := apply(ix, []byte(text)); string(result.Out) != want {
+			t.Errorf("%q became %q", text, result.Out)
 		}
 	}
 }

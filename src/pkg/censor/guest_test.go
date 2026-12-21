@@ -13,7 +13,7 @@ func strongValue(t testing.TB, n int) string {
 	for {
 		value, plain := randomString(t, alnum, n), false
 		for at := 0; at+chunkSize <= len(value); at++ {
-			plain = plain || entropy(value[at:at+chunkSize]) < weakChunkEntropy
+			plain = plain || weakChunk([]byte(value[at:at+chunkSize]))
 		}
 		if !plain {
 			return value

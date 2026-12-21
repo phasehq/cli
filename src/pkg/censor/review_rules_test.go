@@ -768,7 +768,7 @@ func TestOneThinChunkIsNoMatch(t *testing.T) {
 	// mark as too plain to count: twelve characters of hex often are.
 	from := func(form string) string {
 		for at := chunkSize; at+2*chunkSize < len(form); at += chunkSize {
-			if entropy(form[at:at+chunkSize]) >= weakChunkEntropy {
+			if !weakChunk([]byte(form[at : at+chunkSize])) {
 				return form[at:]
 			}
 		}

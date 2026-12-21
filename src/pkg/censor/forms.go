@@ -212,6 +212,8 @@ func weakMask(value string) []bool {
 			end = host + i
 		}
 		mark(0, end)
+	} else if strings.Contains(value, "://") && !strings.Contains(value, "@") && looksPublic(value) {
+		mark(0, len(value))
 	}
 	if !marked {
 		return nil

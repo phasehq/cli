@@ -277,7 +277,7 @@ func TestPiecesOfPairedForms(t *testing.T) {
 		hexValue = randomString(t, lowerHex, 96)
 		plain = false
 		for at := 0; at+24 <= len(hexValue); at += 24 {
-			plain = plain || entropy(hexValue[at:at+24]) < weakChunkEntropy
+			plain = plain || weakChunk([]byte(hexValue[at:at+24]))
 		}
 	}
 	ix := build(t, secret{ID: "hexkey", Value: hexValue})

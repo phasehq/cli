@@ -86,7 +86,7 @@ func TestChunksSharingALookupValueAreBothFound(t *testing.T) {
 	var first, second string
 	for first == "" {
 		chunk := randomString(t, alnum, chunkSize)
-		if entropy(chunk) < weakChunkEntropy+0.2 {
+		if entropy(chunk) < weakChunkEntropy+0.2 || weakChunk([]byte(chunk)) {
 			continue
 		}
 		at := key.roll([]byte(chunk)) >> 40

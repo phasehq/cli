@@ -281,7 +281,7 @@ func (b *entriesBuilder) addForm(part, value string, candidate rawForm, decoy []
 	}
 	for i := 0; i < n; i++ {
 		chunk := candidate.bytes[i*c : (i+1)*c]
-		if entropy(string(chunk)) < weakChunkEntropy || (decoy != nil && string(decoy[i*c:(i+1)*c]) == string(chunk)) {
+		if weakChunk(chunk) || (decoy != nil && string(decoy[i*c:(i+1)*c]) == string(chunk)) {
 			f.Weak[i/8] |= 1 << (i % 8)
 		}
 		b.scheme.appendLookup(&f, b.key.roll(chunk))
@@ -417,4 +417,24 @@ func validPart(part string) bool {
 		}
 	}
 	return true
+}
+
+// weakChunk reports a chunk that makes no partial match alone: one of low
+// entropy, or printable text with no digit and letters of one case.
+func weakChunk(chunk []byte) bool {
+	if entropy(string(chunk)) < weakChunkEntropy {
+		return true
+	}
+	lower, upper := false, false
+	for _, c := range chunk {
+		switch {
+		case c < 0x20 || c > 0x7e, c >= '0' && c <= '9':
+			return false
+		case c >= 'a' && c <= 'z':
+			lower = true
+		case c >= 'A' && c <= 'Z':
+			upper = true
+		}
+	}
+	return !(lower && upper)
 }

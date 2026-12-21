@@ -171,7 +171,7 @@ func held(value string, n int) bool {
 		for i := at; structure && i < at+chunkSize; i++ {
 			structure = mask[i]
 		}
-		if !structure && entropy(value[at:at+chunkSize]) >= weakChunkEntropy {
+		if !structure && !weakChunk([]byte(value[at:at+chunkSize])) {
 			return true
 		}
 	}
@@ -567,7 +567,7 @@ func TestBinaryGuaranteesOverGeneratedMessages(t *testing.T) {
 func TestBinaryPieceOfAValueIsHeldToItsChunks(t *testing.T) {
 	rest := fixedText("a piece of plain chunks", alnum, 24)
 	value := "aabbccaabbcc" + "ddeeffddeeff" + rest
-	if entropy(value[:12]) >= weakChunkEntropy || entropy(value[12:24]) >= weakChunkEntropy || entropy(rest[:12]) < weakChunkEntropy {
+	if !weakChunk([]byte(value[:12])) || !weakChunk([]byte(value[12:24])) || weakChunk([]byte(rest[:12])) {
 		t.Fatal("the test's chunks are not two plain ones and one that counts")
 	}
 	ix := build(t, secret{ID: "token", Value: value})
@@ -718,7 +718,7 @@ func TestBinaryExtentsEndAtCharacterEdges(t *testing.T) {
 		value = randomString(t, alnum, 48)
 		plain = false
 		for at := 0; at < len(value); at += chunkSize {
-			plain = plain || entropy(value[at:at+chunkSize]) < weakChunkEntropy+0.2
+			plain = plain || entropy(value[at:at+chunkSize]) < weakChunkEntropy+0.2 || weakChunk([]byte(value[at:at+chunkSize]))
 		}
 	}
 	ix := build(t, secret{ID: "k", Value: value})
@@ -1060,7 +1060,7 @@ func TestBinaryStringThatParsesAsAMessageStaysUTF8(t *testing.T) {
 		value = randomString(t, alnum, 48)
 		plain = false
 		for at := 0; at < len(value); at += chunkSize {
-			plain = plain || entropy(value[at:at+chunkSize]) < weakChunkEntropy+0.2
+			plain = plain || entropy(value[at:at+chunkSize]) < weakChunkEntropy+0.2 || weakChunk([]byte(value[at:at+chunkSize]))
 		}
 	}
 	ix := build(t, secret{ID: "k", Value: value})
