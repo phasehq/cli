@@ -464,11 +464,11 @@ func TestTransientRefreshFailureDoesNotEndTheProxy(t *testing.T) {
 		body   string
 		serves bool
 	}{
-		"the config changed while it was built": {http.StatusConflict, `{"error":{"code":"agent_config_changed","message":"Fetch the config again.","retryable":true,"details":{}}}`, false},
-		"the Console is unavailable":            {http.StatusServiceUnavailable, `{"error":{"code":"unavailable","message":"unavailable","retryable":true,"details":{}}}`, false},
+		"the config changed while it was built": {http.StatusConflict, `{"error":{"code":"agent_config_changed","message":"Fetch the config again.","retryable":true,"details":{}}}`, true},
+		"the Console is unavailable":            {http.StatusServiceUnavailable, `{"error":{"code":"unavailable","message":"unavailable","retryable":true,"details":{}}}`, true},
 		"rate limited":                          {http.StatusTooManyRequests, `{"error":{"code":"throttled","message":"slow down","retryable":true,"details":{}}}`, true},
 		"the Workflow is not this caller's":     {http.StatusForbidden, `{"error":{"code":"agent_workflow_forbidden","message":"forbidden","retryable":false,"details":{}}}`, false},
-		"an answer that is not JSON":            {http.StatusBadGateway, `<html>bad gateway</html>`, false},
+		"an answer that is not JSON":            {http.StatusBadGateway, `<html>bad gateway</html>`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var failing atomic.Bool

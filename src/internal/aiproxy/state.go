@@ -760,20 +760,21 @@ func (s *runtimeState) retiredEnvironmentValue(name string) (string, bool) {
 	return value, retired
 }
 
-// throttledConfigLifetime is how long a proxy keeps serving its config while
-// the Console turns its refreshes away for its rate limit.
-const throttledConfigLifetime = 2 * time.Minute
+// unconfirmedConfigLifetime is how long a proxy keeps serving its config while
+// its refreshes fail.
+const unconfirmedConfigLifetime = 2 * time.Minute
 
-// throttledWhileFresh reports a refresh the Console refused for its rate
-// limit while this proxy's config is still recent.
-func (s *runtimeState) throttledWhileFresh(err error) bool {
+// servesThrough reports a failed refresh that leaves a recent config in use:
+// one the Console could not answer, not one it refused this caller.
+func (s *runtimeState) servesThrough(err error) bool {
 	var apiErr *agentapi.Error
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests {
+	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
+		apiErr.StatusCode != http.StatusTooManyRequests && !apiErr.Retryable {
 		return false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return !s.validatedAt.IsZero() && time.Since(s.validatedAt) < throttledConfigLifetime
+	return !s.validatedAt.IsZero() && time.Since(s.validatedAt) < unconfirmedConfigLifetime
 }
 
 func (s *runtimeState) setUnhealthy() {

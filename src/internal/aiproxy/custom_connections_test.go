@@ -547,17 +547,13 @@ func TestFailedExtraRefreshLeavesTheSessionAsItWas(t *testing.T) {
 	if stop := refreshFromMonitor(context.Background(), state, false); stop || refreshes.Load() != 1 || state.availability() != nil {
 		t.Fatalf("an extra refresh that could not reach the Console changed the session: stop=%t availability=%v", stop, state.availability())
 	}
-	// The periodic refresh keeps deciding health exactly as before.
-	if stop := refreshFromMonitor(context.Background(), state, true); stop || state.availability() == nil {
-		t.Fatalf("the periodic refresh no longer marks an unvalidated session: stop=%t availability=%v", stop, state.availability())
-	}
 }
 
-// A periodic refresh the Console turns away for its rate limit keeps a config
-// it gave in the last two minutes; an older one goes unhealthy as before.
-func TestAThrottledRefreshKeepsARecentConfig(t *testing.T) {
+// A periodic refresh the Console could not answer keeps a config it gave in
+// the last two minutes; an older one goes unhealthy.
+func TestAFailedRefreshKeepsARecentConfig(t *testing.T) {
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
+		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer console.Close()
 	client, err := agentapi.NewClient(console.URL, durableTestToken(), console.Client())
@@ -565,16 +561,16 @@ func TestAThrottledRefreshKeepsARecentConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := controlRuntimeState(t, client, customConfigPayload(1,
-		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-throttled")
+		customConnectionPayload(customDecoyToken, customLiveToken)), "runtime-unconfirmed")
 	defer state.destroy()
 	if stop := refreshFromMonitor(context.Background(), state, true); stop || state.availability() != nil {
-		t.Fatalf("a throttled refresh dropped a recent config: stop=%t availability=%v", stop, state.availability())
+		t.Fatalf("a failed refresh dropped a recent config: stop=%t availability=%v", stop, state.availability())
 	}
 	state.mu.Lock()
-	state.validatedAt = time.Now().Add(-throttledConfigLifetime - time.Second)
+	state.validatedAt = time.Now().Add(-unconfirmedConfigLifetime - time.Second)
 	state.mu.Unlock()
 	if stop := refreshFromMonitor(context.Background(), state, true); stop || state.availability() == nil {
-		t.Fatalf("a throttled refresh kept an old config: stop=%t availability=%v", stop, state.availability())
+		t.Fatalf("a failed refresh kept an old config: stop=%t availability=%v", stop, state.availability())
 	}
 }
 

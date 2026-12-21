@@ -2015,9 +2015,11 @@ its command ends, or until the Console says its access is revoked.
   so in plain words. Nothing retries it; a member restores the access or the
   human signs in again, and the proxy is started again.
 - **Any other failure** (the Console cannot be reached, 409
-  `agent_config_changed`, a rate limit) is tried again at the next refresh.
-  After a periodic refresh that failed the proxy serves nothing until one
-  succeeds; `POST /v1/refresh` behaves the same.
+  `agent_config_changed`, a rate limit) is tried again at the next refresh;
+  `POST /v1/refresh` behaves the same. The proxy goes on serving the config it
+  has for two minutes after its last refresh that succeeded, then serves
+  nothing until one succeeds. A refusal that is not retryable (a 4xx other
+  than 429, such as 403 `agent_workflow_forbidden`) stops it serving at once.
 - **A config that changes what the proxy's processes were given** ends this
   start of the proxy, and the proxy is started again with the new config. The
   hook-owned daemon does so at once, as described under the manifest.
