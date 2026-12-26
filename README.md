@@ -165,7 +165,7 @@ See the [Phase AI docs](https://docs.phase.dev/cli/ai) for setup, access rules a
 
 ### Prerequisites
 
-- [Go](https://go.dev/dl/) 1.25 or later
+- [Go](https://go.dev/dl/) 1.26 or later
 
 ### Project structure
 
