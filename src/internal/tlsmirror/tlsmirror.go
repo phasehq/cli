@@ -1,29 +1,9 @@
 // Package tlsmirror opens a TLS connection whose ClientHello is a copy of one
-// a real client sent.
-//
-// Some model services accept only their own client. They look at the TLS
-// ClientHello (which cipher suites, extensions, groups and protocols it
-// offers, and in what order) and refuse requests that arrive over anything
-// else, Go's own TLS included. The Phase AI proxy still has to read that
-// traffic to remove secret values from it, so it cannot leave the client's
-// connection alone. For such a host it keeps the hello the client opened its
-// tunnel with and re-sends the inspected requests over connections that open
-// with the same hello: the service sees what that client would have sent it.
-//
-// It is used for the hosts flagged MirrorHello in the leak protection table
-// (internal/aiproxy/leak_hosts.go) and nowhere else. This file is the only
-// place in the tree that imports github.com/refraction-networking/utls, which
-// builds the hello; nothing else may import it.
-//
-// Only the shape of the hello is the client's. The random, the session id and
-// the key shares are new for every connection, the handshake is the proxy's
-// own, and the server's certificate is verified as crypto/tls verifies it. A
-// hello that cannot be copied exactly is refused, so the caller can leave
-// that connection to the client instead.
-//
-// A hello that offers to resume a session is never copied as it is. Fresh
-// rebuilds the hello that client sends on a connection that resumes nothing,
-// and that one is copied under the same exactness check.
+// a real client sent, for hosts that accept only their own client's TLS
+// (MirrorHello in internal/aiproxy/leak_hosts.go). Only the shape of the hello
+// is copied: the random, session id and key shares are new, and the server's
+// certificate is verified as crypto/tls does. A hello that cannot be copied
+// exactly is refused. Nothing else may import utls.
 package tlsmirror
 
 import (
@@ -32,7 +12,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"github.com/phasehq/cli/internal/tlskeylog"
 	"net"
 
 	utls "github.com/refraction-networking/utls"
@@ -138,7 +117,7 @@ func prepare(conn net.Conn, record []byte, serverName string, roots *x509.CertPo
 	// The configuration holds what verifies the server and nothing else; the
 	// rest of the connection's behaviour comes from the hello. utls keeps this
 	// very value and writes to it, so each connection has its own.
-	config = &utls.Config{ServerName: serverName, RootCAs: roots, KeyLogWriter: tlskeylog.Writer()}
+	config = &utls.Config{ServerName: serverName, RootCAs: roots}
 	client = utls.UClient(conn, config, utls.HelloCustom)
 	if err := client.ApplyPreset(spec); err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrNotCopied, err)

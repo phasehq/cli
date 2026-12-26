@@ -532,12 +532,12 @@ func TestWebAuthLinkKeyAndVerificationCodeVector(t *testing.T) {
 	}
 	sessionKeyHex := hex.EncodeToString(sessionKey.PublicKey())
 	machine := webAuthClient{Kind: "laptop", OS: "macOS", OSVersion: "27.2.1", Model: "MacBook Pro", Chip: "Apple M3 Max", Hostname: "not signed"}
-	binding := webAuthDeviceBinding(sessionKeyHex, 1765800000, "secure_enclave", machine, "Nimish\u2019s MacBook Pro")
-	want := "phase-webauth-device-v2\n" + sessionKeyHex + "\n1765800000\nsecure_enclave\nlaptop\nmacOS\n27.2.1\nMacBook Pro\nApple M3 Max\nNimish\u2019s MacBook Pro"
+	binding := webAuthDeviceBinding(sessionKeyHex, 1765800000, "secure_enclave", machine, "Ada\u2019s MacBook Pro")
+	want := "phase-webauth-device-v2\n" + sessionKeyHex + "\n1765800000\nsecure_enclave\nlaptop\nmacOS\n27.2.1\nMacBook Pro\nApple M3 Max\nAda\u2019s MacBook Pro"
 	if string(binding) != want {
 		t.Fatalf("device binding message = %q", binding)
 	}
-	if digest := sha256.Sum256(binding); hex.EncodeToString(digest[:]) != "22f9d620eaa7bfa57c1a8630d59bf79303f3fece86b732f3871e0ebd177d921b" {
+	if digest := sha256.Sum256(binding); hex.EncodeToString(digest[:]) != "213c0931acd125d2427e3678c9b9194edaf782a31df39d16ca9d7c281c72aaf7" {
 		t.Fatalf("device binding message SHA-256 = %x", digest)
 	}
 	if context := webAuthSealContext("console.example.com", "Zk3vN0qXh2s8Jc4LwP1tQg", "pss"); context != "phase-webauth-seal-v1\nconsole.example.com\nZk3vN0qXh2s8Jc4LwP1tQg\npss" {

@@ -18,30 +18,12 @@ import (
 
 // The secret guard on a GraphQL API.
 //
-// Every call to a GraphQL API is the same method to the same path; what it
-// does is in its document. A guard rule names fields that hand back a new
-// credential, and a request to the API's path is refused when it names one of
-// them anywhere: as a mutation, as a field read off whatever a mutation
-// returns, inside a fragment, under an alias. A field name cannot be escaped
-// or computed in a GraphQL document, so it is always there as written.
-//
-// The document is not parsed. Each place a server may take one from is
-// searched for the names as whole words: the query string, the body as sent,
-// every string of the body read as JSON, and every name and value of it read
-// as a form. A name in a comment or a string argument is refused too, which
-// costs a caller nothing it needs.
-//
-// A request the proxy cannot read this way is refused, not passed: a body that
-// is compressed, multipart, over the bound, in a charset other than UTF-8, or
-// meant as JSON and not JSON as this proxy reads it, and one that asks the
-// server to run a query it stored earlier ("persistedQuery"), since the
-// document is then not in the request.
-//
-// A GraphQL API may also take operations over a WebSocket (Railway on its
-// GraphQL path, GitLab on its cable path). A rule's pattern covers a
-// WebSocket opened on it as well: every message the client sends is held
-// until it is whole and searched the same way (GraphQLMessageBlocked), and
-// the caller ends the WebSocket over one that is refused.
+// A guard rule names fields that hand back a new credential, and a request that
+// names one anywhere is refused. The document is not parsed: the query string,
+// the body, and its JSON and form values are searched for whole words. A request
+// that cannot be read this way, or that runs a stored query, is refused. Messages
+// of a WebSocket opened on a rule's path are held and searched the same way
+// (GraphQLMessageBlocked).
 
 // A document is small, but its variables can carry a file's content.
 const maximumGraphQLInspectionBytes = int64(GraphQLInspectionLimit)

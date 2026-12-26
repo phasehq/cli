@@ -20,22 +20,11 @@ import (
 	"github.com/phasehq/cli/internal/tunnel"
 )
 
-// Linux has no one way to send the DNS for a few domains somewhere else, so there
-// are two, and which is used is read from the machine each time:
-//
-//   - systemd-resolved, where programs ask its stub: the domains are set on the
-//     tunnel's link, with the tunnel's resolver as that link's server. It is the
-//     twin of macOS's scoped resolver files, and goes when the link is reverted.
-//   - a plain /etc/resolv.conf, anywhere else: the tunnel's resolver is put first.
-//     It answers for the names Phase captures and passes every other question to
-//     the servers that were there. The lines Phase adds are marked, and only those
-//     are taken out again.
-//
-// "First" is enough where programs ask the servers in order, as glibc does. musl,
-// the C library of Alpine, asks every server at once and takes whichever answers
-// first, so there the other servers are set aside for as long as Phase's is in the
-// file: each is kept in a marked comment, which is where the engine reads them
-// from and what they are put back from.
+// How DNS for the captured domains is redirected depends on the machine and is
+// read each time: with systemd-resolved, on the tunnel's link; otherwise by
+// putting the tunnel's resolver first in /etc/resolv.conf, with marked lines so
+// only those are taken out again. musl asks every server at once, so there the
+// other servers are kept in marked comments while Phase's is in the file.
 type resolverMode int
 
 const (

@@ -175,25 +175,6 @@ func SameHost(a, b string) bool {
 	return strings.EqualFold(normalize(a), normalize(b))
 }
 
-func GetDefaultUserToken() (string, error) {
-	config, err := LoadConfig()
-	if err != nil {
-		return "", fmt.Errorf("config file not found. Please login with phase auth or supply a PHASE_SERVICE_TOKEN as an environment variable")
-	}
-	if config.DefaultUser == "" {
-		return "", fmt.Errorf("default user ID is missing in the config file")
-	}
-	for _, user := range config.PhaseUsers {
-		if user.ID == config.DefaultUser {
-			if user.Token == "" {
-				return "", fmt.Errorf("token for the default user (ID: %s) is not found in the config file", config.DefaultUser)
-			}
-			return user.Token, nil
-		}
-	}
-	return "", fmt.Errorf("default user not found in the config file")
-}
-
 func AddUser(user UserConfig) error {
 	config, err := LoadConfig()
 	if err != nil {

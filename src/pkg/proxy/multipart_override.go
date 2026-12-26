@@ -12,19 +12,11 @@ import (
 
 // A method override in a multipart body.
 //
-// Rack (Rails, and so GitLab), Laravel and Symfony run a POST as the method a
-// "_method" field names, and read that field from a multipart body wherever it
-// sits. They read the body more loosely than a strict parser does: Rack takes
-// multipart/mixed and multipart/related as it takes multipart/form-data, picks
-// a boundary out of a Content-Type a parser refuses, unescapes a quoted name
-// and names a part by its Content-ID when it has no other name; PHP reads
-// ".method" as "_method". So the body is not parsed here. It is searched for
-// part heads, and a head that may name the field counts as one.
-//
-// The first maximumMintingInspectionBytes are read before the call is judged,
-// and a field found there is a further method the call may run as. The rest is
-// searched as it is sent on, so an upload is never held or refused for its
-// size; a field that turns up there ends the request before that part leaves.
+// Rack, Laravel and Symfony run a POST as the method a "_method" field names,
+// and read multipart bodies loosely, so the body is searched for part heads and
+// not parsed. The first maximumMintingInspectionBytes are read before the call
+// is judged; the rest is searched as it is sent on, and a field found there ends
+// the request before that part leaves.
 
 // ErrLateMethodOverride ends a request body in which a "_method" field turned
 // up after the bytes the call was judged by.

@@ -297,22 +297,10 @@ func (h *Helper) serve(raw net.Conn) {
 
 // serveEngine takes an engine, or turns away a program that isn't one.
 //
-// Whoever attaches is sent this machine's traffic, so the helper has to know that
-// the attach, with the key and the port the traffic will go to, comes from its own
-// engine. What arrives on the connection the program opened can't tell it. The
-// system names the program that last used a socket, as it is at that moment: a
-// program can write an attach and then start the real engine in its own process
-// before the helper looks, or keep a copy of the connection and write on it while
-// the real engine holds the other copy.
-//
-// So nothing on that connection is believed but who is asking. The helper looks at
-// that program first. If it is the engine, the helper makes a connection of its own
-// and hands over one end, and reads the attach from that. Nothing was written to it
-// before the helper looked, and it accepts the attach only if the program that
-// wrote it is the very one it looked at: the same process, still running the same
-// program. A program that got hold of the channel some other way is another
-// process, and the engine never gives the channel away, nor writes on it what
-// another program asks for.
+// Whoever attaches is sent this machine's traffic, so nothing on the program's
+// own connection is believed but who is asking. The helper checks that program,
+// hands it one end of a new connection, and accepts the attach there only from
+// the same process still running the same program.
 func (h *Helper) serveEngine(raw net.Conn, conn *control.Conn, peers Peers) {
 	refuse := func(on *control.Conn, program Program, reason error) {
 		// One line, then none until the pause has passed, however many are refused

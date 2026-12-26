@@ -14,29 +14,11 @@ import (
 	"github.com/phasehq/cli/internal/remoteapi"
 )
 
-// An Agent is handed a secret's real value only because Phase replaces it in the
-// model traffic it reads. So before a command hands one out it asks whether Phase's
-// interception is working (POST /v1/interception), and the answer is yes when two
-// things hold.
-//
-// The proxy is in the path of the machine's traffic. A tunnel's engine knows it is
-// when the question itself arrived through the tunnel: the command sends it to the
-// control host with no proxy settings, as any program's traffic leaves, and only a
-// tunnel that is capturing carries it here. A proxy that phase ai run started an AI
-// tool behind is in that tool's path by how it was started. Any other proxy, the one
-// a harness's hooks keep running for one, is not: a harness is never started behind
-// it.
-//
-// And the proxy does not know of model traffic that is passing it unread, for the
-// tool the command runs under: a tool that keeps refusing the proxy's certificate
-// and is handed to its service as it came, one that sends its model traffic to a
-// service the proxy cannot read, one whose own service the proxy has no reader for
-// (the table lists its hosts as not read), or one that has just sent a model host
-// something the proxy could not read, where the host's rule counts that (countUnread). A
-// command no tool started is answered yes while the proxy is in the path, and told
-// which tools are passing unread.
-//
-// Nothing is asked of the command itself: not who started it, nor why.
+// An Agent is handed a secret's real value only while Phase reads the model
+// traffic, so a command asks first (POST /v1/interception). The answer is yes
+// when the proxy is in the path of the traffic (a capturing tunnel, or a tool
+// that phase ai run started) and knows of none that passes it unread for the
+// command's tool.
 
 const (
 	// Why interception is not working for a command. InterceptionNotInPath: this

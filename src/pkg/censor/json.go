@@ -90,19 +90,11 @@ func (ix *Index) RewriteJSON(body []byte, opts ScanOptions) ([]byte, *Report, er
 	return out, report, nil
 }
 
-// Providers sign or encrypt some of what they hand back, and the client sends
-// it again as it was: Anthropic checks a thinking block against its signature
-// and refuses an edited one, which breaks every later request of the session.
-// The provider wrote that text, so removing a value from it protects nothing.
-// Such strings are scanned so a finding is reported, and never changed.
-//
-// The exemption holds only where the providers put such text, because the same
-// keys anywhere else are a tool's or a user's own: the thinking, signature and
-// data strings of a thinking or redacted_thinking block that is an item of a
-// message's content (/messages/<n>/content/<m>), and an encrypted_content
-// string directly on an item of the input (/input/<n>/encrypted_content). A
-// tool result, a tool's input or metadata that merely looks the same is
-// scanned and rewritten like any other text.
+// Text the provider signed or encrypted is scanned and reported but never
+// changed: an edited thinking block breaks every later request of the session.
+// The exemption holds only where providers put such text: the strings of a
+// thinking block in a message's content (/messages/<n>/content/<m>), and
+// encrypted_content on an item of the input (/input/<n>/encrypted_content).
 var (
 	signedBlockTypes = map[string]bool{"thinking": true, "redacted_thinking": true}
 	signedBlockKeys  = map[string]bool{"thinking": true, "signature": true, "data": true}

@@ -21,7 +21,6 @@ import (
 	"github.com/phasehq/cli/internal/agentapi"
 	"github.com/phasehq/cli/internal/aiproxy"
 	"github.com/phasehq/cli/internal/airuntime"
-	"github.com/phasehq/cli/internal/tlskeylog"
 	"github.com/phasehq/cli/internal/tunnel"
 	"github.com/phasehq/cli/internal/tunnel/control"
 	"github.com/phasehq/cli/pkg/ai"
@@ -117,29 +116,8 @@ type Status struct {
 
 	// Routes are what is captured in place of everything, when less was asked for.
 	Routes []string `json:"routes,omitempty"`
-	// ReadTools are the tools whose model traffic is read, each with its model hosts.
-	// It's the proxy's own table, and says nothing about what any program did. What
-	// programs did is in Counts, as numbers only: a flow to a model host is counted
-	// as "read" for the host's own tool, "unread_not_tool" for any other program,
-	// "owner_lookup_failed" when the program couldn't be found in time,
-	// "unread_other_user" when it runs as another user (also counted for a
-	// Connection's flow, which then gets no credential), "unread_phase_proxy" when
-	// it is one of Phase's own proxies, which already put on their own credentials
-	// (for a Connection's flow too), "connection_owner_unknown"
-	// for a Connection's flow that got none because its program wasn't found,
-	// "connection_other_site" for a flow to a Connection host's address whose
-	// hello named a site no Connection has,
-	// "unread_no_peer_rule" when the peer it came from has no way to name its tool,
-	// "unread_no_proxy" when the proxy couldn't take it, "unread_not_noted" when
-	// the proxy couldn't be told whose it was, and "unread_by_proxy" when the proxy
-	// took it and only relayed it, as it does for a while when the tool keeps
-	// refusing its certificate at that host. All but the first leave the flow
-	// unread. "proxy_not_noted" is a Connection's flow that went to the proxy for its
-	// credential without that word, and was read for nobody. "unread_no_hello" is a
-	// flow to port 443 whose TLS hello didn't come in time: its host was never
-	// known, so it went on unread whichever host that was. "udp_443_refused"
-	// counts the datagrams to port 443 that were refused while everything is
-	// captured, so that a program speaking HTTP/3 falls back to TCP.
+	// ReadTools are the tools whose model traffic is read, each with its model
+	// hosts. It is the proxy's table, not what any program did: Counts says that.
 	ReadTools map[string][]string `json:"readTools,omitempty"`
 }
 
@@ -259,7 +237,7 @@ func Run(ctx context.Context, cfg Config) error {
 	transport := upstream.Transport()
 	if cfg.UpstreamRootCAs != nil {
 		transport.TLSClientConfig.RootCAs = cfg.UpstreamRootCAs
-		proxy.UpstreamTLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.UpstreamRootCAs, KeyLogWriter: tlskeylog.Writer()}
+		proxy.UpstreamTLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.UpstreamRootCAs}
 	}
 	proxy.Transport = transport
 	proxy.DialContext = upstream.DialContext

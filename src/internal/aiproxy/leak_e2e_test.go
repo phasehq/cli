@@ -241,6 +241,49 @@ func anthropicBody(content string) []byte {
 	return body
 }
 
+// A chunked body states no length: one that ends is read whole, and one that
+// stalls is sent on as it came and reported.
+func TestChunkedBodyIsReadWholeOrReportedAsUnread(t *testing.T) {
+	rig := newLeakRig(t, leakModeCensor)
+	registerLeakValues(t, rig.guard, map[string]string{"stripe": leakSecretOne})
+	client := rig.client(rig.phaseRoots)
+	send := func(body io.Reader) int {
+		request, _ := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", body)
+		request.Header.Set("Content-Type", "application/json")
+		return doRequest(t, client, request)
+	}
+	original := anthropicBody("the key is " + leakSecretOne)
+	if status := send(io.MultiReader(bytes.NewReader(original[:10]), bytes.NewReader(original[10:]))); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	if got := rig.lastReceived().body; bytes.Contains(got, []byte(leakSecretOne)) || !bytes.Contains(got, []byte("ph:secret:stripe")) {
+		t.Fatalf("a chunked body was not read whole: %q", got)
+	}
+
+	idle := leakBodyIdle
+	leakBodyIdle = 50 * time.Millisecond
+	defer func() { leakBodyIdle = idle }()
+	reader, writer := io.Pipe()
+	go func() {
+		_, _ = writer.Write(original[:10])
+		time.Sleep(500 * time.Millisecond)
+		_, _ = writer.Write(original[10:])
+		_ = writer.Close()
+	}()
+	if status := send(reader); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	if got := rig.lastReceived().body; !bytes.Equal(got, original) {
+		t.Fatalf("a body that stalled arrived changed: %q", got)
+	}
+	for _, event := range rig.leakEvents(2) {
+		if event.Outcome == outcomeUnread && event.Reason == leakReasonStreamed {
+			return
+		}
+	}
+	t.Fatal("a body that stalled was not reported as unread")
+}
+
 func gzipBytes(t *testing.T, data []byte) []byte {
 	t.Helper()
 	var buffer bytes.Buffer
@@ -1014,7 +1057,7 @@ func TestLeakProtectionRegistrationRoundTrip(t *testing.T) {
 	// A client of another session cannot register: the proxy wants its
 	// capability.
 	environment["HTTPS_PROXY"] = strings.Replace(rig.proxyURL.String(), "runtime-test", "another-capability", 1)
-	if _, err := leakguard.Register(context.Background(), []leakguard.Value{{Type: "secret", ID: "x", Value: leakSecretOne}}); err == nil {
+	if _, err := leakguard.Locate()[0].Register(context.Background(), []leakguard.Value{{Type: "secret", ID: "x", Value: leakSecretOne}}); err == nil {
 		t.Fatal("a registration with the wrong capability succeeded")
 	}
 }

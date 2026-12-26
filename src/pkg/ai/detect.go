@@ -21,8 +21,7 @@ func SetAgentLogin(active bool) { agentLogin.Store(active) }
 func AgentLogin() bool { return agentLogin.Load() }
 
 // IsAIAgent returns true if the CLI is being invoked by a known AI coding agent.
-// WARNING: This is not a realiable way to detect if an AI is calling the CLI. Certain AI agents like VSCode don't seem to be wrapping. Inside threats could easily bypass this by stripping execution env var configs.
-// https://x.com/nimishkarmali/status/2035246459290099876
+// This is a best effort: some agents set no variable, and any can unset theirs.
 // Checks for:
 //   - CLAUDECODE=1 (Claude Code)
 //   - CURSOR_AGENT=1 (Cursor)

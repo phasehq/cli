@@ -56,9 +56,6 @@ func TestLiveEntriesAreTheirPrincipalsBesideItsStoredOnes(t *testing.T) {
 	if _, report := ix.Redact([]byte(hexKey)); report.Inventory != 1 || len(report.Findings) != 1 {
 		t.Fatalf("one value found once is reported as %+v", report)
 	}
-	if !ix.namesID("secret", "key-id") {
-		t.Fatal("the id of a value held under the live key is not one the index writes")
-	}
 	// Another principal's stored value is as it was: whole, by its type.
 	theirs := randomString(t, lowerHex, 64)
 	withheld, _ := IndexValue(another, "secret", "theirs", theirs)
@@ -219,9 +216,4 @@ func BenchmarkApply1MBLiveAndStored(b *testing.B) {
 func BenchmarkApply10MBLiveAndStored(b *testing.B) {
 	ix, secrets := heldIndex(b, true, true)
 	benchmarkApplyWith(b, ix, secrets, 10<<20, false)
-}
-
-func BenchmarkRewriteBinary1MBLiveAndStored(b *testing.B) {
-	ix, secrets := heldIndex(b, true, true)
-	benchmarkBinaryWith(b, ix, secrets, 1<<20, true)
 }

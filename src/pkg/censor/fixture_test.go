@@ -11,8 +11,7 @@ import (
 )
 
 // TestFixtureEndToEnd sends every file of the fake-secret repository through the
-// index as a tool result, and checks what is left with the independent verifier:
-// the run the lab did, without a harness or a network.
+// index as a tool result, and checks what is left with the independent verifier.
 func TestFixtureEndToEnd(t *testing.T) {
 	fixture := censortest.NewFixture()
 	var secrets []secret

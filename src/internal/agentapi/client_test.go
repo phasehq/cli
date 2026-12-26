@@ -1084,7 +1084,7 @@ func TestConnectionAgentEnvironmentRedactsItsDecoys(t *testing.T) {
 // the token: it is marked, and it keeps the Console's sentence, which says
 // what to do. Any other 401 is left exactly as it was.
 func TestAPIErrorMarksARefusedDeviceProof(t *testing.T) {
-	const sentence = `This token is pinned to the device "Lab Mac" and only works with the Phase CLI on that device. Run "phase auth" on this machine to log in again.`
+	const sentence = `This token is pinned to the device "Office Mac" and only works with the Phase CLI on that device. Run "phase auth" on this machine to log in again.`
 	body := []byte(`{"detail":` + strconv.Quote(sentence) + `,"error":` + strconv.Quote(sentence) + `}`)
 
 	for name, challenge := range map[string]string{

@@ -37,19 +37,6 @@ type leakHostRule struct {
 	// a copy of the ClientHello the client sent, never with Go's own; a
 	// connection whose hello cannot be copied is passed through unread.
 	MirrorHello bool `json:"mirrorHello,omitempty"`
-	// HTTP2 says the host's clients may speak HTTP/2. When no Connection
-	// covers the host its tunnel is answered with h2 as well as http/1.1 and
-	// served as the client chooses. A client that offers h2 alone has no
-	// other way: answered with http/1.1 only, it gives up.
-	HTTP2 bool `json:"http2,omitempty"`
-	// Connect says the host's API is Connect over protobuf. A body of type
-	// application/proto, and each message of an application/connect+proto
-	// stream, is then a protobuf message: it is read field by field and what
-	// is found is overwritten where it sits, since no length in it may
-	// change. Such a call carries conversation content whatever its path.
-	// Any other body there is overwritten in place too unless its type says
-	// text or JSON, and nothing found in a body stops a request.
-	Connect bool `json:"connect,omitempty"`
 	// CountUnread says that what goes to this host without being read counts
 	// against the tool that sent it, as a connection handed on unread does:
 	// for unreadPeriod afterwards the tool's model traffic is not known to be

@@ -1,19 +1,7 @@
 // Package leakguard registers secret values the CLI is about to hand out with
-// the leak protection of every running Phase AI proxy. It indexes each value
-// locally with a proxy's key and sends only keyed hashes; the proxy then
-// replaces the value with ph:<type>:<id> wherever it appears in model traffic.
-// The type and the id are the caller's and nothing of a proxy's key goes into
-// them, so a value has the same placeholder at every proxy that knows it.
-//
-// The proxies are found through an ordered list of sources: the session a
-// command runs in names its proxy in the environment, and other sources find
-// one that runs on the machine. Each reads model traffic the others do not
-// see, so a value is registered with every one that is found, one after
-// another. When no source finds one the package does nothing and makes no
-// call, unless the environment still carries the session's marker: a
-// registration then fails, as it does when the session's proxy is down. A
-// source can also say its proxy is restarting; a registration then waits for
-// it, for Timeout in all.
+// the leak protection of every running Phase AI proxy. Values are indexed
+// locally and only keyed hashes are sent. With no proxy running it does nothing,
+// except inside a Phase AI session, where a registration then fails.
 package leakguard
 
 import (
@@ -247,25 +235,10 @@ func (t *turns) next() (allowed time.Duration, limited bool) {
 // by the model unless the proxy removes it.
 func (p Proxy) InSession() bool { return p.Source == SourceSession }
 
-// Locate returns every proxy to register with, in the order of the sources:
-// each one a source finds, or says is restarting. Inside a session the
-// session's own proxy is the first of them. None means no proxy runs.
-//
-// Every source is asked each time, the session's or not: a proxy that runs on
-// the machine reads the model traffic of tools the session's proxy never
-// sees, and a value handed out in the session can reach those too. A proxy
-// two sources find is one proxy, and is returned once, as the earlier
-// source's: a shell that loads the environment of the proxy the harness hooks
-// keep running has that proxy as its session's own.
-//
-// A session whose environment kept the marker and lost the proxy is still a
-// session: what a command hands out there is in front of the model. When no
-// source finds a proxy for it, it is returned as the session's proxy with no
-// address, so a registration fails as it does for a session whose proxy is
-// down, and is not taken for a shell outside any session.
-//
-// The proxies returned were found together, and share the time one command
-// spends registering (Proxy.Register).
+// Locate returns every proxy to register with, each once, in the order of the
+// sources. Inside a session the session's own proxy is the first. A session
+// whose environment lost its proxy gets one with no address, so a registration
+// fails instead of passing for a shell outside any session.
 func Locate() []Proxy {
 	sourcesMu.RLock()
 	ordered := sources
@@ -356,25 +329,6 @@ var (
 	cachedKeys = map[keyFor]handedKey{}
 )
 
-// Register protects values with the leak protection of every proxy Locate
-// finds, one after another. It does nothing when none is found, or when there
-// is nothing to protect. What it returns is what the first of them came to,
-// which inside a session is the session's own proxy; a caller that has to
-// know of each registers with the proxies Locate returns itself.
-func Register(ctx context.Context, values []Value) (Result, error) {
-	var (
-		result Result
-		failed error
-	)
-	for index, proxy := range Locate() {
-		registered, err := proxy.Register(ctx, values)
-		if index == 0 {
-			result, failed = registered, err
-		}
-	}
-	return result, failed
-}
-
 // registration is one POST: entries and, for each, what its id is and, from a
 // command handed a live key, its value's entries under that.
 type registration struct {
@@ -383,27 +337,11 @@ type registration struct {
 	kinds   []string
 }
 
-// Register protects values with this proxy's leak protection. It never sends
-// a value: the proxy receives keyed hashes only.
-//
-// When nothing listens at the proxy's address, or its source has not found it
-// yet, and the source says the proxy is restarting, Register waits for it: it
-// asks the source again every few milliseconds and registers once the proxy
-// is back. The wait is Timeout in all, counted from the first look, so the
-// dials that found nothing listening are part of it, and the last of them is
-// cut short where the wait ends. If the proxy is not back in time the error
-// is ErrRestarting. A source that says nothing of the kind leaves
-// ErrNotListening, after one dial.
-//
-// The proxies one Locate found are registered with one after another, and a
-// command must not wait on each of them in turn as long as it would on one.
-// So only the first registration with any of them has the bounds above. Each
-// one after it has what is left of Timeout since the first began, for its
-// wait and its calls together, and never less than one dial timeout. Its dial
-// is given at most half of what it has: it is then the dial that runs out
-// first, and is seen to, so nothing listening is still told from a proxy that
-// did not answer. A proxy that runs answers in a fraction of either. Indexing
-// is local work and is not counted.
+// Register protects values with this proxy's leak protection. It sends keyed
+// hashes only. It waits up to Timeout for a proxy that is restarting, and then
+// returns ErrRestarting; when nothing listens it returns ErrNotListening. The
+// proxies one Locate found share that time, and each later one still gets at
+// least one dial timeout.
 func (p Proxy) Register(ctx context.Context, values []Value) (Result, error) {
 	values = protectable(values)
 	if len(values) == 0 {

@@ -15,22 +15,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Linux has no code signature for the helper to compare, as it compares one on a
-// Mac. What it has is a group.
-//
-// The helper's copy of Phase is root's, and belongs to a group that has no
-// members, with the set-group-ID bit. The kernel gives a process started from
-// that file the group, and only when the start is a clean one: not while another
-// program traces it, not after "no new privileges", not inside a user namespace
-// of the user's own making. Every run of the copy gives the group up at once
-// (package group), except the engine, which keeps it as its saved group and
-// nothing more.
-//
-// The engine then says so with each message it sends: the kernel passes a
-// sender's credentials along with a message, and lets a process name only a
-// group it holds. That is what the helper checks. No other program of the user's
-// can name the group, and while the engine holds it the kernel lets none of them
-// trace the engine or read its memory, because their groups aren't the engine's.
+// Linux has no code signature to compare, so the helper uses a group. Its copy of
+// Phase is root's, set-group-ID, and belongs to a group with no members. The
+// engine keeps that group as its saved group and names it in the credentials the
+// kernel passes with each message, which no other program of the user's can do.
 
 // watchedConn is a connection the helper reads, which remembers whose credentials
 // came with what it read. The kernel never joins what two programs wrote into one

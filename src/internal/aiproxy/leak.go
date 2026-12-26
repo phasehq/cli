@@ -797,24 +797,10 @@ func (g *leakGuard) inspects(flow FlowContext, host string, port int) *leakHostM
 // number of subdomains.
 const maxRememberedHosts = 256
 
-// Handshake pass-through windows. A client that will not complete TLS with the
-// proxy's certificate would otherwise fail on every attempt, so after two
-// refusals in a row its CONNECTs to that host are passed through unread for a
-// while, longer each time it refuses again. A window is a period in which
-// nothing is inspected, so it is kept narrow:
-//   - only a refusal counts: the client answered the certificate with a TLS
-//     certificate alert. A dropped connection, a reset, a timeout or bytes
-//     that are not TLS say nothing about the certificate, and any process
-//     could send them to open a window;
-//   - it is per tool and host: one host's refusals say nothing about
-//     another's, and one tool's refusals say nothing about another tool on
-//     the same host;
-//   - it is the client's that refused, told apart by its TLS hello (see
-//     leak_hello.go): the key of a connection whose hello was read holds the
-//     hello's fingerprint, and the tool's other clients are still read;
-//   - one refusal is not enough, because a client can give up on one
-//     connection for reasons of its own;
-//   - a handshake that succeeds clears it.
+// Handshake pass-through windows. After two refusals of the proxy's certificate
+// in a row, a client's CONNECTs to that host pass through unread for a while,
+// longer each time. Only a TLS certificate alert counts as a refusal, a window
+// covers one tool, host and TLS hello, and a handshake that succeeds clears it.
 const (
 	handshakeBypassFirst = 20 * time.Second
 	handshakeBypassMax   = 10 * time.Minute

@@ -13,7 +13,7 @@ import (
 
 // EntriesVersion is the matching scheme IndexValue writes: the current one.
 // Entries of every scheme in SupportedSchemes are read and matched. The
-// package documentation says what a scheme version covers and when it changes.
+// package documentation says when a scheme version changes.
 const EntriesVersion = 2
 
 const (

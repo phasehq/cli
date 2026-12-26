@@ -16,29 +16,12 @@ import (
 	"github.com/phasehq/cli/internal/tlsmirror"
 )
 
-// Some model services accept only their own client's TLS: a request re-sent
-// over Go's TLS is refused. For a host the table flags MirrorHello the proxy
-// re-sends inspected requests over connections that open with a copy of the
-// ClientHello the client itself sent (package tlsmirror).
-//
-// A client that holds a session with the service offers to resume it. That
-// offer is never copied: the session is the client's, not the proxy's. The
-// proxy copies the hello that client sends when it has no session instead,
-// and answers the client's own hello with a full handshake, which is what any
-// server does that does not take a ticket. Without that, one connection that
-// went through unread would leave the client with the service's ticket, and
-// every later connection would offer it and go through unread too.
-//
-// It has to decide before it terminates the client's TLS, a technique known
-// as peek and splice: read the client's hello, open the upstream connection
-// with the copy, and only then answer the hello with the proxy's certificate.
-// Until that answer the client's TLS has seen nothing of the proxy, so
-// whenever the copy cannot be made or the service does not take it, the
-// client's connection is handed to the service as it is, unread.
-//
-// This is for a host no Connection covers. A Connection's own host is always
-// terminated: its requests carry a decoy that only the proxy can exchange, so
-// there is nothing to gain from handing its tunnel over.
+// Some model services accept only their own client's TLS. For a host the table
+// flags MirrorHello, inspected requests are re-sent over connections that open
+// with a copy of the client's ClientHello (package tlsmirror). The upstream
+// connection is opened before the client's hello is answered, so when the copy
+// cannot be made the client's connection is handed on as it is, unread. A
+// resumption offer is never copied. A Connection's own host is always terminated.
 
 const (
 	// mirrorHelloTimeout is how long a client may take to send its hello once
@@ -410,9 +393,6 @@ func (p *httpProxy) passThroughUnread(ctx context.Context, client net.Conn, read
 // that was passed through unread, and why. It says nothing of what the
 // connection carried: the proxy did not read it.
 func (p *httpProxy) noteUnreadTunnel(host string, port int, match *leakHostMatch, reason string) {
-	if p.observe != nil {
-		p.observe(leakObservation{host: host, connection: reason})
-	}
 	p.reportUnreadTunnel(host, port, match, reason)
 }
 

@@ -8,8 +8,7 @@ import (
 )
 
 // A scheme is one way of turning a value into Entries and of matching them:
-// see "Matching schemes" in the package documentation for what a version
-// covers. Entries name their scheme in Version, and an Index matches every
+// see the package documentation for when it changes. Entries name their scheme in Version, and an Index matches every
 // scheme listed here side by side, so entries stored under an older scheme
 // keep working beside those of the current one.
 //

@@ -75,8 +75,8 @@ func TestIndexValueChecksIdentifiers(t *testing.T) {
 	}
 }
 
-// splitCorpus is the lab's test material: the fake-secret repository, 300
-// values of mixed shapes, and the requests the lab's tests sent.
+// splitCorpus is the fake-secret repository, 300 values of mixed shapes, and
+// requests that hold them.
 func splitCorpus(t *testing.T) ([]secret, [][]byte) {
 	fixture := censortest.NewFixture()
 	secrets := manySecrets(t, 300)
@@ -187,7 +187,7 @@ func scanBoth(ix *Index, payload []byte) ([]byte, *Report) {
 	return out, report
 }
 
-// representativeValues are the shapes the lab met.
+// representativeValues are common shapes of a secret.
 func representativeValues(t *testing.T) []secret {
 	gcp, _ := gcpKey(t)
 	return []secret{

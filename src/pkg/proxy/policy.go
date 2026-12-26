@@ -15,28 +15,12 @@ import (
 
 // Access policy enforcement.
 //
-// A policy lives on the Connection and says which calls
-// are allowed, need a member's approval (ask), or are blocked. The proxy
-// evaluates it for every request it would inject a credential into, before
-// the credential is swapped in or attached:
-//
-//  1. Classify the call (ClassifyCall) by its HTTP method alone, on every HTTP
-//     Connection, AWS included. A request that could run as something else
-//     gets that as a further candidate: a method named by a method override,
-//     an update for a protocol upgrade, whose traffic the proxy does not see,
-//     and a create for an AWS request that names an action without being the
-//     POST an action is sent as.
-//  2. The secret guard runs first and is not part of this file's evaluation:
-//     a credential-minting call never reaches it (see minting.go).
-//  3. Every rule that matches is collected and the strongest effect wins:
-//     block, then ask, then allow. With no matching rule the policy's default
-//     applies.
-//  4. An ask is turned into an allow by a temporary allow that matches the
-//     call and has not expired. Expiry is read from the clock on every call.
-//     A temporary allow never changes a block.
-//
-// A Connection without a policy, or with one that only allows, is not
-// evaluated at all and behaves exactly as it did before policies existed.
+// A policy lives on the Connection and says which calls are allowed, need a
+// member's approval (ask), or are blocked. It is evaluated before a credential
+// is swapped in or attached, and after the secret guard (minting.go). A call is
+// classified by its method, and by any other method it could run as. The
+// strongest matching rule wins: block, ask, allow. A temporary allow that has
+// not expired turns an ask into an allow and never changes a block.
 
 var percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 

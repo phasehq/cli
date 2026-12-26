@@ -134,9 +134,6 @@ func TestAMachineWithNoKeyHasNone(t *testing.T) {
 	if _, err := store.Load(); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Load = %v, want ErrNotFound", err)
 	}
-	if store.Exists() {
-		t.Fatal("a machine with no key file was said to have a device key")
-	}
 	if _, err := (Store{}).Load(); err == nil {
 		t.Fatal("a store with no directory loaded a key")
 	}
@@ -195,7 +192,7 @@ func TestSoftwareKeyIsKeptInTheKeyringAndReused(t *testing.T) {
 		t.Fatalf("second LoadOrCreate: created = %v, err = %v", created, err)
 	}
 	loaded, err := store.Load()
-	if err != nil || loaded.PublicKeyHex() != publicHex || !store.Exists() {
+	if err != nil || loaded.PublicKeyHex() != publicHex {
 		t.Fatalf("Load: %v", err)
 	}
 	signsAndVerifies(t, loaded)

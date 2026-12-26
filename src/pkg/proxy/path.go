@@ -104,15 +104,10 @@ func trimPathParams(value string) string {
 	return strings.Join(segments, "/")
 }
 
-// loosePathMatch compares a path.Match pattern with a request path the way
+// loosePathMatchWithin compares a path.Match pattern with a request path the way
 // looseGlobMatch does, in every spelling a server may route the path as (see
 // looseSpellings). It is for the fixed path tables that name one operation of
-// a service.
-func loosePathMatch(pattern, requestPath string) bool {
-	return loosePathMatchWithin(pattern, requestPath, false)
-}
-
-// loosePathMatchWithin is loosePathMatch, and with under set it also matches a
+// a service. With under set it also matches a
 // path that lies under one the pattern matches: the pattern is compared with
 // as many leading segments as it has itself.
 func loosePathMatchWithin(pattern, requestPath string, under bool) bool {
@@ -178,7 +173,7 @@ func looseSpellings(requestPath string) []string {
 	return spellings
 }
 
-// guardPathMatch is loosePathMatch for a request, also tried with each path
+// guardPathMatch is loosePathMatchWithin for a request, also tried with each path
 // segment decoded on its own: GitLab and others take "group%2Fproject" as one
 // segment, and an encoded slash must not carry a call past a rule.
 func guardPathMatch(pattern string, requestURL *url.URL) bool {

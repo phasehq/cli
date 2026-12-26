@@ -53,15 +53,6 @@ func powerShellQuoteEscape(value string) string {
 	return builder.String()
 }
 
-// windowsExecutableForms lists the spellings of executable in a rendered command.
-func windowsExecutableForms(executable string) []string {
-	forms := []string{executable, strings.ReplaceAll(executable, `\`, "/"), powerShellQuoteEscape(executable)}
-	if short, err := shortPathName(executable); err == nil {
-		forms = append(forms, strings.ReplaceAll(short, `\`, "/"))
-	}
-	return forms
-}
-
 // windowsShellPlainWord reports a word every shell passes through unchanged.
 func windowsShellPlainWord(word string) bool {
 	if word == "" || word[0] == '~' {

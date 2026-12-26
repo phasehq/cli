@@ -148,19 +148,11 @@ func nameEnd(data []byte, end int) int {
 	return i
 }
 
-// What a name says of its value when it runs on past the keyword. secretName
-// holds the name of a secret, token_file a path, tokenizer_name a model and
-// authDomain a host: none is the secret, and each is random enough to be taken
-// for one. The word right after the keyword decides, whichever way the name is
-// written (secretName, secret_name, SECRET-NAME, tokenizer), and so does the
-// word the name ends on when it is one that names a label rather than a place
-// (AUTH0_CLIENT_ID, password_policy_name): a name's last word is what the value
-// is. A place can still hold a credential, as a database URL does, so those
-// words count only right after the keyword, and a URL with a password in it
-// is taken under any name (AUTH_URL=https://admin:...@host).
-//
-// Anything else is still a secret's name: secretKey, tokenValue,
-// SECRET_KEY_BASE, API_TOKEN_SECRET, passwordHash.
+// What a name says of its value when it runs on past the keyword: secretName
+// holds a name, token_file a path and authDomain a host, none of them a secret.
+// The word right after the keyword decides, and so does the last word when it
+// names a label (AUTH0_CLIENT_ID). A URL with a password in it is taken under
+// any name. Anything else is a secret's name: secretKey, API_TOKEN_SECRET.
 var (
 	wordsAfterKeyword = map[string]bool{
 		"name": true, "ref": true, "izer": true, "domain": true, "row": true, "id": true, "type": true, "file": true,

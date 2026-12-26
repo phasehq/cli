@@ -239,12 +239,6 @@ func TestTextAfterADataURIIsRead(t *testing.T) {
 	if r := apply(ix, modelRequest(image)); r.Changed || r.Report.SkippedBinary != 1 {
 		t.Errorf("an image alone: changed %v, %d skipped", r.Changed, r.Report.SkippedBinary)
 	}
-	// A field of a protobuf message is held to the same.
-	message := protoString(nil, 1, []byte(image+" password "+password))
-	out, report := ix.RewriteBinary(message, ScanOptions{})
-	if bytes.Contains(out, []byte(password)) || report.Inventory != 1 || len(out) != len(message) {
-		t.Errorf("text after an image in a message: %d found", report.Inventory)
-	}
 }
 
 // One call inflates only so much. A string scanned once that budget was spent

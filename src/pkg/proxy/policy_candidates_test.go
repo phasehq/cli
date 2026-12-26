@@ -681,8 +681,8 @@ func TestLoosePathComparisons(t *testing.T) {
 		{"/*", "/bucket/", true},
 		{"/*", "/bucket/key", false},
 	} {
-		if got := loosePathMatch(test.pattern, test.path); got != test.want {
-			t.Errorf("loosePathMatch(%q, %q) = %t, want %t", test.pattern, test.path, got, test.want)
+		if got := loosePathMatchWithin(test.pattern, test.path, false); got != test.want {
+			t.Errorf("loosePathMatchWithin(%q, %q, false) = %t, want %t", test.pattern, test.path, got, test.want)
 		}
 	}
 }

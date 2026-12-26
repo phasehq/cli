@@ -182,7 +182,7 @@ func TestOutsideASessionNothingHappens(t *testing.T) {
 		if Active() {
 			t.Fatalf("%v counts as a session", environment)
 		}
-		if _, err := Register(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_0123456789abcdefghij"}}); err != nil {
+		if _, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_0123456789abcdefghij"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -206,7 +206,7 @@ func TestASessionMarkerWithNoProxyIsABrokenSession(t *testing.T) {
 	if _, err := found[0].Register(context.Background(), value); !errors.Is(err, ErrNotListening) {
 		t.Fatalf("registering with a session that names no proxy: %v", err)
 	}
-	if _, err := Register(context.Background(), value); !errors.Is(err, ErrNotListening) {
+	if _, err := registerAll(context.Background(), value); !errors.Is(err, ErrNotListening) {
 		t.Fatalf("registering in a session that names no proxy: %v", err)
 	}
 
@@ -215,7 +215,7 @@ func TestASessionMarkerWithNoProxyIsABrokenSession(t *testing.T) {
 	if found := Locate(); len(found) != 1 || found[0].Source != "runtime" {
 		t.Fatalf("a proxy another source finds was passed over: %+v", found)
 	}
-	if result, err := Register(context.Background(), value); err != nil || result.Added != 1 || machine.posts != 1 {
+	if result, err := registerAll(context.Background(), value); err != nil || result.Added != 1 || machine.posts != 1 {
 		t.Fatalf("registering with the proxy another source found: %+v %v", result, err)
 	}
 }
@@ -223,7 +223,7 @@ func TestASessionMarkerWithNoProxyIsABrokenSession(t *testing.T) {
 func TestConfigValuesAreNotRegisteredAndCostNothing(t *testing.T) {
 	fake, server := newFakeProxy(t)
 	withEnvironment(t, sessionEnvironment(server))
-	if _, err := Register(context.Background(), []Value{{Type: "config", ID: "x", Value: "debug-level-config-value-0001"}, {Type: "secret", ID: "y", Value: "  "}}); err != nil {
+	if _, err := registerAll(context.Background(), []Value{{Type: "config", ID: "x", Value: "debug-level-config-value-0001"}, {Type: "secret", ID: "y", Value: "  "}}); err != nil {
 		t.Fatal(err)
 	}
 	if fake.keyCalls != 0 || fake.posts != 0 {
@@ -236,7 +236,7 @@ func TestRegisterSendsKeyedHashesOnlyAndFetchesTheKeyOnce(t *testing.T) {
 	withEnvironment(t, sessionEnvironment(server))
 	value := "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"
 	for i := 0; i < 2; i++ {
-		result, err := Register(context.Background(), []Value{
+		result, err := registerAll(context.Background(), []Value{
 			{Type: "secret", ID: "secret-uuid-1", Value: value},
 			{Type: "Sealed", ID: "DATABASE URL", Value: "postgres://u:Vq8Lm2Zr6Tx4Nb9Wc1Ke7Hy3@db:5432/app"},
 			{Type: "dynamic", ID: "lease-1", Value: "abc"},
@@ -283,7 +283,7 @@ func TestRegisterUsesTheSchemeTheProxyReads(t *testing.T) {
 		fake, server := newFakeProxy(t)
 		fake.format = scheme
 		withEnvironment(t, sessionEnvironment(server))
-		result, err := Register(context.Background(), []Value{
+		result, err := registerAll(context.Background(), []Value{
 			{Type: "secret", ID: "one", Value: value},
 			{Type: "secret", ID: "short", Value: "abc"},
 		})
@@ -306,7 +306,7 @@ func TestRegisterUsesTheSchemeTheProxyReads(t *testing.T) {
 	fake, server := newFakeProxy(t)
 	fake.format = 99
 	withEnvironment(t, sessionEnvironment(server))
-	_, err := Register(context.Background(), []Value{{Type: "secret", ID: "one", Value: value}})
+	_, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "one", Value: value}})
 	if err == nil || !strings.Contains(err.Error(), "does not read") || fake.posts != 0 {
 		t.Fatalf("a proxy that reads a scheme this build does not know: %v, %d registrations", err, fake.posts)
 	}
@@ -319,7 +319,7 @@ func TestRegisterConfirmsWithTheKeyOfItsOwnLogin(t *testing.T) {
 	value := "Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aSxW3e"
 	fake, server := newFakeProxy(t)
 	withEnvironment(t, sessionEnvironment(server))
-	if result, err := Register(context.Background(), []Value{{Type: "secret", ID: "one", Value: value}}); err != nil || result.Added != 1 {
+	if result, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "one", Value: value}}); err != nil || result.Added != 1 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	other, err := fake.key.WithConfirm(bytes.Repeat([]byte{7}, censor.KeySize))
@@ -340,7 +340,7 @@ func TestRegisterConfirmsWithTheKeyOfItsOwnLogin(t *testing.T) {
 		fake, server := newFakeProxy(t)
 		fake.format, fake.lookupOnly = scheme, true
 		withEnvironment(t, sessionEnvironment(server))
-		if _, err := Register(context.Background(), []Value{{Type: "secret", ID: "one", Value: value}}); err == nil || fake.posts != 0 {
+		if _, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "one", Value: value}}); err == nil || fake.posts != 0 {
 			t.Fatalf("scheme %d with no confirming key: %v, %d registrations", scheme, err, fake.posts)
 		}
 	}
@@ -359,7 +359,7 @@ func TestAClientHandedALiveKeyRegistersEachValueUnderBoth(t *testing.T) {
 	}
 	fake.live = live
 	withEnvironment(t, sessionEnvironment(server))
-	result, err := Register(context.Background(), []Value{{Type: "secret", ID: "one", Value: hexKey}, {Type: "secret", ID: "short", Value: "abc"}})
+	result, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "one", Value: hexKey}, {Type: "secret", ID: "short", Value: "abc"}})
 	if err != nil || result.Added != 1 || result.Unprotected != 1 || fake.posts != 1 || fake.keyCalls != 1 {
 		t.Fatalf("%+v %v, %d registrations", result, err, fake.posts)
 	}
@@ -401,7 +401,7 @@ func TestAClientHandedALiveKeyRegistersEachValueUnderBoth(t *testing.T) {
 		values = append(values, Value{Type: "secret", ID: "big-" + string(rune('a'+i)), Value: base64.StdEncoding.EncodeToString(raw)[:4<<10]})
 	}
 	fake.posts, fake.sizes, fake.entries, fake.liveEntries = 0, nil, nil, nil
-	if result, err := Register(context.Background(), values); err != nil || result.Added != 6 || fake.posts < 3 || len(fake.liveEntries) != 6 {
+	if result, err := registerAll(context.Background(), values); err != nil || result.Added != 6 || fake.posts < 3 || len(fake.liveEntries) != 6 {
 		t.Fatalf("large values: %+v %v, %d registrations", result, err, fake.posts)
 	}
 	for _, size := range fake.sizes {
@@ -442,7 +442,7 @@ func TestAValueTooLargeToRegisterTwiceIsNotStored(t *testing.T) {
 	if sizes[1] > maxEntryBytes || sizes[censor.EntriesVersion] > maxEntryBytes || sizes[1]+sizes[censor.EntriesVersion] <= maxEntryBytes {
 		t.Fatalf("the value's entries are %v bytes: not one that fits alone and not together", sizes)
 	}
-	result, err := Register(context.Background(), []Value{{Type: "secret", ID: "large", Value: value}})
+	result, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "large", Value: value}})
 	if err != nil || result.Added != 1 || fake.posts != 1 || len(fake.liveEntries) != 1 {
 		t.Fatalf("%+v %v, %d registrations", result, err, fake.posts)
 	}
@@ -463,7 +463,7 @@ func TestLargeRegistrationsAreSplitUnderTheProxyLimit(t *testing.T) {
 		_, _ = rand.Read(raw)
 		values = append(values, Value{Type: "secret", ID: "big-" + string(rune('a'+i)), Value: base64.StdEncoding.EncodeToString(raw)[:4<<10]})
 	}
-	result, err := Register(context.Background(), values)
+	result, err := registerAll(context.Background(), values)
 	if err != nil || result.Added != 6 {
 		t.Fatalf("register: %+v %v", result, err)
 	}
@@ -491,7 +491,7 @@ func TestRegisterFailsFastWhenTheProxyIsDown(t *testing.T) {
 	// at once where the system refuses at once and after the dial timeout
 	// where it is slow to, as Windows can be, and never the registration's
 	// whole time.
-	if _, err := Register(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}}); !errors.Is(err, ErrNotListening) {
+	if _, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}}); !errors.Is(err, ErrNotListening) {
 		t.Fatalf("a registration with nothing listening came back as %v", err)
 	}
 	if elapsed := time.Since(started); elapsed > 2*Timeout {
@@ -503,22 +503,22 @@ func TestRegisterFailsFastWhenTheProxyIsDown(t *testing.T) {
 	fake, server := newFakeProxy(t)
 	fake.keyStatus = http.StatusServiceUnavailable
 	withEnvironment(t, sessionEnvironment(server))
-	if _, err := Register(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}}); err == nil || errors.Is(err, ErrNotListening) {
+	if _, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}}); err == nil || errors.Is(err, ErrNotListening) {
 		t.Fatalf("a refused key request: %v", err)
 	}
 	withEnvironment(t, map[string]string{"PHASE_AI_ENABLED": "1", "HTTPS_PROXY": "http://phase:capability@proxy.example.com:9543"})
-	if _, err := Register(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}}); err == nil || errors.Is(err, ErrNotListening) {
+	if _, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}}); err == nil || errors.Is(err, ErrNotListening) {
 		t.Fatalf("a remote proxy: %v", err)
 	}
 	// A proxy that goes away between the key and the values is not running
 	// either.
 	fake, server = newFakeProxy(t)
 	withEnvironment(t, sessionEnvironment(server))
-	if _, err := Register(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}}); err != nil || fake.keyCalls != 1 {
+	if _, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}}); err != nil || fake.keyCalls != 1 {
 		t.Fatalf("the first registration: %v", err)
 	}
 	server.Close()
-	if _, err := Register(context.Background(), []Value{{Type: "secret", ID: "y", Value: "sk_" + "live_Z9yX8wV7uT6sR5qP4oN3mL2kJ1iH0gF"}}); !errors.Is(err, ErrNotListening) {
+	if _, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "y", Value: "sk_" + "live_Z9yX8wV7uT6sR5qP4oN3mL2kJ1iH0gF"}}); !errors.Is(err, ErrNotListening) {
 		t.Fatalf("a registration with a proxy that went away came back as %v", err)
 	}
 }
@@ -553,7 +553,7 @@ func TestAProxyThatDoesNotAnswerIsNotAProxyThatIsNotRunning(t *testing.T) {
 	}()
 	withEnvironment(t, map[string]string{"PHASE_AI_ENABLED": "1", "HTTPS_PROXY": "http://phase:capability@" + listener.Addr().String()})
 	started := time.Now()
-	_, err = Register(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}})
+	_, err = registerAll(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}})
 	if err == nil || errors.Is(err, ErrNotListening) {
 		t.Fatalf("a proxy that did not answer: %v", err)
 	}
@@ -581,7 +581,7 @@ func TestAFullInventoryIsNotAnUnreachableProxy(t *testing.T) {
 	fake, server := newFakeProxy(t)
 	fake.full = true
 	withEnvironment(t, sessionEnvironment(server))
-	_, err := Register(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}})
+	_, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}})
 	if !errors.Is(err, ErrInventoryFull) {
 		t.Fatalf("a full inventory came back as %v", err)
 	}
@@ -659,12 +659,12 @@ func TestEveryProxyFoundIsRegisteredWith(t *testing.T) {
 	if !found[0].InSession() || found[1].InSession() || found[2].InSession() || found[1].URL != capabilityURL(machineServer) {
 		t.Fatalf("inside a session: %+v", found)
 	}
-	if result, err := Register(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{1, 1, 1} {
+	if result, err := registerAll(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{1, 1, 1} {
 		t.Fatalf("inside a session: %+v %v, registrations %v", result, err, posts())
 	}
 	// Each proxy's key is fetched once in a process, although the
 	// registrations go from one proxy to the next and back.
-	if result, err := Register(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{2, 2, 2} {
+	if result, err := registerAll(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{2, 2, 2} {
 		t.Fatalf("inside a session, again: %+v %v, registrations %v", result, err, posts())
 	}
 	if session.keyCalls != 1 || machine.keyCalls != 1 || later.keyCalls != 1 {
@@ -676,7 +676,7 @@ func TestEveryProxyFoundIsRegisteredWith(t *testing.T) {
 	if got := named(Locate()); len(got) != 2 || got[0] != "runtime" || got[1] != "later" {
 		t.Fatalf("outside a session: %v", got)
 	}
-	if result, err := Register(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{2, 3, 3} {
+	if result, err := registerAll(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{2, 3, 3} {
 		t.Fatalf("outside a session: %+v %v, registrations %v", result, err, posts())
 	}
 	// A source that finds nothing is left out, and the ones after it are not.
@@ -684,7 +684,7 @@ func TestEveryProxyFoundIsRegisteredWith(t *testing.T) {
 	if got := named(Locate()); len(got) != 1 || got[0] != "later" {
 		t.Fatalf("after one found nothing: %v", got)
 	}
-	if result, err := Register(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{2, 3, 4} {
+	if result, err := registerAll(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{2, 3, 4} {
 		t.Fatalf("after one found nothing: %+v %v, registrations %v", result, err, posts())
 	}
 
@@ -725,7 +725,7 @@ func TestEveryProxyFoundIsRegisteredWith(t *testing.T) {
 	if got := named(found); len(got) != 2 || got[0] != SourceSession || got[1] != "later" || found[0].URL != capabilityURL(machineServer) {
 		t.Fatalf("a session whose proxy another source finds too: %+v", found)
 	}
-	if result, err := Register(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{2, 4, 5} {
+	if result, err := registerAll(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{2, 4, 5} {
 		t.Fatalf("a session whose proxy another source finds too: %+v %v, registrations %v", result, err, posts())
 	}
 	machineRuns = false
@@ -734,11 +734,11 @@ func TestEveryProxyFoundIsRegisteredWith(t *testing.T) {
 	// ones after it did.
 	withSource(t, Source{Name: "gone", Find: func() (string, bool) { return closedProxy(t), true }})
 	withEnvironment(t, map[string]string{"PHASE_AI_ENABLED": "1", "HTTPS_PROXY": closedProxy(t)})
-	if _, err := Register(context.Background(), value); !errors.Is(err, ErrNotListening) || posts() != [3]int{2, 4, 6} {
+	if _, err := registerAll(context.Background(), value); !errors.Is(err, ErrNotListening) || posts() != [3]int{2, 4, 6} {
 		t.Fatalf("a session whose proxy is gone: %v, registrations %v", err, posts())
 	}
 	withEnvironment(t, sessionEnvironment(sessionServer))
-	if result, err := Register(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{3, 4, 7} {
+	if result, err := registerAll(context.Background(), value); err != nil || result.Added != 1 || posts() != [3]int{3, 4, 7} {
 		t.Fatalf("a session with a proxy that is gone after it: %+v %v, registrations %v", result, err, posts())
 	}
 }
@@ -893,7 +893,7 @@ func TestNoProxyFoundCostsNothing(t *testing.T) {
 	if found := Locate(); len(found) != 0 {
 		t.Fatalf("a proxy was found: %+v", found)
 	}
-	result, err := Register(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}})
+	result, err := registerAll(context.Background(), []Value{{Type: "secret", ID: "x", Value: "sk_" + "live_Q7tZ2mK9pL4vX8rN1wB6yC3dF5hJ0aS"}})
 	if err != nil || result != (Result{}) || fake.keyCalls != 0 || fake.posts != 0 {
 		t.Fatalf("with no proxy: %+v %v", result, err)
 	}
@@ -915,7 +915,7 @@ func TestRegistrationSaysWhatEachIDIs(t *testing.T) {
 	}
 	// A value that cannot be protected still says what its id is.
 	values = append(values, Value{Type: "secret", ID: "LOG LEVEL", KeyName: true, Value: "abc"})
-	result, err := Register(context.Background(), values)
+	result, err := registerAll(context.Background(), values)
 	if err != nil || result.Added != 8 || result.Unprotected != 1 {
 		t.Fatalf("register: %+v %v", result, err)
 	}
@@ -1030,7 +1030,7 @@ func TestARegistrationWaitsForAProxyThatIsRestarting(t *testing.T) {
 				away.set(capabilityURL(server), true)
 			}()
 			started := time.Now()
-			result, err := Register(context.Background(), value)
+			result, err := registerAll(context.Background(), value)
 			if elapsed := time.Since(started); err != nil || result.Added != 1 || fake.posts != 1 || elapsed < 100*time.Millisecond || elapsed > Timeout+500*time.Millisecond {
 				t.Fatalf("a registration with a proxy back after 150ms: %+v %v after %v", result, err, elapsed)
 			}
@@ -1040,7 +1040,7 @@ func TestARegistrationWaitsForAProxyThatIsRestarting(t *testing.T) {
 			away := &restartingSource{found: start(t), restarting: true}
 			withSource(t, away.source())
 			started := time.Now()
-			result, err := Register(context.Background(), value)
+			result, err := registerAll(context.Background(), value)
 			elapsed := time.Since(started)
 			// Its own error: a proxy runs, and the values are not protected.
 			if !errors.Is(err, ErrRestarting) || errors.Is(err, ErrNotListening) || result != (Result{}) {
@@ -1081,7 +1081,7 @@ func TestARegistrationWaitsForAProxyThatIsRestarting(t *testing.T) {
 	gone := &restartingSource{found: closedProxy(t)}
 	withSource(t, gone.source())
 	started := time.Now()
-	if _, err := Register(context.Background(), value); !errors.Is(err, ErrNotListening) || time.Since(started) > oneDial {
+	if _, err := registerAll(context.Background(), value); !errors.Is(err, ErrNotListening) || time.Since(started) > oneDial {
 		t.Fatalf("a proxy that is not running: %v after %v", err, time.Since(started))
 	}
 	gone.set(closedProxy(t), true)
@@ -1096,7 +1096,7 @@ func TestARegistrationWaitsForAProxyThatIsRestarting(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	started = time.Now()
-	if _, err := Register(ctx, value); !errors.Is(err, ErrRestarting) || time.Since(started) > Timeout/2 {
+	if _, err := registerAll(ctx, value); !errors.Is(err, ErrRestarting) || time.Since(started) > Timeout/2 {
 		t.Fatalf("a wait whose context ended: %v after %v", err, time.Since(started))
 	}
 	// With an address nothing listens at, the context may end the dial
@@ -1106,7 +1106,7 @@ func TestARegistrationWaitsForAProxyThatIsRestarting(t *testing.T) {
 	ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	started = time.Now()
-	if _, err := Register(ctx, value); err == nil || errors.Is(err, ErrNotListening) || time.Since(started) > Timeout/2 {
+	if _, err := registerAll(ctx, value); err == nil || errors.Is(err, ErrNotListening) || time.Since(started) > Timeout/2 {
 		t.Fatalf("a wait whose context ended while it dialled: %v after %v", err, time.Since(started))
 	}
 	// A session's own proxy says nothing of the kind: nothing listening there
@@ -1146,13 +1146,13 @@ func TestADialThatRunsOutOfTimeIsNothingListening(t *testing.T) {
 	// command that asked.
 	withEnvironment(t, map[string]string{})
 	withSource(t, Source{Name: "runtime", Find: func() (string, bool) { return capabilityURL(server), true }})
-	if _, err := Register(context.Background(), value); !errors.Is(err, ErrNotListening) {
+	if _, err := registerAll(context.Background(), value); !errors.Is(err, ErrNotListening) {
 		t.Fatalf("a dial that ran out of time, outside a session: %v", err)
 	}
 	// Inside a session the error is the same; it is the command that treats
 	// it as a failure there.
 	withEnvironment(t, sessionEnvironment(server))
-	if _, err := Register(context.Background(), value); !errors.Is(err, ErrNotListening) {
+	if _, err := registerAll(context.Background(), value); !errors.Is(err, ErrNotListening) {
 		t.Fatalf("a dial that ran out of time, inside a session: %v", err)
 	}
 	if fake.keyCalls != 0 || fake.posts != 0 {
@@ -1160,7 +1160,7 @@ func TestADialThatRunsOutOfTimeIsNothingListening(t *testing.T) {
 	}
 	// Given time, the same registration goes through: only the dial failed.
 	dialTimeout = 5 * time.Second
-	if result, err := Register(context.Background(), value); err != nil || result.Added != 1 {
+	if result, err := registerAll(context.Background(), value); err != nil || result.Added != 1 {
 		t.Fatalf("the same registration with time to dial: %+v %v", result, err)
 	}
 
@@ -1247,7 +1247,7 @@ func TestASlowRefusalIsNotWaitedFor(t *testing.T) {
 		withEnvironment(t, map[string]string{})
 		withSource(t, (&restartingSource{found: closedProxy(t)}).source())
 		started := time.Now()
-		_, err := Register(context.Background(), value)
+		_, err := registerAll(context.Background(), value)
 		if elapsed := time.Since(started); !errors.Is(err, ErrNotListening) || elapsed < dialTimeout*8/10 || elapsed > oneDial {
 			t.Fatalf("stale state: %v after %v, want nothing listening after about %v", err, elapsed, dialTimeout)
 		}
@@ -1265,7 +1265,7 @@ func TestASlowRefusalIsNotWaitedFor(t *testing.T) {
 		withEnvironment(t, map[string]string{})
 		withSource(t, (&restartingSource{found: closedProxy(t), restarting: true}).source())
 		started := time.Now()
-		_, err := Register(context.Background(), value)
+		_, err := registerAll(context.Background(), value)
 		if elapsed := time.Since(started); !errors.Is(err, ErrRestarting) || elapsed < Timeout*8/10 || elapsed > Timeout+Timeout/4 {
 			t.Fatalf("a proxy that stayed away: %v after %v, want a wait of about %v", err, elapsed, Timeout)
 		}
@@ -1297,7 +1297,7 @@ func TestASlowRefusalIsNotWaitedFor(t *testing.T) {
 			Restarting: func() bool { return !cutShort.Load() },
 		})
 		started := time.Now()
-		_, err := Register(context.Background(), value)
+		_, err := registerAll(context.Background(), value)
 		elapsed := time.Since(started)
 		if !cutShort.Load() {
 			t.Fatalf("no dial was cut short in a wait of %v with dials of %v: %v after %v", Timeout, dialTimeout, err, elapsed)
@@ -1318,7 +1318,7 @@ func TestASlowRefusalIsNotWaitedFor(t *testing.T) {
 			away.set(capabilityURL(server), true)
 		}()
 		started := time.Now()
-		result, err := Register(context.Background(), value)
+		result, err := registerAll(context.Background(), value)
 		if elapsed := time.Since(started); err != nil || result.Added != 1 || fake.posts != 1 || elapsed > Timeout+Timeout/4 {
 			t.Fatalf("a proxy back after the first dial: %+v %v after %v", result, err, elapsed)
 		}
@@ -1330,7 +1330,7 @@ func TestASlowRefusalIsNotWaitedFor(t *testing.T) {
 		slowRefusals(t, 100*time.Millisecond)
 		withSource(t, (&restartingSource{found: closedProxy(t)}).source())
 		started := time.Now()
-		_, err := Register(context.Background(), value)
+		_, err := registerAll(context.Background(), value)
 		if elapsed := time.Since(started); !errors.Is(err, ErrNotListening) || elapsed > dialTimeout+Timeout/2 {
 			t.Fatalf("a refusal after 100ms: %v after %v", err, elapsed)
 		}
@@ -1362,7 +1362,7 @@ func TestRegistrationStatesTheCommandsOwnIdentity(t *testing.T) {
 	register(mine)
 	register(other)
 	register(phaseproxy.InventoryIdentity{})
-	if result, err := Register(context.Background(), values); err != nil || result.Added != 1 {
+	if result, err := registerAll(context.Background(), values); err != nil || result.Added != 1 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	fake.mu.Lock()
@@ -1394,13 +1394,13 @@ func TestRegistrationFetchesTheKeyAgainWhenTheProxysChanged(t *testing.T) {
 	fake.keyID = "key-one"
 	withEnvironment(t, sessionEnvironment(server))
 	values := []Value{{Type: "secret", ID: "one", Value: "Kq7mZ2xVw9LpT4nB8rYc3HdF6sJa1Ge5"}}
-	if result, err := Register(context.Background(), values); err != nil || result.Added != 1 {
+	if result, err := registerAll(context.Background(), values); err != nil || result.Added != 1 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	fake.mu.Lock()
 	fake.keyID = "key-two"
 	fake.mu.Unlock()
-	if result, err := Register(context.Background(), values); err != nil || result.Added != 1 {
+	if result, err := registerAll(context.Background(), values); err != nil || result.Added != 1 {
 		t.Fatalf("after the proxy's key changed: %+v %v", result, err)
 	}
 	fake.mu.Lock()
@@ -1410,7 +1410,7 @@ func TestRegistrationFetchesTheKeyAgainWhenTheProxysChanged(t *testing.T) {
 	calls := fake.keyCalls
 	fake.mu.Unlock()
 	// Nothing changed since: the key it holds is used, and not asked for again.
-	if result, err := Register(context.Background(), values); err != nil || result.Added != 1 {
+	if result, err := registerAll(context.Background(), values); err != nil || result.Added != 1 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	fake.mu.Lock()
@@ -1418,4 +1418,20 @@ func TestRegistrationFetchesTheKeyAgainWhenTheProxysChanged(t *testing.T) {
 	if fake.keyCalls != calls || fake.posts != 4 {
 		t.Fatalf("%d more key requests, %d posts", fake.keyCalls-calls, fake.posts)
 	}
+}
+
+// registerAll registers values with every proxy Locate finds and returns what
+// the first of them came to.
+func registerAll(ctx context.Context, values []Value) (Result, error) {
+	var (
+		result Result
+		failed error
+	)
+	for index, proxy := range Locate() {
+		registered, err := proxy.Register(ctx, values)
+		if index == 0 {
+			result, failed = registered, err
+		}
+	}
+	return result, failed
 }

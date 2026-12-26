@@ -149,17 +149,6 @@ func (s Store) path() (string, error) {
 	return filepath.Join(s.Directory, FileName), nil
 }
 
-// Exists reports whether this machine user has a device key on record,
-// without reading the key or asking a keystore.
-func (s Store) Exists() bool {
-	path, err := s.path()
-	if err != nil {
-		return false
-	}
-	_, err = os.Stat(path)
-	return err == nil
-}
-
 func (s Store) readFile() (fileRecord, error) {
 	path, err := s.path()
 	if err != nil {

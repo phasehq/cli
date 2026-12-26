@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"github.com/phasehq/cli/internal/tlskeylog"
 	"net"
 	"net/http"
 	"strings"
@@ -226,7 +225,7 @@ func preferIPv4(addresses []net.IP) []net.IP {
 func (u *Upstream) Transport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, KeyLogWriter: tlskeylog.Writer()}
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	transport.DialContext = u.DialContext
 	return transport
 }

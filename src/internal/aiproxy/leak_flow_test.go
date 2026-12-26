@@ -27,7 +27,6 @@ import (
 	"github.com/phasehq/cli/internal/leakguard"
 	"github.com/phasehq/cli/internal/remoteapi"
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
-	"golang.org/x/net/http2"
 )
 
 // The tests of who is calling. Behind the environment proxy any listed host
@@ -855,90 +854,6 @@ func TestATunnelsConnectionWithNoNoteIsReadForNoTool(t *testing.T) {
 	}
 }
 
-// sendOverHTTP2 is sendOver for a client that speaks HTTP/2 and nothing
-// else: one of Cursor's unary calls, over a tunnel that is already open.
-func (r *leakRig) sendOverHTTP2(t *testing.T, service *connectService, raw net.Conn, host string) (read bool) {
-	t.Helper()
-	conn := tls.Client(raw, &tls.Config{ServerName: host, RootCAs: r.bothRoots, MinVersion: tls.VersionTLS12, NextProtos: []string{http2.NextProtoTLS}})
-	if err := conn.Handshake(); err != nil {
-		t.Fatalf("TLS with %s: %v", host, err)
-	}
-	state := conn.ConnectionState()
-	if state.NegotiatedProtocol != http2.NextProtoTLS {
-		t.Fatalf("%s answered with %q", host, state.NegotiatedProtocol)
-	}
-	_, phaseErr := state.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: r.phaseRoots, DNSName: host})
-	client, err := (&http2.Transport{}).NewClientConn(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := agentMessage("the key is " + leakSecretOne)
-	request, _ := http.NewRequest(http.MethodPost, "https://"+host+cursorUnaryPath, bytes.NewReader(body))
-	request.Header.Set("Content-Type", "application/proto")
-	response, err := client.RoundTrip(request)
-	if err != nil {
-		t.Fatalf("%s: %v", host, err)
-	}
-	_, _ = io.Copy(io.Discard, response.Body)
-	_ = response.Body.Close()
-	_ = conn.Close()
-	if response.StatusCode != http.StatusOK || response.ProtoMajor != 2 {
-		t.Fatalf("%s: status %d over %s", host, response.StatusCode, response.Proto)
-	}
-	received := service.last(t).body
-	replaced := !bytes.Contains(received, []byte(leakSecretOne)) && bytes.Contains(received, []byte("ph:secret:stripe"))
-	if untouched := bytes.Equal(received, body); replaced == untouched || replaced != (phaseErr == nil) {
-		t.Fatalf("%s: answered by Phase = %v, value replaced = %v, body untouched = %v", host, phaseErr == nil, replaced, untouched)
-	}
-	return replaced
-}
-
-// A tunnel spoken to over HTTP/2 is read by the flow of its CONNECT, as one
-// over HTTP/1.1 is: for the host's own tool and no other program, noted or not.
-func TestATunnelsFlowOverHTTP2IsReadForItsOwnToolOnly(t *testing.T) {
-	rig, service := newConnectRig(t, leakModeCensor)
-	rig.proxy.flows = newFlowNotes()
-	registerLeakValues(t, rig.guard, map[string]string{"stripe": leakSecretOne})
-	const host = cursorAPIHost
-	send := func(flow *FlowContext) bool {
-		t.Helper()
-		return rig.sendOverHTTP2(t, service, rig.connectAs(t, host, flow), host)
-	}
-	cursor, unknown, claude := tunnelFlow("cursor"), tunnelFlow(""), tunnelFlow("claude")
-	if !send(&cursor) {
-		t.Fatal("Cursor's flow to its own host was not read over HTTP/2")
-	}
-	if send(&unknown) {
-		t.Fatal("a tunnel flow from no known tool was read over HTTP/2")
-	}
-	if send(&claude) {
-		t.Fatal("Claude's flow to Cursor's host was read over HTTP/2")
-	}
-	// A tunnel's own connection whose note was not kept is read for no tool.
-	var closed []func()
-	rig.opened = func(local string) { closed = append(closed, rig.proxy.flows.tunnel(local)) }
-	if send(nil) {
-		t.Fatal("a tunnel's connection with no note was read over HTTP/2 as a client of the proxy environment")
-	}
-	if !send(&cursor) {
-		t.Fatal("a noted flow on a tunnel's connection was not read for its tool over HTTP/2")
-	}
-	for _, forget := range closed {
-		forget()
-	}
-	rig.opened = nil
-	// A client of the proxy environment is read as before.
-	if !send(nil) {
-		t.Fatal("a client of the proxy environment was not read over HTTP/2")
-	}
-	// The one event is of Cursor's own flow, the first to hold the value there.
-	events := rig.leakEventsNow()
-	if len(events) != 1 || events[0].Protocol != leakProtocolHTTP2 || events[0].Host != host ||
-		events[0].Detail["harness"] != "cursor" || events[0].Detail["capture"] != CaptureTunnel {
-		t.Fatalf("events: %+v", events)
-	}
-}
-
 func TestATunnelsConnectionsAreKeptWhileTheyAreOpen(t *testing.T) {
 	notes := newFlowNotes()
 	first := notes.tunnel("127.0.0.1:50001")
@@ -1353,7 +1268,7 @@ func TestEngineNamesItsClientsAfterTheToolOfItsSession(t *testing.T) {
 	previous := leakguard.Environment
 	leakguard.Environment = func(key string) string { return environment[key] }
 	defer func() { leakguard.Environment = previous }()
-	if result, err := leakguard.Register(context.Background(), []leakguard.Value{{Type: "secret", ID: "stripe", Value: leakSecretOne}}); err != nil || result.Added != 1 {
+	if result, err := leakguard.Locate()[0].Register(context.Background(), []leakguard.Value{{Type: "secret", ID: "stripe", Value: leakSecretOne}}); err != nil || result.Added != 1 {
 		t.Fatalf("registration: %+v %v", result, err)
 	}
 

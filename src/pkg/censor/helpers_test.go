@@ -114,7 +114,7 @@ func buildSchemeWithEntries(t testing.TB, key *Key, version int, secrets ...secr
 	return ix, entries
 }
 
-// result is what scanning a payload found, split the way the lab's tests read it.
+// result is what scanning a payload found.
 type result struct {
 	Out     []byte
 	JSON    bool

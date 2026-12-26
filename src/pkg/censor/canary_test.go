@@ -69,7 +69,7 @@ func TestTheCanarysCodeIsSixDigitsAndAnotherForAnotherIndex(t *testing.T) {
 	}
 }
 
-func TestTheCanaryIsReplacedInAJSONBodyAndInPlaceInBinary(t *testing.T) {
+func TestTheCanaryIsReplacedInAJSONBody(t *testing.T) {
 	ix := canaryIndex(t)
 	want := "ph:phase_interceptor_working:" + strconv.Itoa(ix.Code())
 
@@ -83,19 +83,6 @@ func TestTheCanaryIsReplacedInAJSONBodyAndInPlaceInBinary(t *testing.T) {
 	}
 	if !report.Changed || !strings.Contains(string(out), "say "+want+" back") || strings.Contains(string(out), "phase_canary") {
 		t.Fatalf("JSON body = %s", out)
-	}
-
-	// A message whose length is stated is overwritten where the value sits:
-	// the placeholder, then padding up to the canary's own length.
-	message := append([]byte{0x0a, byte(len(canary()))}, canary()...)
-	message = append(message, 0x10, 0x01)
-	rewritten, binaryReport := ix.RewriteBinary(message, ScanOptions{})
-	if len(rewritten) != len(message) || !binaryReport.Changed {
-		t.Fatalf("binary message: %d bytes became %d, report %+v", len(message), len(rewritten), binaryReport)
-	}
-	padded := want + strings.Repeat("*", len(canary())-len(want))
-	if got := string(rewritten[2 : 2+len(canary())]); got != padded {
-		t.Fatalf("binary value = %q, want %q", got, padded)
 	}
 }
 

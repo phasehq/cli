@@ -101,9 +101,6 @@ func TestAPlaceholderWithNoIDHidesNoTokenAfterAColon(t *testing.T) {
 				if out, _, err := ix.RewriteJSON(body, ScanOptions{}); err != nil || bytes.Contains(out, []byte(tail)) {
 					t.Errorf("a value that is %s before %q in a JSON body: the token was left (%v)", name, shape, err)
 				}
-				if out, _ := ix.RewriteBinary(protoString(protoNumber(nil, 1, 7), 2, []byte(text)), ScanOptions{}); bytes.Contains(out, []byte(tail)) {
-					t.Errorf("a value that is %s before %q in a binary body: the token was left", name, shape)
-				}
 			}
 		}
 	}

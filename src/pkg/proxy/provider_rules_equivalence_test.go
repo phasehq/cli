@@ -16,17 +16,10 @@ import (
 	"github.com/phasehq/cli/internal/agentapi/providerrulestest"
 )
 
-// The secret guard takes its rules from the Connection.
-// testdata/provider_rules_equivalence.json holds requests (those the tests of
-// the guard and the proxy sent, and a generated grid over every rule) with the
-// answers the compiled tables gave before the rules moved into the session
-// payload (gzip, as it is large). This test replays them through Connections
-// decoded from testdata/provider_rules, as a session payload would carry them,
-// and expects the same answers.
-//
-// The corpus was recorded once, by the last build that still had the compiled
-// tables, so it cannot be regenerated. A deliberate rule change means editing
-// the recorded answers it touches, or dropping them for tests of the new rule.
+// testdata/provider_rules_equivalence.json holds recorded requests with the
+// secret guard's answers to them. The test replays them through Connections
+// decoded from testdata/provider_rules, as a session payload carries them. A
+// deliberate rule change means editing the recorded answers it touches.
 
 const equivalenceCorpusPath = "testdata/provider_rules_equivalence.json.gz"
 

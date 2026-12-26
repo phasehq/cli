@@ -297,44 +297,20 @@ func (e *Engine) flowNotes() *flowNotes {
 }
 
 // NoteFlow tells the proxy whose connection is about to send a CONNECT from
-// remoteAddr, the loopback address and port of the caller's own connection
-// to the proxy (its LocalAddr). It is for a capture layer in this process: a
-// tunnel's router calls it for each flow it hands over, before it writes the
-// CONNECT. The note is used up by the first CONNECT from that address,
-// whether the proxy serves that CONNECT or refuses it, so a second CONNECT on
-// the same connection needs a note of its own. A note nobody uses is
-// forgotten after about ten seconds, and at once when a tunnel is done with
-// the connection it was left for (TunnelConnection).
-//
-// A CONNECT nobody noted is a client that was given the proxy through its
-// environment. An error means the note was not kept, and the caller must not
-// hand the flow over: its CONNECT would be taken for such a client. Only on a
-// connection a tunnel said is its own can the flow still go, for a
-// Connection's credential, since nothing of it is read.
+// remoteAddr, the caller's own loopback address. The first CONNECT from there
+// uses the note up; an unused one is forgotten after about ten seconds. On an
+// error the caller must not hand the flow over, unless the connection is a
+// tunnel's (TunnelConnection): an unnoted CONNECT is taken for a client of the
+// proxy environment.
 func (e *Engine) NoteFlow(remoteAddr string, flow FlowContext) error {
 	return e.flowNotes().note(remoteAddr, flow)
 }
 
-// TunnelConnection tells the proxy that the connection a capture layer has
-// just opened to it, from remoteAddr (that connection's LocalAddr), is a
-// tunnel's, and returns what the capture layer calls when it is done with
-// that connection, whatever became of it. In between, what the proxy knows of
-// the address is that connection's alone:
-//
-//   - a CONNECT from it that finds no note is a tunnel's flow from no known
-//     tool: the credential of a Connection is still attached, and nothing is
-//     read. Without this such a CONNECT is taken for a client of the proxy
-//     environment, for which every listed host is read. That happens to a
-//     flow whose note was refused and which is handed over all the same,
-//     because it needs a Connection's credential, and to one whose CONNECT
-//     is read only after its note was forgotten;
-//   - a note its CONNECT never used goes with it. Left to wait out its ten
-//     seconds, the note would name the next program to connect from the same
-//     address and port, which the system hands out again.
-//
-// A tunnel calls it for every connection it opens to the proxy, before
-// NoteFlow, and calls what it returns before it closes the connection: while
-// the tunnel still holds the port, nothing else can connect from that address.
+// TunnelConnection tells the proxy that the connection from remoteAddr is a
+// tunnel's, and returns what to call before that connection is closed. While it
+// is open, a CONNECT from it with no note is a tunnel's flow from no known tool:
+// a Connection's credential is attached and nothing is read. A tunnel calls it
+// for every connection it opens to the proxy, before NoteFlow.
 func (e *Engine) TunnelConnection(remoteAddr string) (closed func()) {
 	return e.flowNotes().tunnel(remoteAddr)
 }

@@ -207,27 +207,6 @@ func TestLeakHostTable(t *testing.T) {
 	if match := unread.lookup("api.unread.example"); match == nil || match.harness != "other" || match.inspected() || match.inspectsPath("/") {
 		t.Fatalf("a host listed as not read: %+v", match)
 	}
-	// HTTP/2 is offered, and bodies are taken for Connect's, on the hosts the
-	// table flags and on no other.
-	var flagged []string
-	for _, harness := range defaultLeakHosts {
-		for _, rule := range harness.Hosts {
-			if rule.HTTP2 || rule.Connect {
-				flagged = append(flagged, fmt.Sprintf("%s %s http2=%v connect=%v", harness.Harness, rule.Host, rule.HTTP2, rule.Connect))
-				if rule.Treatment != leakTreatmentInspect || rule.MirrorHello {
-					t.Errorf("%s is flagged and is not read with the proxy's own TLS: %+v", rule.Host, rule)
-				}
-			}
-		}
-	}
-	// No host of the table is: the one tool that speaks so is not read. The
-	// entry its tests use is the shape such a host would take.
-	if len(flagged) != 0 {
-		t.Fatalf("the hosts that speak Connect over HTTP/2: %v", flagged)
-	}
-	if rule := cursorReadHarness.Hosts[0]; !rule.HTTP2 || !rule.Connect || rule.Treatment != leakTreatmentInspect || rule.MirrorHello {
-		t.Fatalf("the entry the Connect tests read Cursor's hosts with: %+v", rule)
-	}
 	// Requests are re-sent with a copy of the client's hello for the hosts
 	// flagged in the table and for no other.
 	var mirrored []string
@@ -247,9 +226,6 @@ func TestLeakHostTable(t *testing.T) {
 	encoded, _ := json.Marshal(defaultLeakHosts)
 	if strings.Count(string(encoded), `"mirrorHello":true`) != 1 {
 		t.Fatalf("the flag is not written as mirrorHello: %s", encoded)
-	}
-	if encoded, _ := json.Marshal(hostsReadingCursor()); strings.Count(string(encoded), `"http2":true`) != 1 || strings.Count(string(encoded), `"connect":true`) != 1 {
-		t.Fatalf("the flags are not written as http2 and connect: %s", encoded)
 	}
 	if off := newTestLeakGuard(t, leakModeOff); off.inspects(envFlow, "api.anthropic.com", 443) != nil {
 		t.Fatal("off mode still reads model hosts")
@@ -348,7 +324,7 @@ func TestLeakMetaSkipsLoginHeadersAndReadsTheRest(t *testing.T) {
 	}
 	scan := &leakScan{}
 	guard.scanHeaders(scan, header)
-	if scan.found() || scan.block {
+	if len(scan.where) > 0 || scan.block {
 		t.Fatalf("a login header was judged: %+v", scan)
 	}
 	// Any other header is reported and never blocks.

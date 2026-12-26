@@ -631,20 +631,12 @@ type configChange struct {
 	removed  []*binding
 }
 
-// classifyConfigChange keeps the rule that a running process can never be
-// handed a different environment: any change to identifiers, decoys, exported
-// variables, or a new grant, needs a fresh start of the proxy. Packaged services also
-// recycle when their hosts, configuration or injection change. A custom HTTP
-// Connection is built to be reshaped by approved requests, so its hosts,
-// definition, injections and plain-HTTP setting may change, and its grant may
-// go away, while the proxy keeps running. One that exports nothing may also
-// be added: the Agent's processes are given nothing new, the proxy only starts
-// serving it.
-//
-// A Connection's access policy, the grant's temporary allows, the provider's
-// secret guard, the grant's time limit and the list of expired Connections are
-// deliberately not compared: none of them is visible to the Agent's processes,
-// the proxy alone enforces them, so they always apply in place.
+// classifyConfigChange says whether a change needs a fresh start of the proxy.
+// A running process is never handed a different environment, so identifiers,
+// decoys, exported variables and new grants do. A custom HTTP Connection's
+// hosts, definition and injections may change in place. Access policies,
+// temporary allows, the secret guard and time limits are not compared: only the
+// proxy sees them, and they always apply in place.
 func classifyConfigChange(oldBindings, newBindings []*binding, oldConfigEnv, newConfigEnv map[string]string) configChange {
 	if !equalStringMap(oldConfigEnv, newConfigEnv) {
 		return configChange{reprovision: true}

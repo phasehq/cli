@@ -27,23 +27,12 @@ type Reader interface {
 	// ShouldRead reports whether host is read for tool.
 	ShouldRead(tool, host string) bool
 	// NoteFlow says who opened a flow, before its CONNECT is sent from connectFrom,
-	// the router's own loopback address for it. peer is the peer the flow came from.
-	// tool is the tool the flow is read for, or "" when it isn't to be read: a
-	// Connection's host goes to the proxy for its credential whatever this user's
-	// program opened the flow.
-	//
-	// The router calls it for every CONNECT it sends. One the proxy was told nothing
-	// about would be taken for a program that was given the proxy through its
-	// environment, where any model host is read. An error means the proxy couldn't
-	// keep what it was told. closed is never nil. The router calls it once, when it is
-	// done with the connection from connectFrom, whatever became of it, and before it
-	// closes the connection: nothing else can connect from that address until then, so
-	// what was said of it is never taken for another connection's.
-	//
-	// unread is for what the proxy's answer to the CONNECT can't say. The proxy may
-	// answer that it serves the tunnel, and only then learn, from the program's TLS
-	// hello, that it will hand the flow to its service unread. It calls unread when it
-	// does, at most once, and never after closed.
+	// the router's own loopback address for it. tool is "" when the flow isn't to
+	// be read. The router calls it for every CONNECT: one the proxy wasn't told
+	// about is taken for a client of the proxy environment. closed is never nil and
+	// is called once, before the connection from connectFrom is closed. unread is
+	// called at most once, before closed, when the proxy hands the flow on unread
+	// after it had answered the CONNECT.
 	NoteFlow(connectFrom, peer, tool string, unread func()) (closed func(), err error)
 	// ToolHosts lists the hosts read for each tool, for status and for capturing them
 	// by name. A host that covers its subdomains is written "*.name".

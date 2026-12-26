@@ -14,26 +14,10 @@ import (
 
 // Response scrubbing: the secret guard's backstop for AWS Connections.
 //
-// The guard refuses the calls it knows mint credentials. Should a response on
-// an AWS Connection still carry credential material in the shape STS uses (an
-// access key ID next to a secret access key, with or without a session token,
-// as XML elements or JSON members), the secret values are replaced before the
-// response reaches the Agent. This is not general response scrubbing: only
-// that shape, only XML and JSON bodies, only AWS Connections.
-//
-// What counts as credential material: a SecretAccessKey (or SecretKey) value
-// with an AccessKeyId value within scrubProximity bytes of it. That secret
-// key, the access key ID nearest to it and the SessionToken nearest to it
-// within the same distance are replaced with scrubMarker. Any other
-// AccessKeyId, as in a list of a user's keys, is left alone: identities in
-// provider output stay real.
-//
-// Bodies are scrubbed as they stream, so there is no size limit and a chunked
-// or very large body is handled like any other. The scanner keeps a bounded
-// window (scrubHoldback) and never holds a whole body in memory. A value
-// longer than scrubMaxValue is not treated as a credential. Because the
-// length of a scrubbed body is not known up front, Content-Length is removed
-// and the proxy frames the body itself.
+// When an XML or JSON response holds an access key ID next to a secret access
+// key, the secret key, that key ID and the nearest session token are replaced
+// with scrubMarker. Bodies are scrubbed as they stream, through a bounded window,
+// so Content-Length is removed.
 
 const (
 	scrubMarker = "PHASE_REDACTED_CREDENTIAL"

@@ -15,39 +15,11 @@ import (
 
 // Secret guard: the credential-minting block.
 //
-// A Phase-managed Connection lends the Agent exactly one credential for one
-// service. Some calls on that service hand back a brand-new, real credential
-// (an STS session, an IAM access key, a registry login token). Letting those
-// through would give the Agent material that Phase neither issued nor can
-// revoke, so the proxy refuses them before anything is re-signed or injected.
-//
-// The guard is a managed policy: it is always on, no Connection setting turns
-// it off, and no access policy rule or temporary allow overrides it. Calls it
-// stops belong to the class credential_minting. Response scrubbing in
-// scrub.go is its backstop for AWS Connections.
-//
-// Rules are data from the Console's manifest and arrive with each Connection
-// as its secretGuard (agentapi.SecretGuard). A Connection without one has no
-// guard rules, except an AWS Connection, which is never used without them:
-//   - Operations (AWS): SigV4 scope service -> operation names. Every operation
-//     selector the request carries is checked: X-Amz-Target, the Action query
-//     parameter, a Smithy RPC v2 path and the Action field of a form-encoded
-//     body, which the proxy buffers and restores. AWS services differ in which
-//     selector they honour, so a request is refused when any of them names a
-//     blocked operation. A query-protocol service acts on a form body whatever
-//     Content-Type the request claims, so there the body is always read, and a
-//     body that names no operation at all cannot be inspected. Which services
-//     speak the query protocol is listed below (awsQueryProtocolServices).
-//   - Paths (any HTTP API): method plus path pattern, matched with path.Match,
-//     and optionally a query parameter the request must carry. The path is
-//     compared as guardPathMatch reads it, so a respelling or an encoded
-//     slash inside a segment does not get past.
-//   - GraphQL (a GraphQL API at a path): field names, searched for in the
-//     request's document wherever a server may take one from (see
-//     minting_graphql.go).
-//
-// Postgres (ALTER ROLE ... PASSWORD) is not covered here; it needs statement
-// inspection in the protocol adapter.
+// Some calls hand back a new, real credential that Phase neither issued nor can
+// revoke, so the proxy refuses them before anything is signed or injected. The
+// guard is always on and no access rule or temporary allow overrides it. Its
+// rules come from the Console with each Connection (agentapi.SecretGuard): AWS
+// operations, paths and GraphQL fields. scrub.go is its backstop for AWS.
 
 const (
 	// SecretGuardRule names the guard wherever a stopped call reports the rule

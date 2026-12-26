@@ -374,8 +374,8 @@ func TestGuardPathsMatchTheJSONSpelling(t *testing.T) {
 		{"/a.json", "/a.json.json", true},
 		{"/a", "/a.json.json", false},
 	} {
-		if got := loosePathMatch(tc.pattern, tc.path); got != tc.want {
-			t.Errorf("loosePathMatch(%q, %q) = %t, want %t", tc.pattern, tc.path, got, tc.want)
+		if got := loosePathMatchWithin(tc.pattern, tc.path, false); got != tc.want {
+			t.Errorf("loosePathMatchWithin(%q, %q, false) = %t, want %t", tc.pattern, tc.path, got, tc.want)
 		}
 	}
 }

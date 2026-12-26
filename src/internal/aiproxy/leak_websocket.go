@@ -261,7 +261,6 @@ func (p *httpProxy) pumpLeakFrames(reader *bufio.Reader, upstream io.Writer, dow
 			scan.leaveUnread(leakReasonOverLimit, leakScopeMessage)
 			p.emitLeakMessageEvent(request, host, port, scan)
 			if messageOpcode == wsOpText {
-				p.observeRead(scan, host, request.URL.EscapedPath(), nil, nil, false, time.Now())
 			}
 			held, message, compressed = nil, nil, false
 			passing = !frame.fin
@@ -281,8 +280,6 @@ func (p *httpProxy) pumpLeakFrames(reader *bufio.Reader, upstream io.Writer, dow
 		if !frame.fin {
 			continue
 		}
-		// The message is in hand: what follows is the inspection itself.
-		began := time.Now()
 		scan := guard.newScan(match, "websocket", guard.currentOptions(opts))
 		var rewritten []byte
 		if compressed {
@@ -290,10 +287,6 @@ func (p *httpProxy) pumpLeakFrames(reader *bufio.Reader, upstream io.Writer, dow
 			// client that compressed anyway; its bytes are looked at as they came.
 			scan.leaveUnread(leakReasonCompressed, leakScopeMessage)
 			guard.readFixed(scan, leakPartOpaque, message, "message")
-		} else if messageOpcode == wsOpBinary && match.inPlace() {
-			// On a host that speaks Connect a binary message may be protobuf
-			// whose bytes read as text, so nothing in it changes length.
-			rewritten = guard.readProtobuf(scan, message, "message")
 		} else {
 			// The bytes say what the message is, as they do for a request body:
 			// JSON sent in a binary frame is JSON.
@@ -309,9 +302,6 @@ func (p *httpProxy) pumpLeakFrames(reader *bufio.Reader, upstream io.Writer, dow
 			}
 			out = [][]byte{replacement}
 			scan.changed = true
-		}
-		if messageOpcode == wsOpText || scan.text {
-			p.observeRead(scan, host, request.URL.EscapedPath(), message, rewritten, verdict == leakBlock, began)
 		}
 		if verdict == leakBlock {
 			p.blockLeakMessage(request, host, port, scan, upstream, downstream)

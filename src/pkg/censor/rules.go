@@ -825,25 +825,11 @@ type placed struct {
 	rule       bool // ph:<label>:<n>, written by a rule
 }
 
-// placeholders finds the placeholders in the text, in order: ph:<label>:<n>
-// for a rule and ph:<type>:<id> for an indexed value, each part 1 to 64
-// identifier characters. label says whether a first part is one of the labels
-// the rules write, and typed whether it is the type of an indexed value.
-//
-// After a rule's label come digits and nothing else, so a rule's placeholder
-// ends with them even when more text follows it at once. Any other is read as
-// far as identifier characters go. "graph:node:1" ends the same way and is not
-// one, so where a letter, digit or '_' comes before ph: the first part has to
-// be a label or a type this matcher writes. That is a placeholder written
-// right after a word, as in /botph:telegram_bot_token:1/ and -pph:secret:db.
-func placeholders(data []byte, label, typed func(part []byte) bool) []placed {
-	return placeholdersAfter(data, label, typed, nil)
-}
-
-// placeholdersAfter is placeholders for bytes the inventory has just written
-// into. bare are the placeholders with no id it wrote, in order: each ends
-// where it was written, so a colon and a token right after one are text like
-// any other.
+// placeholdersAfter finds the placeholders in the text, in order: ph:<label>:<n>
+// for a rule, which ends with its digits, and ph:<type>:<id> for an indexed
+// value. label and typed say whether a first part is one this matcher writes.
+// bare are the placeholders with no id the inventory has just written: each
+// ends where it was written.
 func placeholdersAfter(data []byte, label, typed func(part []byte) bool, bare [][2]int) []placed {
 	var found []placed
 	for from := 0; ; {
@@ -1020,15 +1006,12 @@ func unhex(b byte) byte {
 	return b - 'A' + 10
 }
 
-// rulePass applies the pattern rules to one block. Redacted candidates become
+// rulePassAfter applies the pattern rules to one block. Redacted candidates become
 // ph:<label>:<n>; alerted ones are only recorded, with their score. It returns
 // the rewritten bytes, the hits, and the found ranges in data's coordinates.
-func (ix *Index) rulePass(data []byte, keyName string, rules *Rules) ([]byte, []hit, []rep) {
-	return ix.rulePassAfter(data, keyName, rules, nil)
-}
-
-// rulePassAfter is rulePass over bytes the inventory has rewritten, where
-// bare says which placeholders it wrote with no id (see placeholders).
+//
+// bare says which placeholders the inventory wrote with no id into data
+// before (see placeholdersAfter).
 func (ix *Index) rulePassAfter(data []byte, keyName string, rules *Rules, bare [][2]int) ([]byte, []hit, []rep) {
 	if rules == nil {
 		return data, nil, nil

@@ -45,19 +45,8 @@ const (
 	leakReasonCompressed  = "message_compressed"
 	leakReasonTLSRefused  = "tls_refused"
 	leakReasonCanary      = "canary_replaced"
-	// Why a message of a Connect stream went on unread: it is compressed with
-	// an encoding the proxy does not undo (any but gzip, or none named), or
-	// it is marked as gzip and does not inflate.
-	leakReasonMessageEncoding    = "message_encoding_unsupported"
-	leakReasonMessageUndecodable = "message_undecodable"
-	// Why else an envelope went on unread: the request ended inside it, or it
-	// was marked as the end of a stream, which only a service sends.
-	leakReasonMessageTruncated = "message_truncated"
-	leakReasonMessageFlags     = "message_flags_unexpected"
-	// Why the rest of a stream went on unread: what came was no envelope.
-	leakReasonNotEnvelopes = "body_not_enveloped"
-	// Why a body went on unread: its length was not stated, and its kind may
-	// never end or no byte of it came for leakBodyIdle.
+	// Why a body went on unread: its length was not stated, and no byte of it
+	// came for leakBodyIdle or it did not end.
 	leakReasonStreamed = "body_streamed"
 	// Why a body or a message that was looked at counts as unread on a host
 	// whose rule says so (leakHostRule.CountUnread): it is not text.
@@ -76,16 +65,15 @@ const (
 	leakReasonUpstreamHandshake = "upstream_handshake_failed"
 	leakReasonUpstreamNotHTTP1  = "upstream_not_http1"
 
-	// How much an unread event covers: one request, one message (of a
-	// WebSocket, or of a Connect stream), or a whole connection.
+	// How much an unread event covers: one request, one message of a
+	// WebSocket, or a whole connection.
 	leakScopeRequest    = "request"
 	leakScopeMessage    = "message"
 	leakScopeConnection = "connection"
 
 	// What a request came in as, for its events. A WebSocket's messages say
 	// websocket instead.
-	leakProtocolHTTP  = "http"
-	leakProtocolHTTP2 = "http2"
+	leakProtocolHTTP = "http"
 
 	// An event's severity. A request is high when it held this many distinct
 	// placeholders, or one of Phase's own tokens, or was blocked; medium from
@@ -163,10 +151,6 @@ type leakScan struct {
 
 // leakCanary is a canary a scan found.
 type leakCanary struct{ rule, label string }
-
-func (s *leakScan) found() bool {
-	return s.inventory > 0 || s.redacted > 0 || s.alerts > 0 || s.left > 0
-}
 
 func (s *leakScan) noteWhere(where string) {
 	if !slices.Contains(s.where, where) {
@@ -320,50 +304,6 @@ func (s *leakScan) severity(blocked bool) string {
 	return ""
 }
 
-// leakObservation is one thing leak protection did, as a harness that
-// measures it is told through httpProxy.observe. It holds request content:
-// nothing in the proxy keeps one or sends one anywhere.
-type leakObservation struct {
-	// scan is what was found in a body or a message; nil for a connection.
-	scan       *leakScan
-	host, path string
-	// original is the body or message as it came, decoded, and forwarded what
-	// goes on in its place. Both are nil when it was too large to hold, and
-	// forwarded when it was blocked.
-	original, forwarded []byte
-	blocked             bool
-	// took is how long reading it and deciding took, once it was in hand.
-	took time.Duration
-	// streamed says it is one message of a Connect stream, of which a request
-	// can send any number.
-	streamed bool
-	// connection is why a whole connection was passed through unread, and
-	// window why a pass-through window opened.
-	connection, window string
-}
-
-// observeRead tells the harness, when there is one, what was done to a body
-// or a message. rewritten is what replaces it when the scan changed it.
-func (p *httpProxy) observeRead(scan *leakScan, host, path string, original, rewritten []byte, blocked bool, began time.Time) {
-	p.observeUnit(scan, host, path, original, rewritten, blocked, began, false)
-}
-
-// observeUnit is observeRead for a body, or for one message of a stream.
-func (p *httpProxy) observeUnit(scan *leakScan, host, path string, original, rewritten []byte, blocked bool, began time.Time, streamed bool) {
-	if p.observe == nil {
-		return
-	}
-	observation := leakObservation{scan: scan, host: host, path: path, original: original, blocked: blocked, took: time.Since(began), streamed: streamed}
-	switch {
-	case blocked:
-	case scan.changed:
-		observation.forwarded = rewritten
-	default:
-		observation.forwarded = original
-	}
-	p.observe(observation)
-}
-
 var leakMetaBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 // findInURL scans a request's path and query. It is run for every request
@@ -478,17 +418,6 @@ func (p *httpProxy) inspectForLeaks(req, upstream *http.Request, binding *bindin
 		upstream.Header.Del("Sec-WebSocket-Extensions")
 	}
 	opts := guard.scanOptionsFor(match, req.URL.Path)
-	// On a host that speaks Connect the Content-Type says what the body is,
-	// and a Connect or gRPC call carries conversation content whatever its path
-	// or, on a path shaped like a call, whatever its type.
-	kind := match.body(req.Header)
-	if kind.conversation() || (match.inPlace() && connectCallPath(req.URL.Path)) {
-		opts = guard.conversationOptions()
-	}
-	protocol := leakProtocolHTTP
-	if req.ProtoMajor == 2 {
-		protocol = leakProtocolHTTP2
-	}
 	// The URL of every request is read, with a body or without one; a request
 	// without a body (Codex polls about once a second) costs only this scan.
 	urlMatches := guard.findInURL(req.URL, opts)
@@ -496,45 +425,35 @@ func (p *httpProxy) inspectForLeaks(req, upstream *http.Request, binding *bindin
 		if len(urlMatches) == 0 {
 			return nil
 		}
-		scan := guard.newScan(match, protocol, opts)
+		scan := guard.newScan(match, leakProtocolHTTP, opts)
 		scan.addFound(leakPartURL, urlMatches, "url")
 		return p.finishLeakScan(req, upstream, binding, host, port, scan, nil, "", started)
 	}
-	scan := guard.newScan(match, protocol, opts)
+	scan := guard.newScan(match, leakProtocolHTTP, opts)
 	scan.addFound(leakPartURL, urlMatches, "url")
-	if kind.stream() {
-		// A stream has no end to wait for: it is read as it is sent.
-		return p.readConnectStream(req, upstream, binding, host, port, scan, kind, started)
-	}
 	var body []byte
 	var err error
 	if upstream.ContentLength < 0 {
-		// A body with no stated length, chunked over HTTP/1.1 or open over
-		// HTTP/2, may stay open while the service answers. A unary call's end
-		// comes, and is waited for a while.
+		// A chunked body states no length. Its end is waited for a while.
 		unread := leakReasonStreamed
-		if kind.unary() {
-			pump := newBodyPump(req.Context(), upstream.Body)
-			var ended bool
-			if body, ended, err = pump.collect(maxLeakBody, leakBodyIdle); err == nil && !ended {
-				upstream.Body = struct {
-					io.Reader
-					io.Closer
-				}{io.MultiReader(bytes.NewReader(body), pump), upstream.Body}
-				upstream.GetBody = nil
-				if len(body) > maxLeakBody {
-					unread = leakReasonOverLimit
-				}
+		pump := newBodyPump(req.Context(), upstream.Body)
+		var ended bool
+		if body, ended, err = pump.collect(maxLeakBody, leakBodyIdle); err == nil && !ended {
+			upstream.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(body), pump), upstream.Body}
+			upstream.GetBody = nil
+			if len(body) > maxLeakBody {
+				unread = leakReasonOverLimit
 			}
-			if err == nil && ended {
-				unread = ""
-			}
+		}
+		if err == nil && ended {
+			unread = ""
 		}
 		if err == nil && unread != "" {
 			scan.leaveUnread(unread, leakScopeRequest)
-			stopped := p.finishLeakScan(req, upstream, binding, host, port, scan, nil, "", started)
-			p.observeRead(scan, host, req.URL.EscapedPath(), nil, nil, stopped != nil, time.Now())
-			return stopped
+			return p.finishLeakScan(req, upstream, binding, host, port, scan, nil, "", started)
 		}
 	} else {
 		body, err = io.ReadAll(io.LimitReader(upstream.Body, maxLeakBody+1))
@@ -551,48 +470,33 @@ func (p *httpProxy) inspectForLeaks(req, upstream *http.Request, binding *bindin
 		}{io.MultiReader(bytes.NewReader(body), upstream.Body), upstream.Body}
 		upstream.GetBody = nil
 		scan.leaveUnread(leakReasonOverLimit, leakScopeRequest)
-		stopped := p.finishLeakScan(req, upstream, binding, host, port, scan, nil, "", started)
-		p.observeRead(scan, host, req.URL.EscapedPath(), nil, nil, stopped != nil, time.Now())
-		return stopped
+		return p.finishLeakScan(req, upstream, binding, host, port, scan, nil, "", started)
 	}
 	setUpstreamBody(upstream, body, false)
-	// The body is in hand: what follows is the inspection itself.
-	began := time.Now()
 	guard.scanHeaders(scan, upstream.Header)
 
 	encodings := upstream.Header.Values("Content-Encoding")
 	encoding, known := leakEncoding(strings.Join(encodings, ","))
 	var decoded []byte
-	// gRPC-Web's base64 is left undone, like an encoding the proxy does not undo.
-	if known && len(encodings) <= 1 && kind != leakBodyBase64 {
+	if known && len(encodings) <= 1 {
 		decoded, encoding, err = decodeLeakBody(body, encoding)
 	} else {
 		err = errors.New("unsupported encoding")
 	}
 	var rewritten []byte
-	original := decoded
 	if err != nil {
 		scan.leaveUnread(leakReasonUndecodable, leakScopeRequest)
 		// The raw bytes are still looked at, so a value sent plainly in a body
 		// the proxy cannot decode is caught.
-		part := leakPartOpaque
-		if match.inPlace() {
-			part = leakPartOpaqueKept
-		}
-		guard.readFixed(scan, part, body, "body")
-		original = body
-	} else if kind.inPlace() {
-		rewritten = guard.readProtobuf(scan, decoded, "body")
+		guard.readFixed(scan, leakPartOpaque, body, "body")
 	} else {
 		rewritten = guard.readPayload(scan, decoded, "body")
 		scan.leaveBinary(leakScopeRequest, req.URL.Path)
 	}
-	stopped := p.finishLeakScan(req, upstream, binding, host, port, scan, rewritten, encoding, started)
-	p.observeRead(scan, host, req.URL.EscapedPath(), original, rewritten, stopped != nil, began)
-	return stopped
+	return p.finishLeakScan(req, upstream, binding, host, port, scan, rewritten, encoding, started)
 }
 
-// leakBodyIdle is how long a unary body with no stated length is waited for
+// leakBodyIdle is how long a body with no stated length is waited for
 // without a byte of it coming before it is sent on unread.
 var leakBodyIdle = 30 * time.Second
 
@@ -916,9 +820,6 @@ func joinWithin(values []string, limit int) string {
 // is read until the window ends.
 func (p *httpProxy) noteLeakHandshake(host string, port int, match *leakHostMatch, ok bool) {
 	window := p.leak.memoryOf(match).handshakes.note(match.key, ok)
-	if window != 0 && p.observe != nil {
-		p.observe(leakObservation{host: host, window: leakReasonTLSRefused})
-	}
 	if window == 0 || p.events == nil {
 		return
 	}

@@ -12,34 +12,10 @@ import (
 	phaseproxy "github.com/phasehq/cli/pkg/proxy"
 )
 
-// Everything Phase AI writes under ~/.phase. The sweep below removes only the
-// names in this table, and only where the table says they are leftovers.
-//
-//	Path (under ~/.phase)                        Written by                        Why                                             Removed
-//	ai.json                                      phase ai enable/disable           enabled bit, Workflow, installed harnesses      never (disable keeps it, enabled=false)
-//	ai/ca.pem                                    CA store (enable, proxy start)    public CA certificate(s)                        kept; replaced on renewal
-//	ai/ca-bundle.pem                             CA store                          CA certificate(s) + system roots, base bundle   kept; replaced with ca.pem
-//	ai/ca.lock                                   CA store                          serializes CA load and publication              kept
-//	ai/runtime-ca-bundle-<hash>.pem              every proxy start                 trust bundle child processes are pointed at,    kept while in use; the CA store removes one
-//	                                                                               one per set of trusted roots                    untouched for 30 days
-//	ai/secret-inventory.bin                      every proxy (inventory store)     leak protection entries: keyed hashes, sealed   phase ai disable; entries after 30 days unregistered
-//	ai/secret-inventory.lock, .queue             inventory store                   serialize the proxies' reads and writes, the    kept
-//	                                                                               second for whoever waits for the first
-//	ai/env.sh, env.json, env-status.json         hook daemon                       environment harness shells and plugins load     phase ai disable
-//	ai/run/<pid>-<id>/env.sh, env.json           phase ai run, phase ai exec       environment later commands of that run load     run end; sweep when the run's process is gone
-//	ai/runtime.json                              hook daemon                       running daemon's PID, generation, proxy URL     daemon exit
-//	ai/runtime.lock                              hooks starting the daemon         daemon ownership                                daemon exit
-//	ai/runtime-<generation>.error.json           hook daemon                       why a daemon failed, for hooks and status       read by the waiting hook, or sweep
-//	ai/session-<id>.lease.json                   hooks, phase ai exec              keeps the daemon alive for a session/command    session or command end, daemon exit, sweep
-//	ai/runtime.log, .log.1                       hooks and daemon                  lifecycle log, rotated at 1 MiB (2 MiB max)     phase ai disable
-//	ai/runtime.setup.lock                        phase ai enable, hooks            keeps hooks from starting during setup          phase ai disable
-//	ai/*.mutation.lock (runtime lock, lease       hooks and daemon                  OS locks for the files above; one per name,     phase ai disable
-//	  registry, log)                                                               none per session
-//	ai/event-spool/<session>/<event>.json        proxy                             denial/error audit events not yet delivered     on delivery; folder when drained or by sweep when empty
-//	ai/bin/phase-hook-v1, .metadata.json         phase ai enable                   stable helper every harness adapter runs        phase ai disable
-//	ai/codex-marketplace/                        phase ai enable --harness codex   Codex plugin marketplace                        phase ai disable
-//	ai/.phase-runtime-*, .phase-ca-*             atomic writers                    temporary files                                 by the writer; leftovers by sweep
-//	ai/.phase-inventory-*                        inventory store                   temporary files                                 by the writer; leftovers by the next proxy start
+// The sweep removes leftovers from ~/.phase/ai: leases, run environments and
+// failure records of processes that are gone, empty event-spool folders and
+// stale temporary files. Everything else there is kept until its owner, a logout
+// or phase ai disable removes it. A new kind of file needs a place in it.
 
 const (
 	aiSweepTemporaryAge = time.Hour
@@ -55,7 +31,7 @@ var (
 // sweepAIDirectory removes leftovers from ~/.phase/ai: leases whose session or
 // daemon is gone, empty event-spool folders, the environment folders of runs
 // that are gone, failure records of other daemons and stale temporary files.
-// It touches only names in the inventory above, directly inside the directory
+// It touches only names Phase writes, directly inside the directory
 // (and event-spool and run), never follows symlinks, and is safe beside live
 // sessions: leases are judged under the lease registry lock, CA files under
 // the CA lock, lock files are removed only while held, and spool folders only

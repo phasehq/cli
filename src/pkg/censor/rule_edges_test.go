@@ -320,7 +320,7 @@ func TestPlaceholdersAreNeverCandidates(t *testing.T) {
 		"-ph:a:b":                            {{1, 7, false}},
 		"ph:a:" + strings.Repeat("b", 70):    {{0, 69, false}},
 	} {
-		got := placeholders([]byte(text), label, typed)
+		got := placeholdersAfter([]byte(text), label, typed, nil)
 		if len(got) != len(want) {
 			t.Errorf("%q: %v, want %v", text, got, want)
 			continue

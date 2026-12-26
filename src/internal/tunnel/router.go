@@ -622,29 +622,11 @@ func (r *Router) loops(dest netip.Addr) bool {
 	return true
 }
 
-// connect opens a CONNECT tunnel through the proxy, as a program with proxy settings
-// would. The proxy's password is presented here on the program's behalf, so behind a
-// tunnel the decoy is the only thing a program has to hold.
-//
-// The proxy is told whose flow it is before the CONNECT is sent: the peer it came
-// from, and the tool it is read for, or "" when it isn't to be read. That is done for
-// every CONNECT sent from here, because one the proxy knows nothing about is taken for
-// a program given the proxy through its environment, for which any model host is read.
-//
-// When the proxy can't keep what it was told, a flow that is only there to be read
-// isn't handed over, and the error is errNotNoted. A flow that needs the proxy, for
-// a Connection's credential, still goes: the proxy takes it as the tunnel's, from no
-// known tool, and reads nothing of it.
-//
-// A flow that was handed over for a tool is counted here, by what the proxy did with
-// it. The proxy's answer says whether it serves the tunnel itself, which is where it
-// reads, or only relays it. Only the first is a flow that was read, and not even
-// that one when the proxy says afterwards that it handed it on unread: it does that
-// for a while for a program that keeps refusing its certificate at that host, which
-// it knows by the program's TLS hello, and that comes after the answer.
-//
-// However the connection ends, here or once the flow is over, it ends in one place:
-// bufferedConn.Close, which tells the proxy first.
+// connect opens a CONNECT tunnel through the proxy and presents the proxy's
+// password on the program's behalf. The proxy is told whose flow it is first.
+// When it can't keep that, a flow that is only there to be read fails with
+// errNotNoted; one that needs a Connection's credential still goes and is not
+// read. bufferedConn.Close ends the connection and tells the proxy.
 func (r *Router) connect(peer, authority, tool string, needed bool) (net.Conn, error) {
 	r.mu.RLock()
 	address, auth, reader := r.proxyAddress, r.proxyAuth, r.reader

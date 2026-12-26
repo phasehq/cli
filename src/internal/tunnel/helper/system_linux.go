@@ -19,26 +19,12 @@ import (
 	"github.com/phasehq/cli/internal/tunnel"
 )
 
-// Linux re-routes every packet it sends, so capture routes can't go in the main
-// table the way they do on a Mac: a connection that was open before would be sent
-// into the tunnel half way through, and so would the replies to a connection that
-// came in from outside the local network, such as the SSH session phase up was
-// typed in. The routes go in a table of Phase's own instead, and a few rules send
-// only the right lookups to it:
-//
-//   - a socket with no source address yet, which is a new outgoing connection. It
-//     is given the tunnel's address, unless the main table has a route for its
-//     destination that is more specific than a default route: the local network,
-//     a container bridge and another VPN's range keep their own routes;
-//   - a socket that already has the tunnel's address, which is one of those
-//     connections later on.
-//
-// A socket with any other source address is one that was open before, or an
-// answer to a connection that came in, and no rule here matches it. Nor does one
-// that is pinned to an interface, which is how the engine's own traffic leaves:
-// the table's routes all go by the tunnel's device. What this machine forwards
-// for a container isn't matched either, since no program here could be found
-// behind it.
+// Linux routes every packet it sends, so capture routes in the main table would
+// break connections that are already open, such as an SSH session. They go in a
+// table of Phase's own, and rules send it only sockets with no source address
+// yet (unless the main table has a more specific route) and sockets that already
+// have the tunnel's address. The engine's own traffic is pinned to an interface
+// and never matches.
 const (
 	// DeviceName is the tunnel's device.
 	DeviceName = "phase0"

@@ -402,52 +402,11 @@ func inSession(proxies []leakguard.Proxy) bool {
 	return len(proxies) > 0 && proxies[0].InSession()
 }
 
-// protectValuesWith registers values with every proxy that was found, one
-// after another, and says what a failure means:
-//   - the session's own proxy comes first and decides for the command: a
-//     failure refuses it for an Agent login, before any other proxy is
-//     spoken to, and warns otherwise. What the command hands out is in front
-//     of the model;
-//   - every other proxy is registered with as well, inside a session or not:
-//     it reads the model traffic of tools the session's proxy never sees. A
-//     failure there warns once and never refuses, whoever is logged in: the
-//     command may have nothing to do with an AI tool. When it is one of
-//     several proxies the warning names it;
-//   - such a proxy that nothing listens at is no proxy: the state that named
-//     it is stale, or its process id went to another program. Warning then
-//     would warn on every command, in every shell. Nothing listens where the
-//     connection is refused or is not made within the registration's short
-//     dial timeout, which is how it shows where the system is slow to
-//     refuse, as Windows can be (leakguard.ErrNotListening);
-//   - unless its daemon is starting or recycling its session: the
-//     registration has then waited for it (hookRuntimeRestarting), and a
-//     daemon that did not come back in time is a proxy that could not be
-//     reached, not one that is not running;
-//   - an Agent login is refused unless a proxy that took the values says its
-//     interception is working for this command (leakguard.Interception). The
-//     engine of phase up is asked through the tunnel itself, with no proxy
-//     settings, so an answer is the proof that the tunnel carries this
-//     machine's traffic. A proxy that phase ai run started the tool behind
-//     says so of itself. The hook-managed proxy is in no tool's path and says
-//     no. A proxy that is in the path still says no while it knows the model
-//     traffic of the tool the command runs under is passing it unread: a tool
-//     that refuses Phase's certificate, or one pointed at a model service
-//     Phase cannot read. Nothing is asked about the command itself, so one a
-//     person types, a hook runs or a script starts is treated like one the
-//     model asked for. An Agent is given real values only because they are
-//     kept from the model; a personal login is warned as above and handed its
-//     values;
-//   - with no proxy at all, or none that runs, a personal login is told
-//     nothing: the command may have nothing to do with an AI tool.
-//
-// Values a proxy took the registration of and could not protect, or protected
-// only in part, are counted in a warning and handed out all the same. Every
-// proxy is sent the same values, so the warning is given once, with the most
-// any of them counted.
-//
-// What the registrations may take in all is leakguard's to bound: the first
-// has a registration's usual time and each one after it what is left of that
-// (leakguard.Proxy.Register).
+// protectValuesWith registers values with every proxy that was found. For an
+// Agent login it fails unless the session's own proxy took the values and one
+// that did says its interception works for this command; a personal login is
+// only warned. A proxy nothing listens at is skipped, unless it is restarting.
+// Values that could not be protected are counted in one warning.
 func protectValuesWith(ctx context.Context, proxies []leakguard.Proxy, agent bool, values []leakguard.Value) error {
 	if len(values) == 0 {
 		return nil
