@@ -1,12 +1,14 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"syscall"
 
 	"github.com/phasehq/cli/pkg/phase"
+	"github.com/phasehq/cli/pkg/util"
 	sdk "github.com/phasehq/golang-sdk/v2/phase"
 	"github.com/phasehq/golang-sdk/v2/phase/misc"
 	"github.com/spf13/cobra"
@@ -44,6 +46,9 @@ func runSecretsCreate(cmd *cobra.Command, args []string) error {
 
 	if err := sdk.ValidateSecretType(secretType); err != nil {
 		return err
+	}
+	if override && phase.ActiveLoginIsAgent() {
+		return phase.ErrAgentOverride
 	}
 
 	var key string
@@ -103,7 +108,7 @@ func runSecretsCreate(cmd *cobra.Command, args []string) error {
 
 	appName, envName, appID = phase.GetConfig(appName, envName, appID)
 
-	p, err := phase.NewPhase(true, "", "")
+	p, err := phase.NewBackend()
 	if err != nil {
 		return err
 	}
@@ -122,6 +127,11 @@ func runSecretsCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	if err := listSecrets(p, envName, appName, appID, "", path, false, false, false, nil); err != nil {
+		if errors.Is(err, phase.ErrAgentCannotRead) {
+			fmt.Println(util.BoldGreen("✅ Successfully created the secret."))
+			fmt.Println(err.Error())
+			return nil
+		}
 		return err
 	}
 	return nil

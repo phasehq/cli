@@ -1,0 +1,7 @@
+processor	: 0
+BogoMIPS	: 108.00
+CPU implementer	: 0x41
+
+Hardware	: BCM2835
+Revision	: d03114
+Model		: Raspberry Pi 4 Model B Rev 1.4

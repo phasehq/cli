@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "agent_access_revoked",
+    "message": "This Agent's access to Phase has been revoked.",
+    "retryable": false,
+    "details": {}
+  }
+}

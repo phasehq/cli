@@ -37,9 +37,16 @@ Commands:
   users switch                      🪄 Switch between Phase users, orgs and hosts
   users logout                      🏃 Logout from phase-cli
   users keyring                     🔐 Display information about the Phase keyring
-  ai enable                         🪄 Enable AI integrations and configure secret visibility
-  ai disable                        🚫 Disable AI integrations and remove skill docs
+  ai enable                         🪄 Enable the local Phase AI credential proxy
+  ai disable                        🚫 Disable AI integrations
+  ai status                         📡 Show Phase AI setup and proxy health
   ai skill                          📄 Print the Phase AI skill document
+  ai guide                          📖 Print a Phase AI guide for Agents
+  ai run                            🚀 Launch an AI Agent behind the Phase AI credential proxy
+  ai exec                           ⚡ Execute one command behind a transient Phase AI credential proxy
+  up                                🚇 Send this machine's traffic through Phase
+  down                              Stop sending this machine's traffic through Phase
+  status                            Show what phase up is doing
   console                           🖥️ Open the Phase Console in your browser
   docs                              📖 Open the Phase CLI Docs in your browser
   completion                        ⌨️ Generate the autocompletion script for the specified shell
@@ -51,8 +58,8 @@ Flags:
 
 ## Features
 
-- **End-to-end encryption** — secrets are encrypted client-side before leaving your machine
-- **Secret types** — `config` (non-sensitive), `secret` (sensitive), and `sealed` (write-only) with enforced visibility rules
+- **End-to-end encryption** — App secrets in E2E mode are encrypted client-side before leaving your machine
+- **Secret types** — `config` (non-sensitive), `secret` (sensitive), and `sealed` (write-only) with enforced visibility rules; when the CLI detects that an AI tool runs it with Phase AI enabled, `secret` and `sealed` values are hidden (see [AI Agents](#ai-agents))
 - **`phase run`** — inject secrets as environment variables into any command without code changes
 - **`phase shell`** — launch a sub-shell (bash, zsh, fish, etc.) with secrets preloaded
 - **Dynamic secrets** — generate short-lived credentials (e.g. AWS IAM) with automatic lease management (generate, renew, revoke)
@@ -62,9 +69,9 @@ Flags:
 - **Path-based organisation** — organise secrets in hierarchical paths for monorepos and microservices
 - **Tagging** — tag secrets and filter operations by tag
 - **Random secret generation** — generate hex, alphanumeric, base64, base64url, 128-bit, or 256-bit keys on create or update
-- **AI agent integration** — skill-based integration with Claude Code, Cursor, VS Code Copilot, Codex, and OpenCode with automatic value redaction and safety guardrails
-- **Multiple auth methods** — web-based login, personal access tokens, service account tokens, and AWS IAM identity auth
-- **Multi-user & multi-org** — switch between Phase accounts, orgs, and self-hosted instances
+- **AI Agents** — give Claude Code, Codex, OpenCode and other AI tools access to services and app secrets without the real credentials
+- **Multiple auth methods** — browser login from any device, with tokens pinned to the machine; personal access tokens, service account tokens, Agent tokens, and AWS IAM identity auth
+- **Multi-user & multi-org** — switch between Phase accounts, orgs and self-hosted instances
 - **OS keyring integration** — credentials stored in macOS Keychain, GNOME Keyring, or Windows Credential Manager
 - **Multiple environments** — dev, staging, production, and custom environments with per-project defaults via `phase init`
 
@@ -125,36 +132,53 @@ phase run 'go run main.go'
 phase run --env production 'python manage.py runserver'
 ```
 
-### AI integration
+## AI Agents
 
-Enable AI agent support (installs a skill doc for your AI coding tool):
+Phase AI lets AI coding tools use AWS, GitHub, PostgreSQL, other HTTP APIs and your app secrets without holding the real credentials. The tool gets decoys, and the Phase Interceptor, a local proxy or tunnel, swaps in the real credential as each request leaves your machine. Access is set and approved in the Phase Console.
 
 ```bash
-phase ai enable
+phase auth --token-type agent   # log in as an Agent; approve it in your browser
+phase ai enable                 # set up your AI tool
+phase up                        # read model traffic, so secrets stay out of it (macOS and Linux)
+phase ai status                 # check that it works
 ```
 
-This installs the Phase skill to your chosen AI tool (Claude Code, Cursor, VS Code Copilot, Codex, or OpenCode) and configures secret visibility. Sealed secrets are never revealed to AI agents regardless of settings.
+| Tool | Connections | Leak protection |
+| --- | --- | --- |
+| Claude Code, OpenCode | Every command | Yes |
+| Codex | With `phase ai exec -- <command>` | Yes |
+| Grok Build (formerly Cursor) | With `phase ai exec -- <command>` | No |
+| VS Code Copilot | While `phase up` is on | No |
+
+**Leak protection** replaces secrets the CLI has fetched with placeholders before they reach the model provider. It works while `phase up` is on, or for a tool started with `phase ai run -- <tool>`.
+
+Limits to know about:
+
+- It protects against accidents, not against a tool that sets out to leak a value. Values under 12 characters are not protected.
+- Agents are not sandboxed. A tool that runs as your user can read what your user can, including your own Phase login. For an agent you don't trust, use a separate OS user or machine with only an Agent login.
+- Masking for a personal login depends on detecting the AI tool, which a tool can prevent. An Agent login is always masked.
+- PostgreSQL Connections have no access rules, so use a database user with only the rights the agent needs.
+
+See the [Phase AI docs](https://docs.phase.dev/cli/ai) for setup, access rules and troubleshooting.
 
 ## Development
 
 ### Prerequisites
 
-- [Go](https://go.dev/dl/) 1.25 or later
+- [Go](https://go.dev/dl/) 1.26 or later
 
 ### Project structure
 
-```
+```text
 src/
 ├── main.go          # Entrypoint
 ├── cmd/             # Cobra command definitions
+├── internal/        # Agent API, runtime, and proxy internals
 ├── pkg/
-│   ├── ai/          # AI agent detection, skill doc, redaction
-│   ├── config/      # Config file handling (~/.phase/, .phase.json)
-│   ├── display/     # Output formatting (tree view, tables)
-│   ├── errors/      # Error types
+│   ├── ai/          # Agent detection and embedded skill
+│   ├── config/      # Config file handling
 │   ├── keyring/     # OS keyring integration
-│   ├── phase/       # Phase client helpers (auth, init)
-│   ├── util/        # Misc utilities (color, spinner, browser)
+│   ├── proxy/       # CA, environment, routing, and injection helpers
 │   └── version/     # Version constant
 └── go.mod
 ```
@@ -206,9 +230,8 @@ go test ./...
 
 ### Local SDK development
 
-The CLI uses the Phase Go SDK via a `replace` directive in `go.mod`. To develop against a local copy of the SDK:
+To build against a local copy of the [Phase Go SDK](https://github.com/phasehq/golang-sdk), add a `replace` line to `src/go.mod`:
 
 ```go
-// go.mod
 replace github.com/phasehq/golang-sdk/v2 => /path/to/your/golang-sdk
 ```
